@@ -1072,3 +1072,67 @@ pub async fn goal_history(
     )
     .into_response()
 }
+
+pub async fn goal_signals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(goal_id): Path<Uuid>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let exists = sqlx::query("SELECT 1 AS found FROM goals WHERE workspace_id = $1 AND id = $2")
+        .bind(auth.workspace_id)
+        .bind(goal_id)
+        .fetch_optional(&mut *tx)
+        .await;
+    match exists {
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Ok(Some(_)) => {}
+    }
+    let rows = sqlx::query(
+        "SELECT revision, criterion_key, signal_type, signal_key, sha, result, evidence_kind, proof,
+                extract(epoch from created_at)::bigint AS created_at_unix
+         FROM goal_signal_results
+         WHERE workspace_id = $1 AND goal_id = $2
+         ORDER BY created_at, signal_key",
+    )
+    .bind(auth.workspace_id)
+    .bind(goal_id)
+    .fetch_all(&mut *tx)
+    .await;
+    let Ok(rows) = rows else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let _ = tx.commit().await;
+    Json(
+        rows.into_iter()
+            .map(|row| {
+                serde_json::json!({
+                    "revision": row.get::<i32, _>("revision"),
+                    "criterion_key": row.get::<String, _>("criterion_key"),
+                    "signal_type": row.get::<String, _>("signal_type"),
+                    "signal_key": row.get::<String, _>("signal_key"),
+                    "sha": row.get::<Option<String>, _>("sha"),
+                    "result": row.get::<String, _>("result"),
+                    "evidence_kind": row.get::<String, _>("evidence_kind"),
+                    "proof": row.get::<serde_json::Value, _>("proof"),
+                    "created_at_unix": row.get::<i64, _>("created_at_unix"),
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .into_response()
+}

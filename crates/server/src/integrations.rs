@@ -1461,6 +1461,66 @@ async fn persist_normalized_github_event(
             },
         )
         .await?;
+        if github_event == "check_run" {
+            if let (Some(check_name), Some(sha)) = (
+                raw_payload
+                    .get("check_run")
+                    .and_then(|value| value.get("name"))
+                    .and_then(|value| value.as_str()),
+                raw_payload
+                    .get("check_run")
+                    .and_then(|value| value.get("head_sha"))
+                    .and_then(|value| value.as_str()),
+            ) {
+                let conclusion = raw_payload
+                    .get("check_run")
+                    .and_then(|value| value.get("conclusion"))
+                    .and_then(|value| value.as_str())
+                    .or_else(|| {
+                        raw_payload
+                            .get("check_run")
+                            .and_then(|value| value.get("status"))
+                            .and_then(|value| value.as_str())
+                    })
+                    .unwrap_or("unknown");
+                let url = raw_payload
+                    .get("check_run")
+                    .and_then(|value| value.get("html_url").or_else(|| value.get("details_url")))
+                    .and_then(|value| value.as_str());
+                crate::goal_signals::apply_check_signal_in_tx(
+                    &mut tx,
+                    workspace_id,
+                    crate::goal_signals::CheckSignalInput {
+                        project_id,
+                        check_name,
+                        sha,
+                        conclusion,
+                        url,
+                        source_event_id: event_id,
+                    },
+                )
+                .await?;
+            }
+        }
+        if github_event == "push" {
+            if let (Some(reference), Some(sha)) = (
+                raw_payload.get("ref").and_then(|value| value.as_str()),
+                raw_payload.get("after").and_then(|value| value.as_str()),
+            ) {
+                let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+                crate::goal_signals::apply_push_signal_in_tx(
+                    &mut tx,
+                    workspace_id,
+                    crate::goal_signals::PushSignalInput {
+                        project_id,
+                        branch,
+                        sha,
+                        source_event_id: event_id,
+                    },
+                )
+                .await?;
+            }
+        }
     }
     match (github_event, action) {
         ("installation", Some("deleted" | "suspend")) => {

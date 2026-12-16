@@ -592,17 +592,13 @@ mod tests {
     }
 
     #[test]
-    fn preflight_fecha_quando_firecracker_nao_existe() {
-        let orchestrator = FirecrackerOrchestrator::new(FirecrackerConfig {
-            binary_path: PathBuf::from("/binario-firecracker-inexistente"),
-            ..FirecrackerConfig::default()
-        });
-        if Path::new("/dev/kvm").exists() {
-            assert!(matches!(
-                orchestrator.preflight(),
-                Err(FirecrackerError::FirecrackerUnavailable(_))
-            ));
-        }
+    fn binario_ausente_fecha_preflight() {
+        let resultado =
+            ensure_executable(Path::new("/binario-firecracker-inexistente"), "firecracker");
+        assert!(matches!(
+            resultado,
+            Err(FirecrackerError::FirecrackerUnavailable(_))
+        ));
     }
 
     #[test]

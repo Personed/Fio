@@ -15,6 +15,7 @@ use tracing_subscriber::EnvFilter;
 mod auth;
 mod goals;
 mod integrations;
+mod project_facts;
 
 #[derive(Clone)]
 struct AppState {
@@ -145,6 +146,12 @@ async fn openapi() -> Json<serde_json::Value> {
                     "responses": { "202": { "description": "Evento persistido ou duplicado" }, "400": { "description": "Tipo, ação ou corpo inválido" }, "401": { "description": "Assinatura inválida" }, "413": { "description": "Corpo acima do limite" } }
                 }
             },
+            "/v1/projects/{project_id}/facts/summary": {
+                "get": {
+                    "summary": "Projeta fatos GitHub, estado de checks, lacunas e próxima ação de um projeto",
+                    "responses": { "200": { "description": "Projeção parcial com origem dos fatos" }, "404": { "description": "Projeto ausente" } }
+                }
+            },
             "/v1/goals": {
                 "post": {
                     "summary": "Cria objetivo versionado com chave idempotente e critérios",
@@ -208,6 +215,10 @@ fn app(state: AppState) -> Router {
             post(integrations::sync_installation),
         )
         .route("/v1/webhooks/github", post(integrations::webhook))
+        .route(
+            "/v1/projects/{project_id}/facts/summary",
+            get(project_facts::facts_summary),
+        )
         .route("/v1/goals", post(goals::create_goal).get(goals::list_goals))
         .route(
             "/v1/goals/{goal_id}",

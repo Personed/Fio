@@ -28,17 +28,22 @@ pub struct AuthConfig {
 
 impl AuthConfig {
     pub fn from_env() -> Self {
+        let test_mode = std::env::var("FIO_AUTH_TEST_MODE")
+            .map(|value| value == "true")
+            .unwrap_or(false);
         Self {
-            github_client_id: std::env::var("GITHUB_CLIENT_ID").ok(),
-            github_client_secret: std::env::var("GITHUB_CLIENT_SECRET").ok(),
+            github_client_id: std::env::var("GITHUB_CLIENT_ID")
+                .ok()
+                .or(test_mode.then(|| "test-client".into())),
+            github_client_secret: std::env::var("GITHUB_CLIENT_SECRET")
+                .ok()
+                .or(test_mode.then(|| "test-secret".into())),
             github_redirect_uri: std::env::var("GITHUB_REDIRECT_URI")
                 .unwrap_or_else(|_| "http://127.0.0.1:4300/v1/auth/github/callback".into()),
             secure_cookies: std::env::var("FIO_SECURE_COOKIES")
                 .map(|value| value == "true")
                 .unwrap_or(false),
-            test_mode: std::env::var("FIO_AUTH_TEST_MODE")
-                .map(|value| value == "true")
-                .unwrap_or(false),
+            test_mode,
             web_origin: std::env::var("FIO_WEB_ORIGIN")
                 .unwrap_or_else(|_| "http://127.0.0.1:4300".into()),
         }
@@ -219,17 +224,28 @@ pub async fn start_github(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
 
-    let mut authorization_url =
-        match reqwest::Url::parse("https://github.com/login/oauth/authorize") {
+    let authorization_url = if state.auth.test_mode {
+        match reqwest::Url::parse(&state.auth.github_redirect_uri) {
+            Ok(mut url) => {
+                url.query_pairs_mut()
+                    .append_pair("code", "test-github-user")
+                    .append_pair("state", &nonce);
+                url
+            }
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else {
+        let mut url = match reqwest::Url::parse("https://github.com/login/oauth/authorize") {
             Ok(url) => url,
             Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
-    authorization_url
-        .query_pairs_mut()
-        .append_pair("client_id", &client_id)
-        .append_pair("redirect_uri", &state.auth.github_redirect_uri)
-        .append_pair("state", &nonce)
-        .append_pair("scope", "read:user");
+        url.query_pairs_mut()
+            .append_pair("client_id", &client_id)
+            .append_pair("redirect_uri", &state.auth.github_redirect_uri)
+            .append_pair("state", &nonce)
+            .append_pair("scope", "read:user");
+        url
+    };
 
     let mut response = Redirect::to(authorization_url.as_str()).into_response();
     response.headers_mut().insert(

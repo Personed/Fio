@@ -13,6 +13,7 @@ use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 mod auth;
+mod conversation;
 mod goal_signals;
 mod goals;
 mod integrations;
@@ -147,6 +148,13 @@ async fn openapi() -> Json<serde_json::Value> {
                     "responses": { "202": { "description": "Evento persistido ou duplicado" }, "400": { "description": "Tipo, ação ou corpo inválido" }, "401": { "description": "Assinatura inválida" }, "413": { "description": "Corpo acima do limite" } }
                 }
             },
+            "/v1/conversation/messages": {
+                "get": { "summary": "Lista mensagens persistentes da conversa de forma incremental", "responses": { "200": { "description": "Mensagens" }, "401": { "description": "Sessão inválida" } } },
+                "post": { "summary": "Guarda mensagem com chave idempotente", "responses": { "201": { "description": "Mensagem persistida ou repetida" }, "400": { "description": "Entrada inválida" } } }
+            },
+            "/v1/projects": {
+                "get": { "summary": "Lista projetos, origem, HEAD e contagem de fatos", "responses": { "200": { "description": "Projetos" }, "401": { "description": "Sessão inválida" } } }
+            },
             "/v1/projects/{project_id}/facts/summary": {
                 "get": {
                     "summary": "Projeta fatos GitHub, estado de checks, lacunas e próxima ação de um projeto",
@@ -172,6 +180,9 @@ async fn openapi() -> Json<serde_json::Value> {
                     "summary": "Edita objetivo com versão esperada e nova revisão",
                     "responses": { "200": { "description": "Objetivo editado" }, "409": { "description": "Conflito de versão ou evento tardio" } }
                 }
+            },
+            "/v1/goals/{goal_id}/history": {
+                "get": { "summary": "Lista histórico materializado do objetivo", "responses": { "200": { "description": "Histórico" }, "404": { "description": "Objetivo ausente" } } }
             },
             "/v1/goals/{goal_id}/signals": {
                 "get": { "summary": "Lista resultados de sinais que retomaram o objetivo", "responses": { "200": { "description": "Sinais e provas" }, "404": { "description": "Objetivo ausente" } } }
@@ -219,6 +230,11 @@ fn app(state: AppState) -> Router {
             post(integrations::sync_installation),
         )
         .route("/v1/webhooks/github", post(integrations::webhook))
+        .route(
+            "/v1/conversation/messages",
+            get(conversation::list_messages).post(conversation::create_message),
+        )
+        .route("/v1/projects", get(project_facts::list_projects))
         .route(
             "/v1/projects/{project_id}/facts/summary",
             get(project_facts::facts_summary),

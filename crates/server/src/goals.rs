@@ -276,8 +276,19 @@ pub async fn list_goals(State(state): State<AppState>, headers: HeaderMap) -> Re
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let rows = sqlx::query(
-        "SELECT id, title, state, version, priority, budget_amount, budget_currency
-         FROM goals ORDER BY priority, created_at LIMIT 200",
+        "SELECT goal.id, goal.title, goal.state, goal.version, goal.priority, goal.budget_amount, goal.budget_currency,
+                link.project_id
+         FROM goals goal
+         LEFT JOIN LATERAL (
+           SELECT project_link.project_id
+           FROM goal_projects project_link
+           WHERE project_link.workspace_id = goal.workspace_id
+             AND project_link.goal_id = goal.id
+             AND project_link.role = 'target'
+           ORDER BY project_link.revision DESC
+           LIMIT 1
+         ) link ON true
+         ORDER BY goal.priority, goal.created_at LIMIT 200",
     )
     .fetch_all(&mut *tx)
     .await;
@@ -290,6 +301,7 @@ pub async fn list_goals(State(state): State<AppState>, headers: HeaderMap) -> Re
             .map(|row| {
                 serde_json::json!({
                     "id": row.get::<Uuid, _>("id"),
+                    "project_id": row.get::<Option<Uuid>, _>("project_id"),
                     "title": row.get::<String, _>("title"),
                     "state": row.get::<String, _>("state"),
                     "version": row.get::<i32, _>("version"),

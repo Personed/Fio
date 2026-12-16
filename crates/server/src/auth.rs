@@ -651,7 +651,7 @@ pub fn valid_return_to(value: &str, web_origin: &str) -> bool {
     value == web_origin || value.starts_with(&format!("{web_origin}/"))
 }
 
-async fn set_context(
+pub(crate) async fn set_context(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace_id: Uuid,
     user_id: Uuid,
@@ -717,17 +717,17 @@ fn expired_cookie_header(name: &str, path: &str, secure: bool, http_only: bool) 
     cookie_header(name, "", path, 0, secure, http_only)
 }
 
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random_hex(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     rand::Rng::fill(&mut rand::rng(), &mut buffer[..]);
     hex::encode(buffer)
 }
 
-fn sha256_hex(value: &str) -> Vec<u8> {
+pub(crate) fn sha256_hex(value: &str) -> Vec<u8> {
     Sha256::digest(value.as_bytes()).to_vec()
 }
 
-fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)

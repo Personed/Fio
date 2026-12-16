@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+psql_bin="$(command -v psql || true)"
+if [[ -z "$psql_bin" ]]; then
+  for candidate in /usr/lib/postgresql/*/bin/psql; do
+    [[ -x "$candidate" ]] && psql_bin="$candidate" && break
+  done
+fi
+[[ -n "$psql_bin" ]] || { echo "psql não encontrado" >&2; exit 1; }
+
+admin_psql_db() {
+  local database="$1"
+  shift
+  if "$psql_bin" -h /tmp -U postgres -d "$database" -c 'SELECT 1' >/dev/null 2>&1; then
+    "$psql_bin" -h /tmp -U postgres -d "$database" "$@"
+  else
+    (cd /tmp && sudo -n -u postgres "$psql_bin" -d "$database" "$@")
+  fi
+}
+
+./scripts/dev_postgres.sh >/dev/null
+cargo build -q -p fio-server
+admin_psql_db postgres -v ON_ERROR_STOP=1 <<'SQL' >/dev/null 2>&1
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE datname = 'fio_github_test' AND pid <> pg_backend_pid();
+DROP DATABASE IF EXISTS fio_github_test;
+CREATE DATABASE fio_github_test OWNER fio_migrator;
+SQL
+
+bind=127.0.0.1:4102
+base="http://${bind}"
+DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_github_test \
+MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_github_test \
+FIO_BIND="$bind" \
+FIO_AUTH_TEST_MODE=true \
+FIO_GITHUB_TEST_MODE=true \
+GITHUB_CLIENT_ID=test-client \
+GITHUB_CLIENT_SECRET=test-secret \
+GITHUB_APP_SLUG=fio-test-app \
+target/debug/fio-server >/tmp/fio-github-flow.log 2>&1 &
+server_pid=$!
+cleanup() {
+  kill "$server_pid" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+for attempt in $(seq 1 100); do
+  curl -fsS "$base/health/ready" >/dev/null 2>&1 && break
+  if ! kill -0 "$server_pid" >/dev/null 2>&1; then
+    cat /tmp/fio-github-flow.log >&2
+    exit 1
+  fi
+  sleep 0.5
+  if [[ "$attempt" == 100 ]]; then
+    cat /tmp/fio-github-flow.log >&2
+    echo "servidor GitHub App não ficou pronto" >&2
+    exit 1
+  fi
+done
+
+expect_status() {
+  local expected="$1"
+  shift
+  local status
+  status=$(curl -sS -o /tmp/fio-github-body -w '%{http_code}' "$@")
+  if [[ "$status" != "$expected" ]]; then
+    echo "status esperado $expected, observado $status; corpo:" >&2
+    cat /tmp/fio-github-body >&2
+    exit 1
+  fi
+}
+
+extract_header() {
+  tr -d '\r' < /tmp/fio-github-headers | sed -n "s/^$1: //p" | head -1
+}
+
+json_eval() {
+  python3 -c 'import json,sys; data=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1" < /tmp/fio-github-body
+}
+
+login() {
+  local code="$1"
+  curl -sS -D /tmp/fio-github-headers -o /dev/null "$base/v1/auth/github/start?return_to=/painel"
+  local location cookie
+  location=$(extract_header location)
+  cookie=$(extract_header set-cookie)
+  state=$(printf '%s' "$location" | sed -n 's/.*state=\([0-9a-f]\+\).*/\1/p')
+  state_cookie=$(printf '%s' "$cookie" | sed -n 's/fio_auth_state=\([^;]*\).*/\1/p')
+  [[ -n "$state" && "$state" == "$state_cookie" ]]
+  curl -sS -D /tmp/fio-github-headers -o /dev/null \
+    -H "Cookie: fio_auth_state=$state" \
+    "$base/v1/auth/github/callback?code=$code&state=$state"
+  session_cookie=$(tr -d '\r' < /tmp/fio-github-headers | sed -n 's/^set-cookie: fio_session=\([^;]*\).*/\1/p' | head -1)
+  csrf_cookie=$(tr -d '\r' < /tmp/fio-github-headers | sed -n 's/^set-cookie: fio_csrf=\([^;]*\).*/\1/p' | head -1)
+  [[ -n "$session_cookie" && -n "$csrf_cookie" ]]
+}
+
+login test-github-user
+owner_session="$session_cookie"
+owner_csrf="$csrf_cookie"
+owner_cookies="fio_session=$owner_session; fio_csrf=$owner_csrf"
+
+expect_status 401 "$base/v1/integrations/github/install/start"
+curl -sS -D /tmp/fio-github-headers -o /dev/null \
+  -H "Cookie: $owner_cookies" \
+  "$base/v1/integrations/github/install/start?return_to=/projetos"
+install_location=$(extract_header location)
+[[ "$install_location" == /v1/integrations/github/callback* ]]
+install_state=$(printf '%s' "$install_location" | sed -n 's/.*state=\([0-9a-f]\+\).*/\1/p')
+[[ -n "$install_state" ]]
+
+curl -sS -D /tmp/fio-github-headers -o /dev/null \
+  -H "Cookie: $owner_cookies" \
+  "$base$install_location"
+[[ "$(extract_header location)" == "/projetos" ]]
+expect_status 401 \
+  -H "Cookie: $owner_cookies" \
+  "$base$install_location"
+
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/integrations/github/installations"
+[[ "$(json_eval 'len(data)')" == "1" ]]
+installation_id=$(json_eval 'data[0]["id"]')
+[[ "$(json_eval 'data[0]["external_id"]')" == "987001" ]]
+[[ "$(json_eval 'data[0]["repositories"]')" == "1" ]]
+[[ "$(json_eval 'data[0]["missing_permissions"]')" == "[]" ]]
+
+expect_status 200 \
+  -H "Cookie: $owner_cookies" \
+  "$base/v1/integrations/github/installations/$installation_id/repositories"
+[[ "$(json_eval 'len(data)')" == "1" ]]
+[[ "$(json_eval 'data[0]["full_name"]')" == "octo-org/alpha" ]]
+if grep -q 'octo-org/beta' /tmp/fio-github-body; then
+  echo "repositório não concedido apareceu na listagem" >&2
+  exit 1
+fi
+
+expect_status 403 -X POST \
+  -H "Cookie: $owner_cookies" \
+  "$base/v1/integrations/github/installations/$installation_id/sync"
+expect_status 200 -X POST \
+  -H "Cookie: $owner_cookies" \
+  -H "x-fio-csrf: $owner_csrf" \
+  "$base/v1/integrations/github/installations/$installation_id/sync"
+[[ "$(json_eval 'data["synchronized_repositories"]')" == "1" ]]
+
+curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  --data '{"action":"renamed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado","default_branch":"main"}}' \
+  "$base/v1/webhooks/github" | grep -q '^204$'
+expect_status 200 \
+  -H "Cookie: $owner_cookies" \
+  "$base/v1/integrations/github/installations/$installation_id/repositories"
+[[ "$(json_eval 'data[0]["full_name"]')" == "octo-org/alpha-renomeado" ]]
+[[ "$(json_eval 'data[0]["access_state"]')" == "renamed" ]]
+
+curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  --data '{"action":"removed","installation":{"id":987001},"repositories_removed":[{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"}]}' \
+  "$base/v1/webhooks/github" | grep -q '^204$'
+expect_status 200 \
+  -H "Cookie: $owner_cookies" \
+  "$base/v1/integrations/github/installations/$installation_id/repositories"
+[[ "$(json_eval 'data[0]["access_state"]')" == "removed" ]]
+
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/auth/session"
+owner_workspace=$(json_eval 'data["workspace_id"]')
+owner_user=$(json_eval 'data["user_id"]')
+project_id=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT id FROM projects WHERE installation_id = '$installation_id' LIMIT 1" \
+  | tail -1 | tr -d '[:space:]')
+[[ -n "$project_id" ]]
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+SELECT set_config('app.workspace_id', '$owner_workspace', false), set_config('app.user_id', '$owner_user', false);
+INSERT INTO goals (workspace_id, id, title, state, version)
+VALUES ('$owner_workspace', '99999999-9999-9999-9999-999999999999', 'objetivo afetado', 'ready', 1);
+INSERT INTO goal_revisions (workspace_id, goal_id, revision, title)
+VALUES ('$owner_workspace', '99999999-9999-9999-9999-999999999999', 1, 'objetivo afetado');
+INSERT INTO goal_projects (workspace_id, goal_id, revision, project_id, role)
+VALUES ('$owner_workspace', '99999999-9999-9999-9999-999999999999', 1, '$project_id', 'target');
+SQL
+
+curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  --data '{"action":"suspend","installation":{"id":987001}}' \
+  "$base/v1/webhooks/github" | grep -q '^204$'
+goal_state=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT state FROM goals WHERE id = '99999999-9999-9999-9999-999999999999'" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$goal_state" == "paused" ]]
+expect_status 409 -X POST \
+  -H "Cookie: $owner_cookies" \
+  -H "x-fio-csrf: $owner_csrf" \
+  "$base/v1/integrations/github/installations/$installation_id/sync"
+
+curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  --data '{"action":"unsuspend","installation":{"id":987001}}' \
+  "$base/v1/webhooks/github" | grep -q '^204$'
+expect_status 200 -X POST \
+  -H "Cookie: $owner_cookies" \
+  -H "x-fio-csrf: $owner_csrf" \
+  "$base/v1/integrations/github/installations/$installation_id/sync"
+
+curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  --data '{"action":"deleted","installation":{"id":987001}}' \
+  "$base/v1/webhooks/github" | grep -q '^204$'
+expect_status 409 -X POST \
+  -H "Cookie: $owner_cookies" \
+  -H "x-fio-csrf: $owner_csrf" \
+  "$base/v1/integrations/github/installations/$installation_id/sync"
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/integrations/github/installations"
+[[ "$(json_eval 'data[0]["access_state"]')" == "revoked" ]]
+
+login test-github-user-other
+# Uma instalação sem os escopos mínimos expõe a matriz e as permissões ausentes sem pedir escrita.
+curl -sS -D /tmp/fio-github-headers -o /dev/null \
+  -H "Cookie: fio_session=$session_cookie; fio_csrf=$csrf_cookie" \
+  "$base/v1/integrations/github/install/start?test_installation_id=test-installation-empty"
+limited_location=$(extract_header location)
+curl -sS -o /dev/null \
+  -H "Cookie: fio_session=$session_cookie; fio_csrf=$csrf_cookie" \
+  "$base$limited_location"
+expect_status 200 -H "Cookie: fio_session=$session_cookie; fio_csrf=$csrf_cookie" "$base/v1/integrations/github/installations"
+[[ "$(json_eval 'data[0]["missing_permissions"]')" == "['contents', 'issues', 'pull_requests', 'checks', 'deployments']" ]]
+
+other_session="$session_cookie"
+other_csrf="$csrf_cookie"
+other_cookies="fio_session=$other_session; fio_csrf=$other_csrf"
+expect_status 200 -H "Cookie: $other_cookies" "$base/v1/integrations/github/installations"
+[[ "$(json_eval 'len(data)')" == "1" ]]
+[[ "$(json_eval 'data[0]["external_id"]')" == "test-installation-empty" ]]
+expect_status 404 \
+  -H "Cookie: $other_cookies" \
+  "$base/v1/integrations/github/installations/$installation_id/repositories"
+
+echo "fluxo GitHub App validado: estado único, concessão mínima, sincronização, renomeação, remoção, suspensão, revogação e isolamento de espaços"

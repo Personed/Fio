@@ -13,12 +13,14 @@ use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 mod auth;
+mod integrations;
 
 #[derive(Clone)]
 struct AppState {
     db: PostgresAdapter,
     migrated: Arc<AtomicBool>,
     auth: auth::AuthConfig,
+    integrations: integrations::GithubIntegrationConfig,
 }
 
 async fn live() -> Json<LiveStatus> {
@@ -105,6 +107,42 @@ async fn openapi() -> Json<serde_json::Value> {
                     "summary": "Revoga a sessão após validação CSRF",
                     "responses": { "204": { "description": "Sessão revogada" }, "401": { "description": "Sessão inválida" }, "403": { "description": "CSRF inválido" } }
                 }
+            },
+            "/v1/integrations/github/install/start": {
+                "get": {
+                    "summary": "Inicia instalação da GitHub App com estado autenticado de uso único",
+                    "responses": { "303": { "description": "Redireciona para instalação" }, "401": { "description": "Sessão inválida" }, "503": { "description": "App não configurada" } }
+                }
+            },
+            "/v1/integrations/github/callback": {
+                "get": {
+                    "summary": "Consome retorno da instalação e persiste somente repositórios concedidos",
+                    "responses": { "303": { "description": "Instalação vinculada" }, "401": { "description": "Estado inválido" }, "409": { "description": "Instalação revogada" } }
+                }
+            },
+            "/v1/integrations/github/installations": {
+                "get": {
+                    "summary": "Lista instalações e matriz mínima de permissões",
+                    "responses": { "200": { "description": "Instalações do espaço autenticado" }, "401": { "description": "Sessão inválida" } }
+                }
+            },
+            "/v1/integrations/github/installations/{installation_id}/repositories": {
+                "get": {
+                    "summary": "Lista apenas repositórios concedidos à instalação do espaço",
+                    "responses": { "200": { "description": "Repositórios concedidos" }, "401": { "description": "Sessão inválida" }, "404": { "description": "Instalação ausente no espaço" } }
+                }
+            },
+            "/v1/integrations/github/installations/{installation_id}/sync": {
+                "post": {
+                    "summary": "Sincroniza concessões com credencial de instalação curta, exigindo CSRF",
+                    "responses": { "200": { "description": "Sincronização concluída" }, "401": { "description": "Sessão inválida" }, "403": { "description": "CSRF inválido" }, "409": { "description": "Instalação suspensa ou revogada" } }
+                }
+            },
+            "/v1/webhooks/github": {
+                "post": {
+                    "summary": "Recebe eventos assinados de suspensão, remoção, renomeação e desinstalação",
+                    "responses": { "204": { "description": "Evento aplicado" }, "401": { "description": "Assinatura inválida" }, "202": { "description": "Evento ignorado" } }
+                }
             }
         }
     }))
@@ -119,6 +157,27 @@ fn app(state: AppState) -> Router {
         .route("/v1/auth/github/callback", get(auth::callback_github))
         .route("/v1/auth/session", get(auth::session))
         .route("/v1/auth/logout", post(auth::logout))
+        .route(
+            "/v1/integrations/github/install/start",
+            get(integrations::start_install),
+        )
+        .route(
+            "/v1/integrations/github/callback",
+            get(integrations::callback_install),
+        )
+        .route(
+            "/v1/integrations/github/installations",
+            get(integrations::list_installations),
+        )
+        .route(
+            "/v1/integrations/github/installations/{installation_id}/repositories",
+            get(integrations::list_repositories),
+        )
+        .route(
+            "/v1/integrations/github/installations/{installation_id}/sync",
+            post(integrations::sync_installation),
+        )
+        .route("/v1/webhooks/github", post(integrations::webhook))
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }
@@ -152,6 +211,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db,
             migrated,
             auth: auth::AuthConfig::from_env(),
+            integrations: integrations::GithubIntegrationConfig::from_env(),
         }),
     )
     .await?;
@@ -175,6 +235,7 @@ mod tests {
             db,
             migrated: Arc::new(AtomicBool::new(false)),
             auth: crate::auth::AuthConfig::test(),
+            integrations: crate::integrations::GithubIntegrationConfig::test(),
         })
         .oneshot(
             Request::builder()
@@ -194,6 +255,7 @@ mod tests {
             db,
             migrated: Arc::new(AtomicBool::new(false)),
             auth: crate::auth::AuthConfig::test(),
+            integrations: crate::integrations::GithubIntegrationConfig::test(),
         })
         .oneshot(
             Request::builder()
@@ -213,6 +275,7 @@ mod tests {
             db,
             migrated: Arc::new(AtomicBool::new(true)),
             auth: crate::auth::AuthConfig::test(),
+            integrations: crate::integrations::GithubIntegrationConfig::test(),
         })
         .oneshot(
             Request::builder()

@@ -22,7 +22,10 @@ admin_psql_db() {
 }
 
 ./scripts/dev_postgres.sh >/dev/null
+cargo build -q -p fio-server
 admin_psql_db postgres -v ON_ERROR_STOP=1 <<'SQL' >/dev/null 2>&1
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE datname = 'fio_auth_test' AND pid <> pg_backend_pid();
 DROP DATABASE IF EXISTS fio_auth_test;
 CREATE DATABASE fio_auth_test OWNER fio_migrator;
 SQL
@@ -35,7 +38,7 @@ FIO_BIND="$bind" \
 FIO_AUTH_TEST_MODE=true \
 GITHUB_CLIENT_ID=test-client \
 GITHUB_CLIENT_SECRET=test-secret \
-cargo run -p fio-server >/tmp/fio-auth-flow.log 2>&1 &
+target/debug/fio-server >/tmp/fio-auth-flow.log 2>&1 &
 server_pid=$!
 cleanup() {
   kill "$server_pid" >/dev/null 2>&1 || true

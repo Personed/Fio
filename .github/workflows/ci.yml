@@ -9,7 +9,8 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     env:
-      DATABASE_URL: postgres://fio:fio@127.0.0.1:5432/fio
+      DATABASE_URL: postgres://fio_app:fio_app@127.0.0.1:5432/fio
+      MIGRATION_DATABASE_URL: postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -28,12 +29,15 @@ jobs:
           sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL'
           DO $$
           BEGIN
-            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fio') THEN
-              CREATE ROLE fio LOGIN PASSWORD 'fio';
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fio_migrator') THEN
+              CREATE ROLE fio_migrator LOGIN PASSWORD 'fio_migrator';
+            END IF;
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fio_app') THEN
+              CREATE ROLE fio_app LOGIN PASSWORD 'fio_app';
             END IF;
           END
           $$;
-          SELECT 'CREATE DATABASE fio OWNER fio'
+          SELECT 'CREATE DATABASE fio OWNER fio_migrator'
           WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'fio')\gexec
           SQL
       - run: cargo fmt --all -- --check
@@ -46,3 +50,4 @@ jobs:
       - run: npm run build
         working-directory: web
       - run: ./scripts/e2e_smoke.sh
+      - run: ./scripts/test_db_isolation.sh

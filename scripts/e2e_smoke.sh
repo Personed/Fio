@@ -2,7 +2,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-export DATABASE_URL="${DATABASE_URL:-postgres://fio:fio@127.0.0.1:5432/fio}"
+export DATABASE_URL="${DATABASE_URL:-postgres://fio_app:fio_app@127.0.0.1:5432/fio}"
+export MIGRATION_DATABASE_URL="${MIGRATION_DATABASE_URL:-postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio}"
 export FIO_BIND="${FIO_BIND:-127.0.0.1:4100}"
 
 ./scripts/dev_postgres.sh >/dev/null

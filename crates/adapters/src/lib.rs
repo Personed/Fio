@@ -33,4 +33,8 @@ impl PostgresAdapter {
             .await?;
         Ok(())
     }
+
+    pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
+        sqlx::migrate!("../../migrations").run(&self.pool).await
+    }
 }

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -18,6 +20,7 @@ mod costs;
 mod goal_signals;
 mod goals;
 mod integrations;
+mod memory;
 mod project_facts;
 
 #[derive(Clone)]
@@ -157,6 +160,28 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/projects": {
                 "get": { "summary": "Lista projetos, origem, HEAD e contagem de fatos", "responses": { "200": { "description": "Projetos" }, "401": { "description": "Sessão inválida" } } }
             },
+            "/v1/projects/{project_id}/memory/facts": {
+                "get": { "summary": "Lista fatos de memória e tombstones do projeto", "responses": { "200": { "description": "Fatos" }, "404": { "description": "Projeto ausente" } } },
+                "post": { "summary": "Cria ou substitui fato rastreável com fonte, revisão, escopo e validade", "responses": { "201": { "description": "Fato persistido" }, "400": { "description": "Entrada inválida" } } }
+            },
+            "/v1/projects/{project_id}/memory/decisions": {
+                "post": { "summary": "Vincula decisão a trecho aprovado, cliente, objetivo, revisão e vigência", "responses": { "201": { "description": "Decisão persistida" }, "400": { "description": "Entrada inválida" } } }
+            },
+            "/v1/projects/{project_id}/memory/context": {
+                "get": { "summary": "Recupera contexto autorizado por projeto, cliente, objetivo, texto e limite de bytes", "responses": { "200": { "description": "Contexto e fontes incluídas" }, "404": { "description": "Projeto ausente" } } }
+            },
+            "/v1/memory/facts/{fact_id}/correct": {
+                "post": { "summary": "Corrige fato com histórico e nova revisão interna", "responses": { "200": { "description": "Fato corrigido" }, "409": { "description": "Fato esquecido" } } }
+            },
+            "/v1/memory/facts/{fact_id}/forget": {
+                "post": { "summary": "Esquece conteúdo e derivados preservando tombstone", "responses": { "200": { "description": "Fato esquecido" }, "404": { "description": "Fato ausente" } } }
+            },
+            "/v1/memory/facts/{fact_id}/revoke-preference": {
+                "post": { "summary": "Revoga preferência reutilizável explícita", "responses": { "200": { "description": "Preferência revogada" }, "409": { "description": "Não é preferência reutilizável" } } }
+            },
+            "/v1/memory/decisions/{decision_id}/revoke": {
+                "post": { "summary": "Revoga decisão de memória antes do fim da vigência", "responses": { "200": { "description": "Decisão revogada" }, "404": { "description": "Decisão ausente ou já revogada" } } }
+            },
             "/v1/projects/{project_id}/facts/summary": {
                 "get": {
                     "summary": "Projeta fatos GitHub, estado de checks, lacunas e próxima ação de um projeto",
@@ -258,6 +283,34 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/facts/summary",
             get(project_facts::facts_summary),
+        )
+        .route(
+            "/v1/projects/{project_id}/memory/facts",
+            post(memory::upsert_fact).get(memory::list_facts),
+        )
+        .route(
+            "/v1/projects/{project_id}/memory/decisions",
+            post(memory::create_decision),
+        )
+        .route(
+            "/v1/projects/{project_id}/memory/context",
+            get(memory::memory_context),
+        )
+        .route(
+            "/v1/memory/facts/{fact_id}/correct",
+            post(memory::correct_fact),
+        )
+        .route(
+            "/v1/memory/facts/{fact_id}/forget",
+            post(memory::forget_fact),
+        )
+        .route(
+            "/v1/memory/facts/{fact_id}/revoke-preference",
+            post(memory::revoke_preference),
+        )
+        .route(
+            "/v1/memory/decisions/{decision_id}/revoke",
+            post(memory::revoke_decision),
         )
         .route("/v1/goals", post(goals::create_goal).get(goals::list_goals))
         .route(

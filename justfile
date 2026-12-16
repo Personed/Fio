@@ -22,6 +22,7 @@ test:
     ./scripts/test_github_app_flow.sh
     ./scripts/test_goal_flow.sh
     ./scripts/test_cost_flow.sh
+    ./scripts/test_memory_flow.sh
     cd web && npm run build
 
 e2e:

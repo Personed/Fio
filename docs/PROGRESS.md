@@ -4,7 +4,7 @@ Este arquivo é o ponto de retomada operacional da missão. Ele registra o que j
 
 **Atualizado em:** 16 de dezembro de 2026
 **Base obrigatória:** `710aa74d35f8774677a3be3854886ce148c39a00` — planejamento v0.2
-**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) → PR #76 (F09) → PR #77 (F11) → PR #78 (F12) → PR #79 (F14) → PR #80 (F16) → PR #81 (F18) → PR #82 (F23) → PR #83 (F50) sobre `main`
+**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) → PR #76 (F09) → PR #77 (F11) → PR #78 (F12) → PR #79 (F14) → PR #80 (F16) → PR #81 (F18) → PR #82 (F23) → PR #83 (F50) → PR #84 (F15) sobre `main`
 **Estado geral:** fundação M0, primeira experiência M1 e infraestrutura inicial de M2 em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade concluída e versionada.
 
 ## Regras operacionais em vigor
@@ -103,15 +103,19 @@ Implementado: registro tipado de ferramentas, concessões delimitadas por capaci
 
 Implementado: contrato v1 do executor e primeiro runtime real do agente em Firecracker/KVM, com rootfs mínima sem Docker, vsock, credencial curta, proposta autenticada, restauração de digest em segunda microVM, dois espaços concorrentes, cancelamento, inatividade, reconciliação de órfão e rejeição de KVM falso. Persistência em fila/objetivos, inferência real, nó executor separado e recibo completo de consumo continuam pendentes. Destino Vertra registrado como restrição externa a comprovar (`/dev/kvm` + capacidades ou modalidade dedicada).
 
+### F15 · [#16](https://github.com/Personed/Fio/issues/16) · PR [#84](https://github.com/Personed/Fio/pull/84)
+
+Implementado: adaptador de modelo determinístico e real configurável por HTTPS, validação estrita de plano/ferramentas, cancelamento/timeout/erros tipados, recibo sanitizado com preço versionado e mediação da inferência pelo controle enquanto o convidado roda em microVM sem rede. Prova real KVM passou com plano válido e rejeição de troca silenciosa, JSON inválido, truncamento, indisponibilidade e KVM falso. Persistência/ledger, contexto autorizado e homologação externa continuam pendentes.
+
 ## CI da pilha
 
-No último estado observado, PRs #66–#80 estavam verdes; PRs #81–#83 acabam de entrar na pilha e aguardam observação de CI. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, PRs #66 e #83 estavam verdes; PR #84 acabou de entrar na pilha e aguarda observação de CI; o restante será reavaliado. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
 1. Corrigir qualquer falha de CI ou revisão na pilha #66–#80.
-2. Implementar F15 ([#16](https://github.com/Personed/Fio/issues/16)): adaptador de modelo substituível e saída estruturada, usando o runtime F50 sem homologação externa simulada.
-3. Integrar F50 à fila/objetivos e continuar F24/F17 conforme dependências.
+2. Persistir invocações de modelo, integrar fila/objetivos e ligar reservas F14 sem homologação externa simulada.
+3. Continuar F24/F17 conforme dependências e documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
 
@@ -128,7 +132,7 @@ No último estado observado, PRs #66–#80 estavam verdes; PRs #81–#83 acabam 
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

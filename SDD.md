@@ -162,7 +162,9 @@ JSON sobre HTTPS com contratos versionados em `/v1`. Gerar a especificação Ope
 | `POST /v1/goals/{id}/dependencies` | Vincular outro objetivo e verificar ciclo, autorização e condição |
 | `GET /v1/decisions` e `POST /v1/decisions/{id}/resolve` | Listar e responder uma única vez, indicando versão e alternativa |
 | `GET /v1/artifacts/{id}/access` | Conferir acesso e devolver URL de leitura temporária com resposta não cacheável |
-| `GET /v1/plans` e `GET /v1/usage` | Catálogo aplicável e uso consumido, em reserva e disponível |
+| `GET /v1/plans`, `GET /v1/usage` e `GET /v1/goals/{id}/costs` | Catálogo aplicável e uso consumido, em reserva e disponível. A rota por objetivo já implementada expõe período, limite do espaço, teto, reservas e lançamentos |
+| `POST /v1/goals/{id}/cost-reservations` e `POST /v1/cost-reservations/{id}/settle` | Reservar pior caso calculável, liquidar uma única vez por recibo e devolver somente o restante. `release` exige ausência confirmada; `uncertain` preserva o bloqueio |
+| `POST /v1/usage-entries/{id}/credit-adjustment` | Correção por lançamento compensatório imutável, sem editar ou apagar o débito original |
 | `POST /v1/billing/checkout` e `POST /v1/billing/portal` | Criar sessão hospedada vinculada ao dono. O navegador não concede acesso |
 | `POST /v1/account/export` e `POST /v1/account/erasure` | Pedidos autenticados, acompanháveis, com verificação adicional |
 | `POST /v1/hooks/github`, `POST /v1/hooks/billing` e `POST /v1/hooks/whatsapp` | Entradas assinadas. Verificação inicial do canal em `GET /v1/hooks/whatsapp`. Deduplicação por origem |

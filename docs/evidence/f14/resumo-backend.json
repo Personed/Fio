@@ -1,0 +1,115 @@
+{
+  "goal_id": "fbfe8fc3-fec1-40f5-9917-7ca55ec0a1d6",
+  "summary": {
+    "currency": "USD",
+    "entries": [
+      {
+        "amount": 25,
+        "currency": "USD",
+        "entry_kind": "debit",
+        "external_amount": 0,
+        "goal_id": "fbfe8fc3-fec1-40f5-9917-7ca55ec0a1d6",
+        "id": "bfece10f-8629-40d0-8dd3-09f8f26061db",
+        "reason": "uso medido sint\u00e9tico",
+        "receipt_key": "ui-cost-receipt-r1",
+        "reservation_id": "0065e5ec-69d9-41e0-bc5d-e867ee99c612"
+      },
+      {
+        "amount": 5,
+        "currency": "USD",
+        "entry_kind": "credit_adjustment",
+        "external_amount": 0,
+        "goal_id": "fbfe8fc3-fec1-40f5-9917-7ca55ec0a1d6",
+        "id": "9516a421-3e53-4cfc-8f16-f7c28a1d92c2",
+        "reason": "ajuste de bfece10f-8629-40d0-8dd3-09f8f26061db: corre\u00e7\u00e3o sint\u00e9tica de tarifa",
+        "receipt_key": "ui-cost-adjust-r1",
+        "reservation_id": "0065e5ec-69d9-41e0-bc5d-e867ee99c612"
+      }
+    ],
+    "goal": {
+      "available": 40,
+      "budget": 100,
+      "reserved": 40,
+      "used": 20
+    },
+    "goal_id": "fbfe8fc3-fec1-40f5-9917-7ca55ec0a1d6",
+    "goal_state": "paused",
+    "period": {
+      "external_reserved_not_debited": 0,
+      "start": "2026-12-01",
+      "workspace_available": 9933,
+      "workspace_limit": 10000,
+      "workspace_reserved": 47,
+      "workspace_used": 20
+    },
+    "reservations": [
+      {
+        "covered_externally": false,
+        "currency": "USD",
+        "goal_id": "fbfe8fc3-fec1-40f5-9917-7ca55ec0a1d6",
+        "id": "0065e5ec-69d9-41e0-bc5d-e867ee99c612",
+        "operation_key": "ui-cost-r1",
+        "operation_kind": "microvm",
+        "reason": "reserva sint\u00e9tica liquidada parcialmente",
+        "state": "settled",
+        "worst_case_amount": 30
+      },
+      {
+        "covered_externally": false,
+        "currency": "USD",
+        "goal_id": "fbfe8fc3-fec1-40f5-9917-7ca55ec0a1d6",
+        "id": "5f3d935f-69d4-4e30-830e-cd6b8c3c1862",
+        "operation_key": "ui-cost-r2",
+        "operation_kind": "microvm",
+        "reason": "reserva sint\u00e9tica ainda aberta",
+        "state": "reserved",
+        "worst_case_amount": 40
+      }
+    ]
+  },
+  "contrast_goal": {
+    "action": "reservar pequeno custo sem pausar",
+    "budget_amount": 50,
+    "budget_currency": "USD",
+    "created_at_unix": 1797455165,
+    "criteria": [
+      {
+        "description": "contraste de custo do espa\u00e7o",
+        "expected_proof": {
+          "kind": "ledger"
+        },
+        "key": "c1",
+        "required": true,
+        "review_policy": "required",
+        "source_versions": {
+          "sdd": "1"
+        }
+      }
+    ],
+    "id": "ffa64343-b3bc-4f2e-9c69-1acae030b584",
+    "next_step": "aguardar prazo persistido",
+    "priority": 30,
+    "project_id": "6e4e61a9-0405-40e6-90ec-b1d8dd747a3f",
+    "revision": 1,
+    "state": "waiting_event",
+    "success_condition": "reserva aparece no espa\u00e7o mas n\u00e3o na fila",
+    "title": "Objetivo ativo para contraste do espa\u00e7o",
+    "updated_at_unix": 1797455165,
+    "version": 1,
+    "wait_condition": {
+      "deadline_unix": 4102444800,
+      "type": "deadline"
+    }
+  },
+  "contrast_reservation": {
+    "covered_externally": false,
+    "currency": "USD",
+    "goal_id": "ffa64343-b3bc-4f2e-9c69-1acae030b584",
+    "id": "f2bdad93-54f8-47d6-a41a-b7439196ff57",
+    "operation_key": "ui-cost-workspace-contrast-r",
+    "operation_kind": "model",
+    "reason": "reserva de contraste do espa\u00e7o",
+    "state": "reserved",
+    "worst_case_amount": 7
+  }
+}

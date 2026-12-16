@@ -14,6 +14,7 @@ use tracing_subscriber::EnvFilter;
 
 mod auth;
 mod conversation;
+mod costs;
 mod goal_signals;
 mod goals;
 mod integrations;
@@ -25,6 +26,7 @@ struct AppState {
     migrated: Arc<AtomicBool>,
     auth: auth::AuthConfig,
     integrations: integrations::GithubIntegrationConfig,
+    default_workspace_cost_limit: i64,
 }
 
 async fn live() -> Json<LiveStatus> {
@@ -184,6 +186,24 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/goals/{goal_id}/history": {
                 "get": { "summary": "Lista histórico materializado do objetivo", "responses": { "200": { "description": "Histórico" }, "404": { "description": "Objetivo ausente" } } }
             },
+            "/v1/goals/{goal_id}/costs": {
+                "get": { "summary": "Mostra limite do período, teto do objetivo, reservas e lançamentos", "responses": { "200": { "description": "Custos e saldos" }, "404": { "description": "Objetivo ausente" } } }
+            },
+            "/v1/goals/{goal_id}/cost-reservations": {
+                "post": { "summary": "Reserva o pior caso calculável de uma operação paga", "responses": { "201": { "description": "Reserva criada" }, "200": { "description": "Reserva repetida" }, "409": { "description": "Limite insuficiente ou chave divergente" } } }
+            },
+            "/v1/cost-reservations/{reservation_id}/settle": {
+                "post": { "summary": "Liquida uso reportado uma vez e devolve o restante", "responses": { "201": { "description": "Uso liquidado" }, "200": { "description": "Recibo repetido" }, "409": { "description": "Conflito de recibo, reserva fechada ou excesso" } } }
+            },
+            "/v1/cost-reservations/{reservation_id}/release": {
+                "post": { "summary": "Libera reserva somente após ausência confirmada de efeito", "responses": { "200": { "description": "Reserva liberada" }, "409": { "description": "Resultado incerto ou reserva fechada" } } }
+            },
+            "/v1/cost-reservations/{reservation_id}/uncertain": {
+                "post": { "summary": "Marca timeout/resultado incerto sem liberar saldo", "responses": { "200": { "description": "Reserva incerta" }, "409": { "description": "Reserva fechada" } } }
+            },
+            "/v1/usage-entries/{entry_id}/credit-adjustment": {
+                "post": { "summary": "Cria ajuste compensatório imutável sem alterar o lançamento original", "responses": { "201": { "description": "Ajuste criado" }, "200": { "description": "Ajuste repetido" }, "409": { "description": "Ajuste inválido ou recibo divergente" } } }
+            },
             "/v1/goals/{goal_id}/signals": {
                 "get": { "summary": "Lista resultados de sinais que retomaram o objetivo", "responses": { "200": { "description": "Sinais e provas" }, "404": { "description": "Objetivo ausente" } } }
             },
@@ -246,6 +266,27 @@ fn app(state: AppState) -> Router {
         )
         .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
+        .route("/v1/goals/{goal_id}/costs", get(costs::goal_costs))
+        .route(
+            "/v1/goals/{goal_id}/cost-reservations",
+            post(costs::reserve_cost),
+        )
+        .route(
+            "/v1/cost-reservations/{reservation_id}/settle",
+            post(costs::settle_cost),
+        )
+        .route(
+            "/v1/cost-reservations/{reservation_id}/release",
+            post(costs::release_cost),
+        )
+        .route(
+            "/v1/cost-reservations/{reservation_id}/uncertain",
+            post(costs::mark_cost_uncertain),
+        )
+        .route(
+            "/v1/usage-entries/{entry_id}/credit-adjustment",
+            post(costs::credit_adjustment),
+        )
         .route("/v1/goals/{goal_id}/pause", post(goals::pause_goal))
         .route("/v1/goals/{goal_id}/resume", post(goals::resume_goal))
         .route("/v1/goals/{goal_id}/cancel", post(goals::cancel_goal))
@@ -280,6 +321,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         migrated,
         auth: auth::AuthConfig::from_env(),
         integrations: integrations::GithubIntegrationConfig::from_env(),
+        default_workspace_cost_limit: std::env::var("FIO_DEFAULT_WORKSPACE_COST_LIMIT")
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value >= 0)
+            .unwrap_or(10000),
     };
     let scheduler_config = fio_adapters::scheduler::SchedulerConfig {
         worker_id: format!("api-{address}"),
@@ -319,6 +365,7 @@ mod tests {
             migrated: Arc::new(AtomicBool::new(false)),
             auth: crate::auth::AuthConfig::test(),
             integrations: crate::integrations::GithubIntegrationConfig::test(),
+            default_workspace_cost_limit: 10000,
         })
         .oneshot(
             Request::builder()
@@ -339,6 +386,7 @@ mod tests {
             migrated: Arc::new(AtomicBool::new(false)),
             auth: crate::auth::AuthConfig::test(),
             integrations: crate::integrations::GithubIntegrationConfig::test(),
+            default_workspace_cost_limit: 10000,
         })
         .oneshot(
             Request::builder()
@@ -359,6 +407,7 @@ mod tests {
             migrated: Arc::new(AtomicBool::new(true)),
             auth: crate::auth::AuthConfig::test(),
             integrations: crate::integrations::GithubIntegrationConfig::test(),
+            default_workspace_cost_limit: 10000,
         })
         .oneshot(
             Request::builder()

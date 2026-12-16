@@ -61,6 +61,22 @@ type ResumoProjeto = {
   };
 };
 
+type CustosObjetivo = {
+  goal_state: string;
+  period: {
+    workspace_limit: number;
+    workspace_used: number;
+    workspace_reserved: number;
+    workspace_available: number;
+  };
+  goal: {
+    budget: number;
+    used: number;
+    reserved: number;
+    available: number;
+  };
+};
+
 function cookie(name: string) {
   return document.cookie
     .split(';')
@@ -105,6 +121,7 @@ function App() {
   const [projetos, setProjetos] = useState<Projeto[]>([]);
   const [resumos, setResumos] = useState<Record<string, ResumoProjeto>>({});
   const [objetivos, setObjetivos] = useState<Objetivo[]>([]);
+  const [custos, setCustos] = useState<Record<string, CustosObjetivo>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const ultimaMensagemSeqRef = useRef(0);
   const [reconexao, setReconexao] = useState<'conectado' | 'reconectando' | 'erro'>('conectado');
@@ -164,6 +181,16 @@ function App() {
         }),
       );
       setResumos(Object.fromEntries(resumoEntries));
+      const custoEntries = await Promise.all(
+        goals.slice(0, 30).map(async (objetivo) => {
+          try {
+            return [objetivo.id, await api<CustosObjetivo>(`/v1/goals/${objetivo.id}/costs`)] as const;
+          } catch {
+            return [objetivo.id, null] as const;
+          }
+        }),
+      );
+      setCustos(Object.fromEntries(custoEntries.filter((entry): entry is readonly [string, CustosObjetivo] => entry[1] !== null)));
       setReconexao((estado) => (estado === 'reconectando' ? 'conectado' : estado));
     } catch {
       setReconexao('erro');
@@ -315,7 +342,7 @@ function App() {
                 <div className="mensagens" aria-label="Mensagens">
                   {mensagens.length === 0 && objetivos.length === 0 ? <div className="empty"><strong>Nenhuma atividade ainda.</strong><span>Use a criação guiada para registrar o primeiro objetivo real.</span></div> : null}
                   {mensagens.map((mensagem) => <article className="mensagem" key={mensagem.id}><strong>Você</strong><p>{mensagem.body}</p></article>)}
-                  {objetivos.map((objetivo) => <article className="mensagem sistema" key={objetivo.id}><strong>Objetivo registrado</strong><p>{objetivo.title} · estado {objetivo.state}</p></article>)}
+                  {objetivos.map((objetivo) => <article className="mensagem sistema" key={objetivo.id}><strong>Objetivo registrado</strong><p>{objetivo.title} · estado {objetivo.state}{custos[objetivo.id] ? ` · ${custos[objetivo.id].goal.used} usado, ${custos[objetivo.id].goal.reserved} reservado, ${custos[objetivo.id].goal.available} disponível` : ''}</p></article>)}
                 </div>
                 <form onSubmit={enviarMensagem} className="composer">
                   <label htmlFor="mensagem">Mensagem para o histórico</label>
@@ -399,6 +426,12 @@ function App() {
                     <article className="card" key={objetivo.id}>
                       <header><h3>{objetivo.title}</h3><span>{objetivo.state} · versão {objetivo.version}</span></header>
                       <p>Orçamento {objetivo.budget_amount} {objetivo.budget_currency} · prioridade {objetivo.priority}</p>
+                      {custos[objetivo.id] && (
+                        <dl className="custos">
+                          <div><dt>Objetivo</dt><dd>{custos[objetivo.id].goal.used} usado · {custos[objetivo.id].goal.reserved} reservado · {custos[objetivo.id].goal.available} disponível</dd></div>
+                          <div><dt>Espaço no mês</dt><dd>{custos[objetivo.id].period.workspace_used} usado · {custos[objetivo.id].period.workspace_reserved} reservado · {custos[objetivo.id].period.workspace_available} disponível de {custos[objetivo.id].period.workspace_limit}</dd></div>
+                        </dl>
+                      )}
                       <div className="card-actions">
                         {objetivo.state === 'paused' && <button type="button" onClick={() => transicao(objetivo, 'resume')}>Retomar</button>}
                         {objetivo.state !== 'cancelled' && <button type="button" className="danger" onClick={() => transicao(objetivo, 'cancel')}>Cancelar objetivo</button>}

@@ -21,6 +21,7 @@ test:
     ./scripts/test_auth_flow.sh
     ./scripts/test_github_app_flow.sh
     ./scripts/test_goal_flow.sh
+    ./scripts/test_cost_flow.sh
     cd web && npm run build
 
 e2e:

@@ -204,17 +204,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address: SocketAddr = bind.parse()?;
     let listener = tokio::net::TcpListener::bind(address).await?;
 
+    let app_state = AppState {
+        db,
+        migrated,
+        auth: auth::AuthConfig::from_env(),
+        integrations: integrations::GithubIntegrationConfig::from_env(),
+    };
+    let scheduler_config = fio_adapters::scheduler::SchedulerConfig {
+        worker_id: format!("api-{address}"),
+        batch_size: 4,
+        lease_seconds: 30,
+        poll_interval: Duration::from_millis(200),
+        kinds: vec!["process_github_webhook".into()],
+    };
+    let _github_webhook_worker = fio_adapters::scheduler::spawn_job_worker(
+        app_state.db.pool().clone(),
+        scheduler_config,
+        std::sync::Arc::new(integrations::GithubWebhookJobHandler::new(
+            app_state.clone(),
+        )),
+    );
+
     tracing::info!(%address, "servidor Fio ouvindo");
-    axum::serve(
-        listener,
-        app(AppState {
-            db,
-            migrated,
-            auth: auth::AuthConfig::from_env(),
-            integrations: integrations::GithubIntegrationConfig::from_env(),
-        }),
-    )
-    .await?;
+    axum::serve(listener, app(app_state)).await?;
     Ok(())
 }
 

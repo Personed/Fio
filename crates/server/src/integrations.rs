@@ -170,33 +170,38 @@ async fn fetch_installation_grant(
         .await
         .map_err(|_| ProviderError::InvalidResponse)?;
 
-    let repositories_response = client
-        .get(format!(
-            "{}/installation/repositories?per_page=100",
-            config.api_base
-        ))
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .header(reqwest::header::USER_AGENT, "fio-installation")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .bearer_auth(&token.token)
-        .send()
-        .await
-        .map_err(|_| ProviderError::Unavailable)?;
-    if repositories_response.status() == reqwest::StatusCode::NOT_FOUND
-        || repositories_response.status() == reqwest::StatusCode::GONE
-    {
-        return Err(ProviderError::Revoked);
+    let mut repositories = Vec::new();
+    for page in 1..=5 {
+        let repositories_response = client
+            .get(format!(
+                "{}/installation/repositories?per_page=100&page={page}",
+                config.api_base
+            ))
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header(reqwest::header::USER_AGENT, "fio-installation")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .bearer_auth(&token.token)
+            .send()
+            .await
+            .map_err(|_| ProviderError::Unavailable)?;
+        if repositories_response.status() == reqwest::StatusCode::NOT_FOUND
+            || repositories_response.status() == reqwest::StatusCode::GONE
+        {
+            return Err(ProviderError::Revoked);
+        }
+        let page_repositories = repositories_response
+            .error_for_status()
+            .map_err(|_| ProviderError::InvalidResponse)?
+            .json::<GithubRepositoriesResponse>()
+            .await
+            .map_err(|_| ProviderError::InvalidResponse)?
+            .repositories;
+        let page_len = page_repositories.len();
+        repositories.extend(page_repositories.into_iter().map(repository_grant));
+        if page_len < 100 {
+            break;
+        }
     }
-    let repositories = repositories_response
-        .error_for_status()
-        .map_err(|_| ProviderError::InvalidResponse)?
-        .json::<GithubRepositoriesResponse>()
-        .await
-        .map_err(|_| ProviderError::InvalidResponse)?
-        .repositories
-        .into_iter()
-        .map(repository_grant)
-        .collect();
 
     Ok(InstallationGrant {
         external_id: installation_external_id.to_string(),
@@ -766,6 +771,20 @@ pub async fn sync_installation(
         )
             .into_response();
     }
+    match reconciliation_slot(&state, auth.workspace_id, installation_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "limite de reconciliação atingido; aguarde o recuo",
+            )
+                .into_response();
+        }
+        Err(error) => {
+            tracing::warn!(%error, "falha ao reservar reconciliação GitHub");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
     let grant = match fetch_installation_grant(&state.integrations, &installation.external_id).await
     {
         Ok(grant) => grant,
@@ -788,12 +807,15 @@ pub async fn sync_installation(
         }
     };
     match persist_installation_grant(&state, auth.workspace_id, auth.user_id, &grant).await {
-        Ok(_) => Json(SyncResponse {
-            installation_id,
-            synchronized_repositories: grant.repositories.len(),
-            access_state: "active".into(),
-        })
-        .into_response(),
+        Ok(_) => {
+            let _ = record_reconciliation_success(&state, auth.workspace_id, installation_id).await;
+            Json(SyncResponse {
+                installation_id,
+                synchronized_repositories: grant.repositories.len(),
+                access_state: "active".into(),
+            })
+            .into_response()
+        }
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
@@ -869,11 +891,123 @@ async fn mark_installation_access(
     tx.commit().await
 }
 
+async fn reconciliation_slot(
+    state: &AppState,
+    workspace_id: Uuid,
+    installation_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    const MAX_CALLS_PER_MINUTE: i32 = 5;
+    let now = now_unix();
+    let mut tx = state.db.pool().begin().await?;
+    sqlx::query("SELECT set_config('app.workspace_id', $1, true)")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO integration_cursors
+         (workspace_id, installation_id, resource, cursor, page, calls_in_window, window_started_at_unix)
+         VALUES ($1, $2, 'repositories', '', 1, 0, $3)
+         ON CONFLICT (workspace_id, installation_id, resource) DO NOTHING",
+    )
+    .bind(workspace_id)
+    .bind(installation_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    let row = sqlx::query(
+        "SELECT calls_in_window, window_started_at_unix, backoff_until_unix
+         FROM integration_cursors
+         WHERE workspace_id = $1 AND installation_id = $2 AND resource = 'repositories'
+         FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(installation_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let mut calls = row.get::<i32, _>("calls_in_window");
+    let mut window_started = row.get::<i64, _>("window_started_at_unix");
+    let backoff_until = row.get::<i64, _>("backoff_until_unix");
+    if backoff_until > now {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    if now - window_started >= 60 {
+        calls = 0;
+        window_started = now;
+    }
+    if calls >= MAX_CALLS_PER_MINUTE {
+        sqlx::query(
+            "UPDATE integration_cursors
+             SET backoff_until_unix = $3, updated_at = now()
+             WHERE workspace_id = $1 AND installation_id = $2 AND resource = 'repositories'",
+        )
+        .bind(workspace_id)
+        .bind(installation_id)
+        .bind(now + 10)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE integration_cursors
+         SET calls_in_window = $3, window_started_at_unix = $4, updated_at = now()
+         WHERE workspace_id = $1 AND installation_id = $2 AND resource = 'repositories'",
+    )
+    .bind(workspace_id)
+    .bind(installation_id)
+    .bind(calls + 1)
+    .bind(window_started)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn record_reconciliation_success(
+    state: &AppState,
+    workspace_id: Uuid,
+    installation_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let mut tx = state.db.pool().begin().await?;
+    sqlx::query("SELECT set_config('app.workspace_id', $1, true)")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE integration_cursors
+         SET cursor = 'repositories:v1', page = 1, last_error = NULL, updated_at = now()
+         WHERE workspace_id = $1 AND installation_id = $2 AND resource = 'repositories'",
+    )
+    .bind(workspace_id)
+    .bind(installation_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
 pub async fn webhook(State(state): State<AppState>, headers: HeaderMap, body: String) -> Response {
+    const MAX_WEBHOOK_BYTES: usize = 1024 * 1024;
+    if body.len() > MAX_WEBHOOK_BYTES {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     if !valid_webhook_signature(&state.integrations, &headers, body.as_bytes()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let payload: GithubWebhookPayload = match serde_json::from_str(&body) {
+    let Some(delivery_id) = header_text(&headers, "x-github-delivery") else {
+        return (StatusCode::BAD_REQUEST, "entrega sem x-github-delivery").into_response();
+    };
+    let Some(github_event) = header_text(&headers, "x-github-event") else {
+        return (StatusCode::BAD_REQUEST, "entrega sem x-github-event").into_response();
+    };
+    if delivery_id.len() > 128 || github_event.len() > 64 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let payload_value: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(payload) => payload,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let payload: GithubWebhookPayload = match serde_json::from_value(payload_value.clone()) {
         Ok(payload) => payload,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
@@ -896,42 +1030,79 @@ pub async fn webhook(State(state): State<AppState>, headers: HeaderMap, body: St
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let (workspace_id, installation_id) = route;
-    let action = payload.action.as_deref().unwrap_or("");
-    let result = match action {
-        "deleted" => {
-            mark_installation_access(
-                &state,
-                workspace_id,
-                installation_id,
-                "revoked",
-                Some("desinstalada"),
-            )
+
+    if let Some(repository) = payload.repository.as_ref() {
+        let mut tx = match state.db.pool().begin().await {
+            Ok(tx) => tx,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if sqlx::query("SELECT set_config('app.workspace_id', $1, true)")
+            .bind(workspace_id.to_string())
+            .execute(&mut *tx)
             .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        "suspend" => {
-            mark_installation_access(
-                &state,
-                workspace_id,
-                installation_id,
-                "suspended",
-                Some("suspensa no GitHub"),
-            )
-            .await
+        let bound = sqlx::query(
+            "SELECT 1 AS found FROM installation_repositories
+             WHERE workspace_id = $1 AND installation_id = $2 AND external_id = $3",
+        )
+        .bind(workspace_id)
+        .bind(installation_id)
+        .bind(repository.id.to_string())
+        .fetch_optional(&mut *tx)
+        .await;
+        let _ = tx.commit().await;
+        match bound {
+            Ok(Some(_)) => {}
+            Ok(None) => return StatusCode::ACCEPTED.into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
-        "unsuspend" => {
-            mark_installation_access(&state, workspace_id, installation_id, "active", None).await
-        }
-        "removed" => {
-            mark_repositories_removed(&state, workspace_id, installation_id, &payload).await
-        }
-        "renamed" => mark_repository_renamed(&state, workspace_id, installation_id, &payload).await,
-        _ => Ok(()),
-    };
-    if result.is_err() {
-        StatusCode::SERVICE_UNAVAILABLE.into_response()
-    } else {
-        StatusCode::NO_CONTENT.into_response()
     }
+
+    let job_payload = serde_json::json!({
+        "delivery_id": delivery_id,
+        "github_event": github_event,
+        "action": payload.action,
+        "installation_external_id": external_id,
+        "installation_id": installation_id,
+        "repository_external_id": payload.repository.as_ref().map(|repository| repository.id.to_string()),
+        "payload": payload_value,
+    });
+    let input = fio_adapters::queue::EventJobInput {
+        workspace_id,
+        event_id: Uuid::new_v4(),
+        source: "github",
+        source_delivery_id: delivery_id.clone(),
+        event_type: "github_webhook",
+        event_payload: job_payload.clone(),
+        job_id: Uuid::new_v4(),
+        job_kind: "process_github_webhook",
+        job_dedupe_key: format!("github:{delivery_id}"),
+        job_payload,
+        priority: 100,
+        run_at_unix: now_unix(),
+        max_attempts: 5,
+    };
+    match fio_adapters::queue::enqueue_event_with_job(state.db.pool(), input).await {
+        Ok(fio_adapters::queue::EnqueueOutcome::Inserted { .. })
+        | Ok(fio_adapters::queue::EnqueueOutcome::DuplicateEvent) => {
+            StatusCode::ACCEPTED.into_response()
+        }
+        Err(error) => {
+            tracing::warn!(%error, "falha ao persistir webhook GitHub");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .filter(|value| !value.trim().is_empty())
 }
 
 fn valid_webhook_signature(
@@ -1047,6 +1218,404 @@ async fn mark_repository_renamed(
     tx.commit().await
 }
 
+pub struct GithubWebhookJobHandler {
+    state: AppState,
+}
+
+impl GithubWebhookJobHandler {
+    pub fn new(state: AppState) -> Self {
+        Self { state }
+    }
+}
+
+impl fio_adapters::scheduler::JobHandler for GithubWebhookJobHandler {
+    fn handle<'a>(
+        &'a self,
+        workspace_id: Uuid,
+        _job_id: Uuid,
+        payload: serde_json::Value,
+    ) -> fio_adapters::scheduler::BoxedFuture<'a, fio_adapters::scheduler::JobOutcome> {
+        Box::pin(async move {
+            match process_github_webhook(&self.state, workspace_id, payload).await {
+                Ok(()) => fio_adapters::scheduler::JobOutcome::Complete { outbox: None },
+                Err(error) => {
+                    tracing::warn!(%error, "falha ao processar webhook GitHub durável");
+                    fio_adapters::scheduler::JobOutcome::RetryableFailure
+                }
+            }
+        })
+    }
+}
+
+async fn process_github_webhook(
+    state: &AppState,
+    workspace_id: Uuid,
+    job_payload: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    let delivery_id = job_payload
+        .get("delivery_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    let github_event = job_payload
+        .get("github_event")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    let action = job_payload
+        .get("action")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let installation_id = job_payload
+        .get("installation_id")
+        .and_then(|value| value.as_str())
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or(sqlx::Error::RowNotFound)?;
+    let raw_payload = job_payload
+        .get("payload")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let payload: GithubWebhookPayload =
+        serde_json::from_value(raw_payload.clone()).map_err(|_| sqlx::Error::RowNotFound)?;
+
+    match (github_event.as_str(), action.as_deref()) {
+        ("installation", Some("deleted")) => {
+            mark_installation_access(
+                state,
+                workspace_id,
+                installation_id,
+                "revoked",
+                Some("desinstalada"),
+            )
+            .await?
+        }
+        ("installation", Some("suspend")) => {
+            mark_installation_access(
+                state,
+                workspace_id,
+                installation_id,
+                "suspended",
+                Some("suspensa no GitHub"),
+            )
+            .await?
+        }
+        ("installation", Some("unsuspend")) => {
+            mark_installation_access(state, workspace_id, installation_id, "active", None).await?
+        }
+        ("installation_repositories", Some("removed")) => {
+            mark_repositories_removed(state, workspace_id, installation_id, &payload).await?
+        }
+        ("repository", Some("renamed")) => {
+            mark_repository_renamed(state, workspace_id, installation_id, &payload).await?
+        }
+        _ => {}
+    }
+
+    persist_normalized_github_event(
+        state,
+        workspace_id,
+        installation_id,
+        &delivery_id,
+        &github_event,
+        action.as_deref(),
+        &raw_payload,
+    )
+    .await
+}
+
+async fn persist_normalized_github_event(
+    state: &AppState,
+    workspace_id: Uuid,
+    installation_id: Uuid,
+    delivery_id: &str,
+    github_event: &str,
+    action: Option<&str>,
+    raw_payload: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    if delivery_id.is_empty() {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    let normalized = normalize_github_payload(github_event, action, raw_payload);
+    let entity_key = normalized
+        .get("entity_key")
+        .and_then(|value| value.as_str())
+        .unwrap_or("github:unknown")
+        .to_string();
+    let event_time_unix = normalized
+        .get("event_time_unix")
+        .and_then(|value| value.as_i64())
+        .unwrap_or_else(now_unix);
+    let sha = normalized
+        .get("sha")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let repository_external_id = raw_payload
+        .get("repository")
+        .and_then(|repository| repository.get("id"))
+        .and_then(|id| {
+            id.as_u64()
+                .map(|value| value.to_string())
+                .or_else(|| id.as_str().map(str::to_string))
+        });
+
+    let inbox_event_id = Uuid::new_v4();
+    let event_id = Uuid::new_v4();
+    let mut tx = state.db.pool().begin().await?;
+    sqlx::query("SELECT set_config('app.workspace_id', $1, true)")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let repository_id = if let Some(external_id) = repository_external_id {
+        sqlx::query(
+            "SELECT p.id FROM projects p
+             WHERE p.workspace_id = $1 AND p.installation_id = $2 AND p.external_id = $3",
+        )
+        .bind(workspace_id)
+        .bind(installation_id)
+        .bind(external_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|row| row.get::<Uuid, _>("id"))
+    } else {
+        None
+    };
+    let inbox_id = sqlx::query(
+        "SELECT id FROM inbox_events
+         WHERE workspace_id = $1 AND source = 'github' AND source_delivery_id = $2",
+    )
+    .bind(workspace_id)
+    .bind(delivery_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .map(|row| row.get::<Uuid, _>("id"))
+    .unwrap_or(inbox_event_id);
+    if sqlx::query(
+        "SELECT 1 AS found FROM github_events WHERE workspace_id = $1 AND delivery_id = $2",
+    )
+    .bind(workspace_id)
+    .bind(delivery_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_some()
+    {
+        tx.commit().await?;
+        return Ok(());
+    }
+
+    let newer_exists = sqlx::query(
+        "SELECT 1 AS found FROM github_events
+         WHERE workspace_id = $1 AND entity_key = $2 AND event_time_unix > $3 LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(&entity_key)
+    .bind(event_time_unix)
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_some();
+    sqlx::query(
+        "INSERT INTO github_events
+         (workspace_id, id, inbox_event_id, installation_id, repository_id, delivery_id, event_type, action,
+          entity_key, event_time_unix, sha, payload, normalized, obsolete)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+    )
+    .bind(workspace_id)
+    .bind(event_id)
+    .bind(inbox_id)
+    .bind(installation_id)
+    .bind(repository_id)
+    .bind(delivery_id)
+    .bind(github_event)
+    .bind(action)
+    .bind(&entity_key)
+    .bind(event_time_unix)
+    .bind(sha)
+    .bind(raw_payload)
+    .bind(&normalized)
+    .bind(newer_exists)
+    .execute(&mut *tx)
+    .await?;
+    if !newer_exists {
+        sqlx::query(
+            "UPDATE github_events SET obsolete = true
+             WHERE workspace_id = $1 AND entity_key = $2 AND event_time_unix < $3 AND id <> $4",
+        )
+        .bind(workspace_id)
+        .bind(&entity_key)
+        .bind(event_time_unix)
+        .bind(event_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+fn normalize_github_payload(
+    github_event: &str,
+    action: Option<&str>,
+    payload: &serde_json::Value,
+) -> serde_json::Value {
+    let repository = payload.get("repository");
+    let repository_id = repository
+        .and_then(|repo| repo.get("id"))
+        .and_then(|value| value.as_u64())
+        .map(|value| value.to_string());
+    let repository_name = repository
+        .and_then(|repo| repo.get("full_name"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let mut entity_key = format!(
+        "github:{github_event}:repository:{}",
+        repository_id.clone().unwrap_or_else(|| "none".into())
+    );
+    let mut sha = None;
+    let mut details = serde_json::json!({});
+    match github_event {
+        "push" => {
+            sha = payload
+                .get("after")
+                .and_then(|value| value.as_str())
+                .map(str::to_string);
+            details = serde_json::json!({
+                "ref": payload.get("ref"),
+                "before": payload.get("before"),
+                "after": payload.get("after"),
+            });
+        }
+        "pull_request" => {
+            if let Some(number) = payload.get("number").and_then(|value| value.as_u64()) {
+                entity_key = format!(
+                    "github:pull_request:{}:{number}",
+                    repository_id.clone().unwrap_or_else(|| "none".into())
+                );
+            }
+            let pr = payload.get("pull_request");
+            sha = pr
+                .and_then(|value| value.get("head"))
+                .and_then(|value| value.get("sha"))
+                .and_then(|value| value.as_str())
+                .map(str::to_string);
+            details = serde_json::json!({
+                "number": payload.get("number"),
+                "state": pr.and_then(|value| value.get("state")),
+                "base_sha": pr.and_then(|value| value.get("base")).and_then(|value| value.get("sha")),
+                "base_ref": pr.and_then(|value| value.get("base")).and_then(|value| value.get("ref")),
+                "head_sha": sha,
+                "base_changed": payload.get("changes").and_then(|value| value.get("base")).is_some(),
+                "reopened": action == Some("reopened"),
+            });
+        }
+        "pull_request_review" | "pull_request_review_comment" | "issue_comment" | "issues" => {
+            let number = payload
+                .get("issue")
+                .and_then(|value| value.get("number"))
+                .and_then(|value| value.as_u64())
+                .or_else(|| payload.get("number").and_then(|value| value.as_u64()));
+            if let Some(number) = number {
+                entity_key = format!(
+                    "github:{github_event}:{}:{number}",
+                    repository_id.clone().unwrap_or_else(|| "none".into())
+                );
+            }
+            details = serde_json::json!({
+                "number": number,
+                "review_state": payload.get("review").and_then(|value| value.get("state")),
+                "comment_id": payload.get("comment").and_then(|value| value.get("id")),
+            });
+        }
+        "check_run" | "check_suite" => {
+            let object = payload
+                .get(github_event)
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            sha = object
+                .get("head_sha")
+                .and_then(|value| value.as_str())
+                .map(str::to_string);
+            entity_key = format!(
+                "github:{github_event}:{}:{}",
+                repository_id.clone().unwrap_or_else(|| "none".into()),
+                sha.clone().unwrap_or_else(|| "unknown".into())
+            );
+            details = serde_json::json!({
+                "status": object.get("status"),
+                "conclusion": object.get("conclusion"),
+                "name": object.get("name"),
+                "head_sha": sha,
+            });
+        }
+        "deployment_status" => {
+            sha = payload
+                .get("deployment")
+                .and_then(|value| value.get("sha"))
+                .and_then(|value| value.as_str())
+                .map(str::to_string);
+            entity_key = format!(
+                "github:deployment:{}:{}",
+                repository_id.clone().unwrap_or_else(|| "none".into()),
+                sha.clone().unwrap_or_else(|| "unknown".into())
+            );
+            details = serde_json::json!({
+                "state": payload.get("deployment_status").and_then(|value| value.get("state")),
+                "environment": payload.get("deployment").and_then(|value| value.get("environment")),
+                "sha": sha,
+            });
+        }
+        "installation" | "installation_repositories" => {
+            entity_key = format!(
+                "github:{github_event}:installation:{}",
+                payload
+                    .get("installation")
+                    .and_then(|value| value.get("id"))
+                    .and_then(|value| value.as_u64())
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "unknown".into())
+            );
+            details = serde_json::json!({
+                "repositories_removed": payload.get("repositories_removed"),
+            });
+        }
+        "repository" => {
+            details = serde_json::json!({
+                "full_name": repository_name,
+                "renamed": action == Some("renamed"),
+            });
+        }
+        _ => {}
+    }
+    let event_time_unix = payload
+        .get(github_event)
+        .and_then(|value| value.get("updated_at"))
+        .and_then(|value| value.as_str())
+        .and_then(parse_rfc3339_unix)
+        .or_else(|| {
+            payload
+                .get("repository")
+                .and_then(|value| value.get("updated_at"))
+                .and_then(|value| value.as_str())
+                .and_then(parse_rfc3339_unix)
+        })
+        .or_else(|| {
+            payload
+                .get("head_commit")
+                .and_then(|value| value.get("timestamp"))
+                .and_then(|value| value.as_str())
+                .and_then(parse_rfc3339_unix)
+        })
+        .unwrap_or_else(now_unix);
+    serde_json::json!({
+        "entity_key": entity_key,
+        "event_time_unix": event_time_unix,
+        "sha": sha,
+        "repository": repository_name,
+        "details": details,
+    })
+}
+
+fn parse_rfc3339_unix(value: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|value| value.timestamp())
+}
 #[cfg(test)]
 mod tests {
     use super::{GithubIntegrationConfig, valid_webhook_signature};

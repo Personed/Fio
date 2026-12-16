@@ -22,12 +22,16 @@ Escolher a segunda opção no piloto. Não implementar duas persistências em pa
 
 Estes parâmetros são **hipóteses de teste**. Nenhuma capacidade está demonstrada.
 
-1. Usar versões fixadas e a mesma classe de disco persistente, uma vCPU e limites conjuntos de 1 GiB e 2 GiB. Registrar kernel, sistema de arquivos, CPU, versões, cgroups, swap e latência de disco. Se o ensaio usar contêineres, contabilizar também a parcela do host antes de recomendar uma VM.
+1. Usar versões fixadas e a mesma classe de disco persistente, uma vCPU e limites conjuntos de 1 GiB e 2 GiB. Registrar kernel, sistema de arquivos, CPU, versões, cgroups, swap e latência de disco. Aplicar os limites ao grupo dos serviços nativos, sem Docker. Registrar o custo do host em separado.
 2. Começar com pool total de 4 conexões da aplicação, fila incluída. Testar 2 e 8 separadamente. Reservar conexões administrativas e de migração. Ponto inicial para o ensaio local de 1 GiB com 20 conexões máximas, `shared_buffers=64MB` e `work_mem=2MB`. No perfil de 2 GiB comparar também `128MB` de buffers. Não aplicar a cota do pool por cliente.
 3. Manter durabilidade, coleta de estatísticas e autovacuum ativos. Medir memória total do grupo e PSS por processo, além de cache, temporários, conexões ocupadas e tempo de espera pelo pool. A soma de RSS pode contar páginas compartilhadas várias vezes. `work_mem` é um limite por operação e várias operações podem coexistir.
 4. Gerar com semente fixa 100 espaços sintéticos, 300 projetos, 1.000 objetivos em espera e 100 mil eventos históricos. Nenhuma chamada a provedores. Incluir um cliente ruidoso com metade da carga e eventos duplicados. Indicar tamanho de payload e índices.
 5. Medir 10 min em repouso, 15 min com 5 leituras e 2 entregas por segundo, 60 s de rajada com 20 entregas/s e 10 min de drenagem. Em uma fase distinta, acrescentar 4 consumidores de teste, iniciar reservas concorrentes, reiniciar o serviço durante processamento e simular latência externa sem prender conexão. Repetir 3 vezes por perfil e variar uma dimensão por rodada.
 6. Publicar dados brutos, p50/p95/p99, pico de RAM, CPU, I/O, WAL, atraso máximo, instantes de queda e tempo de recuperação. Separar esperas por provedor dos tempos internos. Em F40 repetir com o fluxo final, retenção, cobrança e tráfego representativo do piloto.
+
+### Execução isolada em nó separado
+
+Seguir o [ADR 0002](0002-execucao-firecracker-kvm.md). Os limites conjuntos de 1 e 2 GiB descrevem a API, os consumidores e o banco. Não representam a memória do nó executor. Medir na mesma campanha o custo fixo do nó Linux/KVM e o custo incremental de uma microVM mínima, boot, concorrência, cancelamento, isolamento e descarte. Identificar a ausência de KVM como bloqueio de medição real. No ensaio final F40, incluir navegador, build, transcrição, espera de revisão e vídeo com retenção. Somar ambos os planos no custo por entrega aceita.
 
 ## Como decidir
 

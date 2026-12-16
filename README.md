@@ -1,33 +1,36 @@
 # Fio
 
-Um agente na nuvem para acompanhar vários projetos. Você define a entrega e os limites. O Fio identifica o que está bloqueado, retoma o trabalho quando algo muda e mostra como verificou o resultado.
+Um agente na nuvem para acompanhar vários projetos de software, do pedido do cliente à demonstração da entrega.
 
-**Fase atual · Planejamento.** Este repositório contém as especificações e o roteiro de construção. O serviço, as integrações e a cobrança ainda serão implementados.
+**Fase atual · Planejamento.** Este repositório documenta a construção do produto. O serviço, as integrações, a execução e a cobrança ainda precisam de implementação e validação.
 
-[Começar pela primeira tarefa](https://github.com/Personed/Fio/issues/2) · [Acompanhar o plano](https://github.com/Personed/Fio/issues/1) · [Ver os sete marcos](https://github.com/Personed/Fio/milestones)
+[Começar por F01](https://github.com/Personed/Fio/issues/2) · [Acompanhar o plano](https://github.com/Personed/Fio/issues/1) · [Consultar os sete marcos](https://github.com/Personed/Fio/milestones)
 
-## Como deve funcionar
+## Uma entrega de exemplo
 
-> Acompanhe o beta. Se a correção da dependência chegar, teste a instalação e a reabertura de uma conversa. Abra um rascunho de PR quando os dois testes passarem. Me chame se precisar mudar o escopo.
+> “Editei um orçamento sem internet e perdi o valor ao reabrir. Outra pessoa também estava mexendo nele.”
 
-A pessoa fecha o navegador. O agente guarda a condição de retomada. Quando o sinal chega, confere a revisão, verifica o orçamento, testa e apresenta evidências. Uma decisão anterior, como manter uma versão estável durante o beta, continua valendo.
+O responsável cola a mensagem ou recebe o áudio por WhatsApp. O Fio registra o combinado, pergunta o que fazer em caso de conflito e acompanha os PRs de pessoas ou ferramentas como Devin. Na conversa, um bloco mostra quais critérios têm prova e o que falta.
 
-A interface reúne **Conversa**, **Projetos** e **Decisões**. O primeiro fluxo acompanha um check do GitHub em leitura. A versão paga acrescenta execução isolada, provas, limites por objetivo e assinatura com consumo visível.
+O agente compara as mudanças com o plano, consulta a revisão do CodeRabbit quando conectado e pode preparar uma correção autorizada em PR de rascunho. A equipe confere as provas, revisa a mensagem e autoriza o envio. O cliente vê uma demonstração privada e pode aceitar ou relatar que o problema persiste. A publicação do projeto continua com o responsável.
+
+## O que permanece simples
+
+- Um agente, uma conversa interna e três áreas, **Conversa**, **Projetos** e **Decisões**. Cada cliente recebe apenas sua própria prévia.
+- Modelo escolhido pelo responsável, limites por entrega, memória de decisões e retomada sem chamadas de IA em espera.
+- Controle em Rust, web em React e PostgreSQL compartilhado. Execução ativa em microVMs Firecracker/KVM descartáveis, sem Docker ou fallback de execução no host.
 
 ## Por onde começar
 
 | Documento | Pergunta que responde |
 | --- | --- |
-| [PRD](PRD.md) | Para quem é o Fio e quando uma entrega conta como concluída? |
-| [SDD](SDD.md) | Como funcionam o agente, as filas, o isolamento e a verificação? |
-| [AGENTS.md](AGENTS.md) | Como desenvolver, testar e apresentar uma mudança? |
-| [Roadmap](ROADMAP.md) | Qual trabalho está pronto para começar e de que depende? |
-| [Decisão sobre o banco](docs/adr/0001-dados-e-capacidade.md) | Como comparar memória, concorrência e custo antes de dimensionar o servidor? |
-| [Assinaturas](docs/ASSINATURAS.md) | Como limitar despesas, conciliar pagamentos e calcular a margem? |
-| [Validação](docs/VALIDACAO.md) | Quais provas faltam para liberar o piloto e a primeira versão paga? |
+| [PRD](PRD.md) | O que o cliente precisa conseguir fazer e como avaliar o resultado? |
+| [SDD](SDD.md) | Como funcionam autorização, estados, integrações, prova e reabertura? |
+| [AGENTS.md](AGENTS.md) | Quais regras de execução, teste e revisão devem ser seguidas? |
+| [Roadmap](ROADMAP.md) | Quais tarefas estão no caminho de lançamento e quais são suas dependências? |
+| [Capacidade](docs/adr/0001-dados-e-capacidade.md) | Como dimensionar o controle e o banco sem presumir escala? |
+| [Execução](docs/adr/0002-execucao-firecracker-kvm.md) | Onde o agente e o código dos clientes serão executados? |
+| [Assinaturas](docs/ASSINATURAS.md) | Como conciliar franquias, minutos, mensagens e custo por entrega aceita? |
+| [Validação](docs/VALIDACAO.md) | Quais testes e provas faltam para o piloto e a primeira venda? |
 
-## Primeiro resultado verificável
-
-A [primeira implementação](https://github.com/Personed/Fio/issues/2) prepara Rust, web, PostgreSQL e integração contínua. O [primeiro fluxo utilizável](https://github.com/Personed/Fio/issues/14) deve sobreviver ao fechamento do navegador e à repetição de um evento. A [entrega em rascunho](https://github.com/Personed/Fio/issues/30) testa o caminho até o código. A [validação da assinatura](https://github.com/Personed/Fio/issues/36) mede custo e margem antes do [lançamento](https://github.com/Personed/Fio/issues/45).
-
-Os números de capacidade e as franquias são parâmetros de experimento. O estado atualizado de cada tarefa e suas evidências ficam nas [issues](https://github.com/Personed/Fio/issues).
+A primeira prova em leitura está em [#14](https://github.com/Personed/Fio/issues/14). A continuidade e a revisão estão em [#23](https://github.com/Personed/Fio/issues/23). A correção isolada até o PR está em [#30](https://github.com/Personed/Fio/issues/30). O aceite do cliente está em [#60](https://github.com/Personed/Fio/issues/60) e a homologação completa em [#65](https://github.com/Personed/Fio/issues/65). A decisão de lançamento está em [#45](https://github.com/Personed/Fio/issues/45).

@@ -1,0 +1,1 @@
+Error: KvmUnavailable("/dev/null não é o dispositivo KVM esperado")

@@ -42,4 +42,4 @@ bench-capacity:
     ./scripts/bench_control_capacity.sh
 
 test-kvm:
-    ./scripts/bench_firecracker.sh
+    ./scripts/test_kvm_agent.sh

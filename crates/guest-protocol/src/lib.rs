@@ -1,0 +1,76 @@
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use uuid::Uuid;
+
+pub const CONTROL_VSOCK_PORT: u32 = 1052;
+pub const MAX_FRAME_BYTES: u32 = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentWorkContext {
+    pub operation_id: Uuid,
+    pub lease_generation: u32,
+    pub workspace_opaque: String,
+    pub credential_token: String,
+    pub credential_expires_at_unix: u64,
+    pub logical_state_digest: Option<String>,
+    pub objective_summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentProposal {
+    pub operation_id: Uuid,
+    pub lease_generation: u32,
+    pub proposal_kind: String,
+    pub summary: String,
+    pub restored_from_digest: bool,
+    pub output_digest: String,
+    pub response_auth: String,
+}
+
+pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
+    let payload = serde_json::to_vec(value)?;
+    let length = u32::try_from(payload.len())
+        .map_err(|_| serde_json::Error::io(std::io::Error::other("quadro excede u32")))?;
+    if length > MAX_FRAME_BYTES {
+        return Err(serde_json::Error::io(std::io::Error::other(
+            "quadro excede o limite",
+        )));
+    }
+    let mut frame = length.to_le_bytes().to_vec();
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
+
+pub fn frame_payload_length(prefix: &[u8; 4]) -> Result<usize, &'static str> {
+    let length = u32::from_le_bytes(*prefix);
+    if length == 0 || length > MAX_FRAME_BYTES {
+        return Err("comprimento de quadro fora do limite");
+    }
+    Ok(length as usize)
+}
+
+pub fn compute_proposal_auth(
+    credential_token: &str,
+    operation_id: Uuid,
+    lease_generation: u32,
+    proposal_kind: &str,
+    summary: &str,
+    restored_from_digest: bool,
+    output_digest: &str,
+) -> String {
+    let payload = serde_json::json!([
+        "fio-agent-proposal-v1",
+        operation_id,
+        lease_generation,
+        proposal_kind,
+        summary,
+        restored_from_digest,
+        output_digest,
+    ]);
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    let mut mac = Hmac::<Sha256>::new_from_slice(credential_token.as_bytes())
+        .expect("HMAC aceita qualquer tamanho");
+    mac.update(&bytes);
+    hex::encode(mac.finalize().into_bytes())
+}

@@ -395,6 +395,7 @@ dependencies = [
 name = "fio-firecracker"
 version = "0.1.0"
 dependencies = [
+ "fio-guest-protocol",
  "hex",
  "hmac",
  "libc",
@@ -404,6 +405,31 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "fio-guest-agent"
+version = "0.1.0"
+dependencies = [
+ "fio-guest-protocol",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
+name = "fio-guest-protocol"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
  "uuid",
 ]
 

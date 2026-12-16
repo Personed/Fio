@@ -5,6 +5,8 @@ members = [
   "crates/app",
   "crates/adapters",
   "crates/firecracker",
+  "crates/guest-protocol",
+  "crates/guest-agent",
   "crates/server",
 ]
 

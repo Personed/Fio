@@ -1,0 +1,45 @@
+{
+  "single": {
+    "boot_config_ms": 81,
+    "channel_ms": 1297,
+    "total_ms": 1408,
+    "proposal_kind": "read_first"
+  },
+  "sequence": {
+    "distinct_microvms": true,
+    "second_restored": true,
+    "first_total_ms": 1290,
+    "second_total_ms": 1328
+  },
+  "concurrent": {
+    "distinct_microvms": true,
+    "distinct_workspaces": true,
+    "left_total_ms": 6399,
+    "right_total_ms": 1242
+  },
+  "cancel_start": {
+    "cancelled_immediately_after_start": true,
+    "destroyed_at_epoch_seconds": 1797462901,
+    "microvm_id": "fe202d83-50b5-4c89-b3df-68de86c01e9d",
+    "total_ms": 113
+  },
+  "idle": {
+    "destroyed_at_epoch_seconds": 1797462916,
+    "microvm_id": "e3875442-01c0-48a5-a088-1796ec3c4627",
+    "removed_by_inactivity": true
+  },
+  "orphan_reconcile": {
+    "recovered_orphans": 1
+  },
+  "no_kvm": {
+    "failed_as_required": true,
+    "host_fallback": false
+  },
+  "versions": {
+    "firecracker": "Firecracker v1.18.0",
+    "jailer": "Jailer v1.18.0",
+    "kernel": "vmlinux-6.18.65",
+    "rootfs_sha256": "40c576742e63a93f3d4de05154e5424530543ae4c8b232e6fffe1e593254a86e",
+    "guest_agent_sha256": "eb0d4558ff501d35d5a88bfbe310db4f0a5ebc3212b3cd7c7f05f47709a58473"
+  }
+}

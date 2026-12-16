@@ -160,6 +160,7 @@ JSON sobre HTTPS com contratos versionados em `/v1`. Gerar a especificação Ope
 | `POST /v1/projects/{id}/memory/facts` e `GET /v1/projects/{id}/memory/context` | Persistir fatos com fonte, revisão, escopo, validade e evidência; recuperar contexto autorizado por projeto/cliente/objetivo com busca textual, limite e fontes incluídas |
 | `POST /v1/projects/{id}/memory/decisions` | Vincular decisão a trecho aprovado, cliente, objetivo, revisão e vigência; correção, revogação e esquecimento usam rotas dedicadas |
 | `POST /v1/goals` e `GET /v1/goals/{id}` | Criar e ler objetivo, versão, estado, próximo evento e provas |
+| `GET /v1/tools`, `POST /v1/tool-grants` e `POST /v1/tool-executions` | Registro tipado de ferramentas, concessão delimitada e admissão auditada; a execução revalida política antes do efeito e nega sem criar trabalho quando a interseção falha |
 | `PATCH /v1/goals/{id}` e `POST /v1/goals/{id}/actions` | Editar contrato, ativar, pausar, retomar ou cancelar |
 | `POST /v1/goals/{id}/dependencies` | Vincular outro objetivo e verificar ciclo, autorização e condição |
 | `GET /v1/decisions` e `POST /v1/decisions/{id}/resolve` | Listar e responder uma única vez, indicando versão e alternativa |

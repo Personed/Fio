@@ -22,6 +22,7 @@ mod goals;
 mod integrations;
 mod memory;
 mod project_facts;
+mod tool_policies;
 
 #[derive(Clone)]
 struct AppState {
@@ -182,6 +183,24 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/memory/decisions/{decision_id}/revoke": {
                 "post": { "summary": "Revoga decisão de memória antes do fim da vigência", "responses": { "200": { "description": "Decisão revogada" }, "404": { "description": "Decisão ausente ou já revogada" } } }
             },
+            "/v1/tools": {
+                "get": { "summary": "Lista registro tipado de ferramentas, destino, efeito, custo e disponibilidade", "responses": { "200": { "description": "Ferramentas registradas" } } }
+            },
+            "/v1/tool-grants": {
+                "post": { "summary": "Cria concessão delimitada por capacidade, escopo, custo, usos e prazo", "responses": { "201": { "description": "Concessão criada" }, "400": { "description": "Concessão inválida" } } }
+            },
+            "/v1/tool-grants/{grant_id}/revoke": {
+                "post": { "summary": "Revoga concessão antes de efeitos posteriores", "responses": { "200": { "description": "Concessão revogada" }, "404": { "description": "Concessão ausente" } } }
+            },
+            "/v1/tool-executions": {
+                "post": { "summary": "Avalia política, audita decisão e enfileira somente execução autorizada", "responses": { "201": { "description": "Execução autorizada" }, "403": { "description": "Negada antes do efeito" }, "409": { "description": "Idempotência divergente" } } }
+            },
+            "/v1/tool-executions/{execution_id}": {
+                "get": { "summary": "Consulta estado e resultado da execução autorizada", "responses": { "200": { "description": "Execução" }, "404": { "description": "Execução ausente" } } }
+            },
+            "/v1/tool-policy-audit": {
+                "get": { "summary": "Lista decisões de política sem segredos, com revisão, motivo e resultado", "responses": { "200": { "description": "Auditoria" } } }
+            },
             "/v1/projects/{project_id}/facts/summary": {
                 "get": {
                     "summary": "Projeta fatos GitHub, estado de checks, lacunas e próxima ação de um projeto",
@@ -312,6 +331,21 @@ fn app(state: AppState) -> Router {
             "/v1/memory/decisions/{decision_id}/revoke",
             post(memory::revoke_decision),
         )
+        .route("/v1/tools", get(tool_policies::list_tools))
+        .route("/v1/tool-grants", post(tool_policies::create_grant))
+        .route(
+            "/v1/tool-grants/{grant_id}/revoke",
+            post(tool_policies::revoke_grant),
+        )
+        .route("/v1/tool-executions", post(tool_policies::execute_tool))
+        .route(
+            "/v1/tool-executions/{execution_id}",
+            get(tool_policies::get_execution),
+        )
+        .route(
+            "/v1/tool-policy-audit",
+            get(tool_policies::list_policy_audit),
+        )
         .route("/v1/goals", post(goals::create_goal).get(goals::list_goals))
         .route(
             "/v1/goals/{goal_id}",
@@ -391,6 +425,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app_state.db.pool().clone(),
         scheduler_config,
         std::sync::Arc::new(integrations::GithubWebhookJobHandler::new(
+            app_state.clone(),
+        )),
+    );
+
+    let tool_scheduler_config = fio_adapters::scheduler::SchedulerConfig {
+        worker_id: format!("tools-{address}"),
+        batch_size: 2,
+        lease_seconds: 30,
+        poll_interval: Duration::from_millis(200),
+        kinds: vec!["tool_execution".into()],
+    };
+    let _tool_execution_worker = fio_adapters::scheduler::spawn_job_worker(
+        app_state.db.pool().clone(),
+        tool_scheduler_config,
+        std::sync::Arc::new(tool_policies::ToolExecutionJobHandler::new(
             app_state.clone(),
         )),
     );

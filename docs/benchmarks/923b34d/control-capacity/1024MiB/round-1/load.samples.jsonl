@@ -1,0 +1,10 @@
+{"memory_current_bytes":219254784,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1289783,"io_read_bytes":966656,"io_write_bytes":153890816,"oom_kill":0}
+{"memory_current_bytes":219230208,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1289953,"io_read_bytes":966656,"io_write_bytes":153890816,"oom_kill":0}
+{"memory_current_bytes":219594752,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1301251,"io_read_bytes":966656,"io_write_bytes":153948160,"oom_kill":0}
+{"memory_current_bytes":219578368,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1301315,"io_read_bytes":966656,"io_write_bytes":153948160,"oom_kill":0}
+{"memory_current_bytes":220082176,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1311813,"io_read_bytes":966656,"io_write_bytes":154005504,"oom_kill":0}
+{"memory_current_bytes":220082176,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1311861,"io_read_bytes":966656,"io_write_bytes":154005504,"oom_kill":0}
+{"memory_current_bytes":220385280,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1321517,"io_read_bytes":966656,"io_write_bytes":154054656,"oom_kill":0}
+{"memory_current_bytes":220143616,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1321570,"io_read_bytes":966656,"io_write_bytes":154054656,"oom_kill":0}
+{"memory_current_bytes":220585984,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1330449,"io_read_bytes":966656,"io_write_bytes":154112000,"oom_kill":0}
+{"memory_current_bytes":220168192,"memory_peak_bytes":225615872,"pids_current":19,"pids_peak":19,"cpu_usage_usec":1330514,"io_read_bytes":966656,"io_write_bytes":154112000,"oom_kill":0}

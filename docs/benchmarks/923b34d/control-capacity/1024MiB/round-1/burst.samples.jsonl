@@ -1,0 +1,4 @@
+{"memory_current_bytes":233869312,"memory_peak_bytes":234393600,"pids_current":24,"pids_peak":24,"cpu_usage_usec":1418722,"io_read_bytes":966656,"io_write_bytes":154468352,"oom_kill":0}
+{"memory_current_bytes":234262528,"memory_peak_bytes":235163648,"pids_current":24,"pids_peak":24,"cpu_usage_usec":1420420,"io_read_bytes":966656,"io_write_bytes":154468352,"oom_kill":0}
+{"memory_current_bytes":235364352,"memory_peak_bytes":236228608,"pids_current":24,"pids_peak":24,"cpu_usage_usec":1462986,"io_read_bytes":966656,"io_write_bytes":154738688,"oom_kill":0}
+{"memory_current_bytes":235311104,"memory_peak_bytes":236228608,"pids_current":24,"pids_peak":24,"cpu_usage_usec":1464545,"io_read_bytes":966656,"io_write_bytes":154738688,"oom_kill":0}

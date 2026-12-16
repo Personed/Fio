@@ -1,0 +1,63 @@
+{
+  "concurrency": 3,
+  "succeeded": 3,
+  "boot_p50_ms": 412,
+  "boot_p95_ms": 412,
+  "boot_max_ms": 412,
+  "memory_min_mib": 50,
+  "memory_p95_mib": 52,
+  "memory_max_mib": 52,
+  "memory_total_mib": 154,
+  "destroy_p95_ms": 177,
+  "all_destroyed": true,
+  "isolation_uid_gid": true,
+  "memory_limits_correct": true,
+  "serial_boot_evidence_count": 3,
+  "measurements": [
+    {
+      "microvm_id": "8da8461c-e3dc-4946-a836-466526843f91",
+      "boot_config_ms": 412,
+      "memory_current_bytes": 55226368,
+      "memory_limit_bytes": 134217728,
+      "uid_primary": 65534,
+      "gid_primary": 65534,
+      "destroy_ms": 93,
+      "lifetime_ms": 1509,
+      "serial_boot_evidence": true
+    },
+    {
+      "microvm_id": "1f2a6f23-605e-4220-9c99-3edd0fa9a0da",
+      "boot_config_ms": 412,
+      "memory_current_bytes": 54939648,
+      "memory_limit_bytes": 134217728,
+      "uid_primary": 65534,
+      "gid_primary": 65534,
+      "destroy_ms": 177,
+      "lifetime_ms": 1594,
+      "serial_boot_evidence": true
+    },
+    {
+      "microvm_id": "38422f9d-baee-4230-837d-791c58c3dbcc",
+      "boot_config_ms": 412,
+      "memory_current_bytes": 53428224,
+      "memory_limit_bytes": 134217728,
+      "uid_primary": 65534,
+      "gid_primary": 65534,
+      "destroy_ms": 179,
+      "lifetime_ms": 1595,
+      "serial_boot_evidence": true
+    }
+  ],
+  "cancellation": {
+    "observed_after_ms": 4001,
+    "process_gone": true,
+    "workdir_removed": true,
+    "cgroup_removed": true
+  },
+  "inactivity": {
+    "observed_after_ms": 4000,
+    "process_gone": true,
+    "workdir_removed": true,
+    "cgroup_removed": true
+  }
+}

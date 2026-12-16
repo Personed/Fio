@@ -1,0 +1,30 @@
+{
+  "revision": "923b34d508ad81824faf0b0ee4fcbf17f9075f88",
+  "date_utc": "2026-12-16T18:18:28Z",
+  "host_kernel": "6.8.0-1060-aws",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "postgres": "psql (PostgreSQL) 14.25 (Ubuntu 14.25-0ubuntu0.22.04.2)",
+  "cpu_quota": "100%",
+  "profiles_mib": [1024, 2048],
+  "rounds_per_profile": 1,
+  "phase_seconds": {
+    "rest": 2,
+    "load": 5,
+    "burst": 2,
+    "recovery": 2
+  },
+  "rates": {
+    "load_http_rps": 5,
+    "load_queue_rps": 2,
+    "burst_http_rps": 20,
+    "burst_queue_rps": 20
+  },
+  "database_pool": 4,
+  "postgres_shared_buffers": "64MB",
+  "postgres_work_mem": "2MB",
+  "postgres_max_connections": 40,
+  "seed": "100 espaços, 300 projetos, 1000 objetivos em espera e 100000 eventos históricos sintéticos",
+  "seed_skipped": false,
+  "model_cost": "zero neste ensaio; nenhuma inferência executada",
+  "executor_boundary": "este ensaio mede controle+PostgreSQL; Firecracker é medido separadamente"
+}

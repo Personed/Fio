@@ -6,7 +6,9 @@ use fio_firecracker::contract::{
 use fio_firecracker::{
     FirecrackerConfig, FirecrackerOrchestrator, NetworkPolicy as VmNetworkPolicy,
 };
+use fio_model::{DeterministicAdapter, DeterministicBehavior, PriceBook};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
@@ -141,6 +143,18 @@ async fn run_one(
         &package,
         logical_state_digest,
     )?;
+    let behavior = match std::env::var("FIO_TEST_MODEL_BEHAVIOR")
+        .unwrap_or_else(|_| "valid".into())
+        .as_str()
+    {
+        "valid" => DeterministicBehavior::ValidPlan,
+        "invalid_json" => DeterministicBehavior::InvalidJson,
+        "truncated" => DeterministicBehavior::Truncated,
+        "wrong_model" => DeterministicBehavior::WrongModel,
+        "unavailable" => DeterministicBehavior::Unavailable,
+        other => return Err(format!("comportamento de modelo desconhecido: {other}").into()),
+    };
+    let adapter = DeterministicAdapter { behavior };
     Ok(run_agent_once(
         orchestrator,
         AgentRunInput {
@@ -148,9 +162,18 @@ async fn run_one(
             work,
             objective_summary: "retomar objetivo sintético sem executar código externo".into(),
             control_secret: b"agent-runtime-proof-secret".to_vec(),
+            selected_model: "modelo-teste-v1".into(),
+            price_book: PriceBook {
+                version: "precos-teste-2026-12-16".into(),
+                currency: "USD".into(),
+                input_micro_minor_per_million: 100_000_000,
+                output_micro_minor_per_million: 300_000_000,
+            },
+            known_tools: BTreeSet::from(["project.read".to_string()]),
             kernel_image: kernel,
             rootfs_image: rootfs,
         },
+        &adapter,
     )
     .await?)
 }

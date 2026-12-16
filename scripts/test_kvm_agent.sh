@@ -44,6 +44,14 @@ sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
 run_as_root FIO_FC_WORKDIR="$work" "$runner" orphan-leave >"$outdir/orphan-leave.json"
 run_as_root FIO_FC_WORKDIR="$work" "$runner" reconcile >"$outdir/reconcile.json"
 
+for behavior in wrong_model invalid_json truncated unavailable; do
+  sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
+  if run_as_root FIO_TEST_MODEL_BEHAVIOR="$behavior" FIO_FC_WORKDIR="$work" "$runner" single >"$outdir/model-$behavior.json" 2>"$outdir/model-$behavior.err"; then
+    echo "falha: comportamento inválido $behavior foi aceito" >&2
+    exit 1
+  fi
+done
+
 sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
 if run_as_root FIO_KVM_PATH=/dev/null FIO_FC_WORKDIR="$work" "$runner" single >"$outdir/no-kvm.json" 2>"$outdir/no-kvm.err"; then
   echo "falha: execução prosseguiu com KVM inválido" >&2
@@ -72,6 +80,9 @@ orphan=load('orphan-leave.json')
 reconcile=load('reconcile.json')
 assert reconcile['recovered_orphans']>=1
 assert not pathlib.Path(orphan['workdir']).exists()
+for behavior in ['wrong_model','invalid_json','truncated','unavailable']:
+    err=(out/f'model-{behavior}.err').read_text(errors='replace')
+    assert 'modelo' in err.lower(), behavior
 err=(out/'no-kvm.err').read_text()
 assert 'KVM' in err or 'kvm' in err
 print(json.dumps({
@@ -81,6 +92,7 @@ print(json.dumps({
   'concurrent_distinct': concurrent['distinct_microvms'],
   'idle_removed': idle['removed_by_inactivity'],
   'orphans_reconciled': reconcile['recovered_orphans'],
+  'invalid_model_behaviors_rejected': 4,
   'no_kvm_fallback': False,
 }, indent=2))
 PY

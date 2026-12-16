@@ -1,5 +1,5 @@
 use fio_guest_protocol::{
-    AgentProposal, AgentWorkContext, CONTROL_VSOCK_PORT, compute_proposal_auth, encode_frame,
+    AgentProposal, CONTROL_VSOCK_PORT, GuestFrame, HostFrame, compute_proposal_auth, encode_frame,
     frame_payload_length,
 };
 use sha2::{Digest, Sha256};
@@ -28,7 +28,7 @@ fn power_off() -> ! {
     }
 }
 
-fn read_frame(stream: &mut UnixStream) -> Result<AgentWorkContext, String> {
+fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T, String> {
     let mut prefix = [0_u8; 4];
     stream
         .read_exact(&mut prefix)
@@ -38,7 +38,15 @@ fn read_frame(stream: &mut UnixStream) -> Result<AgentWorkContext, String> {
     stream
         .read_exact(&mut payload)
         .map_err(|error| format!("falha ao ler quadro: {error}"))?;
-    serde_json::from_slice(&payload).map_err(|error| format!("contexto inválido: {error}"))
+    serde_json::from_slice(&payload).map_err(|error| format!("quadro inválido: {error}"))
+}
+
+fn write_frame<T: serde::Serialize>(stream: &mut UnixStream, value: &T) -> Result<(), String> {
+    let frame = encode_frame(value).map_err(|error| format!("não serializou quadro: {error}"))?;
+    stream
+        .write_all(&frame)
+        .and_then(|_| stream.flush())
+        .map_err(|error| format!("falha ao responder: {error}"))
 }
 
 fn listen_vsock() -> Result<UnixStream, String> {
@@ -86,8 +94,9 @@ fn main() {
         Ok(stream) => stream,
         Err(error) => fail(&error),
     };
-    let context = match read_frame(&mut stream) {
-        Ok(context) => context,
+    let context = match read_frame::<HostFrame>(&mut stream) {
+        Ok(HostFrame::WorkContext(context)) => context,
+        Ok(_) => fail("primeiro quadro não era contexto de trabalho"),
         Err(error) => fail(&error),
     };
     let hex64 =
@@ -99,18 +108,58 @@ fn main() {
     if !hex64(&context.workspace_opaque)
         || !hex64(&context.credential_token)
         || context.objective_summary.len() > 2048
+        || context.selected_model.trim().is_empty()
         || context.credential_expires_at_unix <= now
     {
         fail("contexto fora do contrato mínimo ou credencial vencida");
     }
+
+    let model_request_id = uuid::Uuid::new_v4();
+    let prompt = format!(
+        "Objetivo autorizado: {}. Produza somente o plano JSON contratado.",
+        context.objective_summary
+    );
+    let model_request = GuestFrame::ModelRequest {
+        request_id: model_request_id,
+        model: context.selected_model.clone(),
+        prompt,
+        max_output_bytes: 8 * 1024,
+    };
+    if let Err(error) = write_frame(&mut stream, &model_request) {
+        fail(&error);
+    }
+    let model_content = match read_frame::<HostFrame>(&mut stream) {
+        Ok(HostFrame::ModelResult {
+            request_id,
+            content: Some(content),
+            error: None,
+        }) if request_id == model_request_id => content,
+        Ok(HostFrame::ModelResult {
+            request_id,
+            error: Some(error),
+            ..
+        }) if request_id == model_request_id => {
+            fail(&format!("modelo indisponível ou recusado: {error}"))
+        }
+        Ok(_) => fail("resposta do intermediário fora de ordem"),
+        Err(error) => fail(&error),
+    };
+    let steps = serde_json::from_str::<serde_json::Value>(&model_content)
+        .ok()
+        .and_then(|plan| plan.get("steps")?.as_array().map(|steps| steps.len()))
+        .unwrap_or(0);
+    if steps == 0 {
+        fail("plano do modelo sem passos utilizáveis");
+    }
+
     let restored = context.logical_state_digest.is_some();
     let summary = if restored {
-        "contexto lógico restaurado; propor validação antes da próxima ação".to_string()
+        format!("contexto restaurado; modelo selecionado propôs {steps} passos para validação")
     } else {
-        "contexto mínimo recebido; propor leitura autorizada como primeiro passo".to_string()
+        format!("modelo selecionado propôs {steps} passos; começar por leitura autorizada")
     };
     let digest_input = format!(
-        "{}:{}:{summary}",
+        "{}:{}:{summary}:{model_content}",
         context.operation_id, context.lease_generation
     );
     let output_digest = hex::encode(Sha256::digest(digest_input.as_bytes()));
@@ -132,12 +181,8 @@ fn main() {
         output_digest,
         response_auth,
     };
-    let frame = match encode_frame(&proposal) {
-        Ok(frame) => frame,
-        Err(error) => fail(&format!("não serializou proposta: {error}")),
-    };
-    if let Err(error) = stream.write_all(&frame).and_then(|_| stream.flush()) {
-        fail(&format!("falha ao responder: {error}"));
+    if let Err(error) = write_frame(&mut stream, &GuestFrame::Proposal(proposal)) {
+        fail(&error);
     }
     power_off()
 }

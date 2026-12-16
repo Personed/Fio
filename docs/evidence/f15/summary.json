@@ -1,0 +1,66 @@
+{
+  "positive": {
+    "boot_config_ms": 75,
+    "channel_ms": 1241,
+    "total_ms": 1358,
+    "proposal_kind": "read_first",
+    "summary": "modelo selecionado propôs 2 passos; começar por leitura autorizada",
+    "model_receipt": {
+      "currency": "USD",
+      "estimated_cost_minor_units": 1,
+      "input_digest": "a54e6712de34cabcf0591501f510ab30bbf9ee547a59fa07eed04504a820b34e",
+      "latency_ms": 0,
+      "model": "modelo-teste-v1",
+      "operation_id": "7b9cfb39-f3ba-402e-8251-33041ed82a30",
+      "output_digest": "f66f992f240dcf8d2521b6c8b886614b1c7f0c9c672e1ca20cbda84a9037bce8",
+      "price_version": "precos-teste-2026-12-16",
+      "provider_operation_id": "deterministic-test",
+      "usage": {
+        "input_units": 120,
+        "output_units": 30,
+        "unit": "token"
+      }
+    },
+    "microvm_destroyed": true
+  },
+  "negative": {
+    "wrong_model": {
+      "rejected": true,
+      "reason": "Error: InvalidApiResponse(\"resposta inválida da API do Firecracker: modelo selecionado indisponível ou inválido: provedor trocou o modelo esperado"
+    },
+    "invalid_json": {
+      "rejected": true,
+      "reason": "Error: InvalidApiResponse(\"resposta inválida da API do Firecracker: modelo retornou plano inválido: plano inválido: JSON inválido"
+    },
+    "truncated": {
+      "rejected": true,
+      "reason": "Error: InvalidApiResponse(\"resposta inválida da API do Firecracker: modelo selecionado indisponível ou inválido: saída truncada pelo provedor"
+    },
+    "unavailable": {
+      "rejected": true,
+      "reason": "Error: InvalidApiResponse(\"resposta inválida da API do Firecracker: modelo selecionado indisponível ou inválido: modelo indisponível"
+    }
+  },
+  "sequence": {
+    "distinct_microvms": true,
+    "second_restored": true,
+    "first_total_ms": 1255,
+    "second_total_ms": 1419
+  },
+  "concurrent": {
+    "distinct_microvms": true,
+    "distinct_workspaces": true
+  },
+  "idle": {
+    "removed_by_inactivity": true
+  },
+  "orphan_reconcile": {
+    "recovered_orphans": 1
+  },
+  "no_kvm": {
+    "failed_as_required": true,
+    "host_fallback": false
+  },
+  "provider": "deterministic-test",
+  "notes": "sem credenciais, prompts ou conteúdo bruto do modelo; IDs são aleatórios de teste"
+}

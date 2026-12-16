@@ -4,8 +4,8 @@ Este arquivo é o ponto de retomada operacional da missão. Ele registra o que j
 
 **Atualizado em:** 16 de dezembro de 2026
 **Base obrigatória:** `710aa74d35f8774677a3be3854886ce148c39a00` — planejamento v0.2
-**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) sobre `main`
-**Estado geral:** fundação M0 e primeira fatia de M1 em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade em execução isolada.
+**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) → PR #76 (F09) → PR #77 (F11) → PR #78 (F12) → PR #79 (F14) → PR #80 (F16) sobre `main`
+**Estado geral:** fundação M0, primeira experiência M1 e infraestrutura inicial de M2 em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade concluída e versionada.
 
 ## Regras operacionais em vigor
 
@@ -47,11 +47,11 @@ Implementado: inbox/outbox transacionais, fila durável, índice global mínimo,
 
 ### F06 · [#7](https://github.com/Personed/Fio/issues/7) · PR [#72](https://github.com/Personed/Fio/pull/72)
 
-Implementado: automação de benchmarks de controle e microVMs, gerador de relatório e evidência curta inicial versionada em `docs/benchmarks/923b34d/`. A evidência curta não é aceite final.
+Implementado: automação de benchmarks de controle e microVMs, gerador de relatório, evidência curta inicial e campanha completa versionada em `docs/benchmarks/13f06a7/control-capacity-full/`.
 
-Em execução: campanha completa isolada em `/home/ubuntu/fio-f06-bench`, fora do checkout de desenvolvimento, com perfis de 1 GiB e 2 GiB, rodadas repetidas e cgroup por `systemd-run`. A primeira tentativa foi invalidada por interrupção acidental e descartada; somente a campanha isolada atual poderá virar evidência se terminar íntegra.
+Evidência integral: quatro rodadas por perfil em 1 e 2 GiB, com repouso/carga/rajada/recuperação completos e semente sintética de 100 espaços, 300 projetos, 1.000 objetivos e 100 mil eventos. Resultado: zero erros HTTP/fila e zero OOM; pico máximo 218 MiB em 1 GiB e 243 MiB em 2 GiB; p95 médio de carga HTTP 3,1/3,7 ms e fila 15,6/21,3 ms; reinício da API entre 224 e 265 ms. Menor configuração preliminar elegível neste recorte: 1 GiB para controle+banco.
 
-Pendente: completar rodadas, consolidar capacidade/custos reais, executor separado e critérios finais.
+Pendente: nó executor separado, custo monetário real por microVM, relação final controle/executor e critérios finais.
 
 ### F07 · [#8](https://github.com/Personed/Fio/issues/8) · PR [#73](https://github.com/Personed/Fio/pull/73)
 
@@ -75,16 +75,36 @@ Evidência: teste PostgreSQL real cobriu duas abas, repetição de criação/edi
 
 Pendente: ligar objetivos a webhooks, execução Firecracker, interface e critérios de aceite de negócio.
 
+### F09 · [#10](https://github.com/Personed/Fio/issues/10) · PR [#76](https://github.com/Personed/Fio/pull/76)
+
+Implementado: projeção transacional de fatos GitHub por projeto, HEAD/fonte, checks atuais, links, origem/instantes, eventos atrasados sem sobrescrever fatos novos, revogação e isolamento. Teste PostgreSQL real passou; importação incremental real e homologação externa seguem pendentes.
+
+### F11 · [#12](https://github.com/Personed/Fio/issues/12) · PR [#77](https://github.com/Personed/Fio/pull/77)
+
+Implementado: retomada de objetivos por checks nomeados/SHA em eventos GitHub duráveis, sobrevivência a reinício, distinção entre check, teste funcional, revisão independente e publicação, falha/bloqueio e revisão substituída. Execução em microVM, interface e critérios de negócio seguem pendentes.
+
+### F12 · [#13](https://github.com/Personed/Fio/issues/13) · PR [#78](https://github.com/Personed/Fio/pull/78)
+
+Implementado: primeira experiência Conversa/Projetos/Decisões ligada ao backend, onboarding, escolha de projeto, criação guiada com critério visível, conversa persistente com cursor `seq`, reconexão incremental sem duplicar, conta secundária, estados vazios/erro/expiração e responsividade. Navegação real gravada passou em 360/1440 px. O teste adversarial corrigiu perda de mensagens no mesmo segundo, login de teste externo e confusão serviço/sessão. Homologação externa e integração modelo/microVM seguem pendentes.
+
+### F14 · [#15](https://github.com/Personed/Fio/issues/15) · PR [#79](https://github.com/Personed/Fio/pull/79)
+
+Implementado: ledger de custos com período/limite do espaço, teto por objetivo, reservas, liquidação única, recibo tardio no ciclo original, incerteza sem liberação automática, ajustes imutáveis, cobertura externa, pausa de novas despesas e visibilidade na interface. Prova exigida: 10 disputas de 30 contra 100 produziram exatamente 3 autorizações; cinco liquidações concorrentes convergiram para um lançamento. Serviços pagos reais ainda não consomem reservas.
+
+### F16 · [#17](https://github.com/Personed/Fio/issues/17) · PR [#80](https://github.com/Personed/Fio/pull/80)
+
+Implementado: memória rastreável com fonte/revisão/escopo/validade/evidência, correção, esquecimento com apagamento, preferências revogáveis, decisões por trecho/cliente/objetivo/vigência e recuperação textual limitada com fontes incluídas. Testes cobriram projetos homônimos, substituição de origem, novo PR, cliente A/B, regra revogada, exclusão e isolamento. Alimentação automática, métricas e integração ao agente seguem pendentes.
+
 ## CI da pilha
 
-No último estado observado, PRs #66–#74 estavam verdes e mergeáveis; PR #75 estava com CI pendente imediatamente após abertura. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, PRs #66–#79 estavam verdes; PR #80 acabou de entrar na pilha e aguarda observação de CI. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#75.
-2. Implementar F09 ([#10](https://github.com/Personed/Fio/issues/10)): projeção de issues, PRs, revisões, checks e fontes por projeto, aproveitando `github_events` e objetivos.
-3. Acompanhar a campanha F06 isolada até conclusão e consolidar evidência sem interromper processos dela.
-4. Repetir evidência visual integrada de F01/F03 quando houver alteração de interface relevante.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#80.
+2. Implementar F18 ([#19](https://github.com/Personed/Fio/issues/19)): políticas centralizadas de ferramentas e permissões revogáveis, usando F03/F07/F10/F14 já implementados.
+3. Implementar F15/F23 conforme dependências e credenciais permitirem, sem simular homologação.
+4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
 
 ## Bloqueios e pendências externas
@@ -100,7 +120,7 @@ No último estado observado, PRs #66–#74 estavam verdes e mergeáveis; PR #75 
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80.
 5. Não sobrescrever documentação v0.2 com versões antigas.
-6. Verificar a campanha isolada em `/home/ubuntu/fio-f06-bench` sem matar processos amplos.
+6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

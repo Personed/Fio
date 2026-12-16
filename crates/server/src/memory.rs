@@ -128,13 +128,17 @@ fn fact_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
     })
 }
 
+struct SourceIdentity<'a> {
+    project_id: Uuid,
+    source_type: &'a str,
+    source_ref: &'a str,
+    source_revision: &'a str,
+}
+
 async fn invalidate_stale_source(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
-    project_id: Uuid,
-    source_type: &str,
-    source_ref: &str,
-    source_revision: &str,
+    source: SourceIdentity<'_>,
     exclude_id: Uuid,
     actor_user_id: Uuid,
 ) -> Result<(), StatusCode> {
@@ -144,10 +148,10 @@ async fn invalidate_stale_source(
            AND project_id = $4 AND source_revision <> $5 AND id <> $6 AND forgotten_at IS NULL",
     )
     .bind(workspace_id)
-    .bind(source_type)
-    .bind(source_ref)
-    .bind(project_id)
-    .bind(source_revision)
+    .bind(source.source_type)
+    .bind(source.source_ref)
+    .bind(source.project_id)
+    .bind(source.source_revision)
     .bind(exclude_id)
     .fetch_all(&mut **tx)
     .await
@@ -300,10 +304,12 @@ pub async fn upsert_fact(
     if invalidate_stale_source(
         &mut tx,
         auth.workspace_id,
-        project_id,
-        &request.source_type,
-        &request.source_ref,
-        &request.source_revision,
+        SourceIdentity {
+            project_id,
+            source_type: &request.source_type,
+            source_ref: &request.source_ref,
+            source_revision: &request.source_revision,
+        },
         fact_id,
         auth.user_id,
     )
@@ -442,10 +448,12 @@ pub async fn correct_fact(
             if invalidate_stale_source(
                 &mut tx,
                 auth.workspace_id,
-                project_id,
-                &current.get::<String, _>("source_type"),
-                &current.get::<String, _>("source_ref"),
-                &source_revision,
+                SourceIdentity {
+                    project_id,
+                    source_type: &current.get::<String, _>("source_type"),
+                    source_ref: &current.get::<String, _>("source_ref"),
+                    source_revision: &source_revision,
+                },
                 fact_id,
                 auth.user_id,
             )

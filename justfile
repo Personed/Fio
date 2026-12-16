@@ -27,3 +27,6 @@ bench-small:
 
 bench-firecracker:
     ./scripts/bench_firecracker.sh
+
+test-kvm:
+    ./scripts/bench_firecracker.sh

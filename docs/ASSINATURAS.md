@@ -2,7 +2,7 @@
 
 [PRD](../PRD.md) · [SDD](../SDD.md) · [Plano de execução](../ROADMAP.md)
 
-O cliente compra acesso ao Fio por período com limites compreensíveis. A oferta precisa permitir prever custo, interromper uso e cancelar sem surpresa. O primeiro experimento comercial usa uma assinatura mensal por espaço pessoal e uma moeda por contrato. Stripe Billing, Checkout e portal hospedado são a referência inicial de integração em modo de teste. A decisão final de fornecedor e moeda é comercial.
+O responsável assina um espaço com limites compreensíveis. Cada cliente atendido pode avaliar uma prévia destinada a ele sem contratar o Fio ou ocupar um assento. A oferta precisa permitir prever custo, interromper uso e cancelar sem surpresa. O primeiro experimento comercial usa uma assinatura mensal por espaço pessoal e uma moeda por contrato. Stripe Billing, Checkout e portal hospedado são a referência inicial de integração em modo de teste. A decisão final de fornecedor e moeda é comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 
@@ -25,6 +25,20 @@ No piloto não haverá excedente automático, recarga silenciosa, saldo negativo
 2. **Custo do serviço.** Livro interno por fornecedor e operação com preços de entrada, saída, cache, execução, armazenamento e tráfego. Guardar valores em milionésimos da moeda com código de moeda e versão de tarifa. Faturas externas permanecem na unidade original. Conversão de moeda exige cotação, data e fonte explícitas. Não equiparar um crédito ao valor cobrado pelo fornecedor.
 
 Sem tabela válida ou limite superior confiável, uma ação onerosa fica em espera. Os preços de modelo podem mudar. Uma mudança interna não reescreve o saldo nem o contrato vigente. Custos de falhas da plataforma ficam registrados para medir a margem, sem consumir franquia do usuário em duplicidade.
+
+### Minutos, mensagens e integrações
+
+Para o piloto, testar projetos ativos e uma franquia mensal em créditos. Mostrar a equivalência em minutos de execução para o perfil de VM selecionado, com a fórmula e as taxas visíveis. Minutos equivalentes são outra forma de exibir a mesma franquia. Não consumir dois saldos pelo mesmo serviço. O catálogo guarda a versão da conversão por perfil. Se um plano oferecer um pacote separado de minutos, usar primeiro esse pacote e só converter o restante com autorização prévia e teto conhecido.
+
+| Operação | Unidade e atribuição | Como evitar ambiguidade |
+| --- | --- | --- |
+| Agente e trabalho de projeto | Segundos por VM e perfil, convertidos uma vez pela tarifa contratada | Repouso, espera por webhook e tempo em fila não consomem minutos de execução |
+| Planejamento e transcrição | Tokens de entrada e saída ou duração de áudio pelo fornecedor | Exigir consentimento, estimativa e limite antes do uso. Registrar correção manual sem nova cobrança |
+| CodeRabbit e Verify | Diferenciar conta da equipe e custo contratado pelo Fio | Exibir custo externo conhecido e origem do pagamento. Nunca debitar créditos internos por um serviço cobrado diretamente do cliente sem uma tarifa própria explicitamente contratada |
+| Objetos e transferência | Bytes, tempo de retenção e tráfego autorizado | Separar original e derivado. Evitar duplicação por repetição de manifesto |
+| WhatsApp | Mensagem e categoria de uso conforme tabela vigente | Conciliar ID remoto e recibos. Tentativas de transporte e confirmação de leitura não são novos envios |
+
+A conta que paga pelo espaço e o contato que recebe uma demonstração são papéis distintos. Aumentar o limite, mudar o plano ou pedir revisão onerosa exige a permissão adequada do responsável. Cliente do portal não inicia gasto por meio de um aceite ou relato.
 
 ## Reserva antes do trabalho
 
@@ -75,6 +89,12 @@ Para um período e uma única moeda, usar `P` como preço bruto, `r` como fraç�
 **Exemplo inteiramente fictício**, em unidades monetárias. Com P de 50, r de 10%, f de 1, v de 14 e F de 300, C é 30 e o equilíbrio ocorre em 10 pagantes. Se v subir para 39, C cai para 5 e serão necessários 60. Reduzir o custo fixo do banco ajuda, mas perder o controle das execuções pode inviabilizar a oferta mesmo em uma máquina barata.
 
 Registrar cenários leve, mediano, intenso e franquia integral, além de concentração de uso simultâneo. Só habilitar preço após validar termos, tributação aplicável, fornecedores, margem desejada, acesso ao suporte e capacidade operacional. Este exemplo não é uma tabela de preços nem uma estimativa de demanda.
+
+## Custo por entrega aceita
+
+F35 consolida custos diretos e alocados, incluindo tentativas sem êxito, retranscrições autorizadas, revisão, mídia, mensagens, suporte e capacidade ociosa. Para a mesma coorte e período, dividir o custo observado das entregas acompanhadas pela quantidade distinta de entregas aceitas, identificadas por espaço, cliente e objetivo. Uma reabertura pode adicionar custo, sem criar outra entrega no denominador. Registrar em separado os aceites que permaneceram válidos por sete dias, casos internos sem cliente e períodos sem aceite. Sem denominador, informar amostra insuficiente.
+
+Quando uma correção servir a várias entregas, alocar seu custo uma única vez segundo regra de rateio registrada. Distinguir custo do Fio e desembolso do titular em conta externa. F42 confronta as estimativas com uso do piloto. F44 registra primeira contratação autorizada, responsável e data para medir renovação paga e retenção da primeira coorte. Pagamento de teste e intenção de compra não contam como renovação.
 
 ## Referências para a implementação
 

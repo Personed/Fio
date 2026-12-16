@@ -1,21 +1,23 @@
 ## Entrega
 
-Vincule a issue Fxx e o requisito Rxx. Explique o resultado observável para o usuário e o que continua pendente.
+Indique Fxx, Rxx, Vxx e a issue. Descreva o resultado observável e o que continua pendente. Use referência sem fechamento automático para entregas parciais.
 
 ## Prova
 
-| Critério da issue | Comando ou cenário | Revisão e ambiente | Resultado e evidência |
-| --- | --- | --- | --- |
-| | | | |
+| Critério | Cenário e comando | SHA, árvore e ambiente | Esperado e observado | Evidência saneada |
+| --- | --- | --- | --- | --- |
+| | | | | |
 
-Identifique simulação, integração real e validação ponta a ponta. Para interface, inclua captura ou vídeo com dados de teste. Para mudança de custo ou capacidade, compare antes e depois.
+Identifique simulação, integração real ou validação ponta a ponta. Registre a revisão do PR, a origem dos achados, o reteste e as limitações. Para UI, inclua captura ou vídeo curto com dados de teste. Para capacidade e custo, compare antes e depois.
 
 ## Riscos e retorno
 
-- [ ] Conferi escopo, autorização e separação de contas nos fluxos alterados.
-- [ ] Verifiquei duplicatas, interrupção e impacto no consumo quando aplicável.
-- [ ] Removi segredos e dados pessoais dos exemplos e das evidências.
-- [ ] Registrei os testes executados, falhas conhecidas e testes que ainda faltam.
-- [ ] Documentei compatibilidade, migração e reversão quando aplicável.
+- [ ] Conferi autorização, escopo, seleção do modelo e separação de contas e destinatários.
+- [ ] Testei duplicata, interrupção, revogação e impacto no consumo.
+- [ ] Quando houve execução real, anexei referências de microVM e descarte sem expor credenciais.
+- [ ] Distingui revisão, prova técnica, envio, aceite e versão publicada.
+- [ ] Removi segredos, dados pessoais e convites usados nos testes.
+- [ ] Identifiquei simulações, falhas conhecidas, testes pendentes e verificação de regressões.
+- [ ] Documentei compatibilidade, migração e retorno à versão anterior.
 
-Indique o caminho para desfazer a alteração sem perder dados e justifique verificações que não se aplicam.
+Justifique itens não aplicáveis. Indique como desfazer a mudança sem perder dados ou repetir efeitos externos.

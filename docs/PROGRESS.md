@@ -4,7 +4,7 @@ Este arquivo é o ponto de retomada operacional da missão. Ele registra o que j
 
 **Atualizado em:** 16 de dezembro de 2026
 **Base obrigatória:** `710aa74d35f8774677a3be3854886ce148c39a00` — planejamento v0.2
-**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) → PR #76 (F09) → PR #77 (F11) → PR #78 (F12) → PR #79 (F14) → PR #80 (F16) sobre `main`
+**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) → PR #76 (F09) → PR #77 (F11) → PR #78 (F12) → PR #79 (F14) → PR #80 (F16) → PR #81 (F18) sobre `main`
 **Estado geral:** fundação M0, primeira experiência M1 e infraestrutura inicial de M2 em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade concluída e versionada.
 
 ## Regras operacionais em vigor
@@ -95,15 +95,19 @@ Implementado: ledger de custos com período/limite do espaço, teto por objetivo
 
 Implementado: memória rastreável com fonte/revisão/escopo/validade/evidência, correção, esquecimento com apagamento, preferências revogáveis, decisões por trecho/cliente/objetivo/vigência e recuperação textual limitada com fontes incluídas. Testes cobriram projetos homônimos, substituição de origem, novo PR, cliente A/B, regra revogada, exclusão e isolamento. Alimentação automática, métricas e integração ao agente seguem pendentes.
 
+### F18 · [#19](https://github.com/Personed/Fio/issues/19) · PR [#81](https://github.com/Personed/Fio/pull/81)
+
+Implementado: registro tipado de ferramentas, concessões delimitadas por capacidade/projeto/objetivo/cliente/custo/uso/prazo, auditoria saneada, admissão idempotente, fila durável, reverificação antes do efeito, alocação única de reserva e cancelamento sem efeito após revogação. Teste real cobriu escopo divergente, comando em README, saldo insuficiente, disputa simultânea 5x por reserva, merge/publicação bloqueados e regressão. Adaptadores externos reais, microVM e plano comercial seguem pendentes.
+
 ## CI da pilha
 
-No último estado observado, PRs #66–#79 estavam verdes; PR #80 acabou de entrar na pilha e aguarda observação de CI. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, PRs #66–#80 estavam verdes; PR #81 acabou de entrar na pilha e aguarda observação de CI. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
 1. Corrigir qualquer falha de CI ou revisão na pilha #66–#80.
-2. Implementar F18 ([#19](https://github.com/Personed/Fio/issues/19)): políticas centralizadas de ferramentas e permissões revogáveis, usando F03/F07/F10/F14 já implementados.
-3. Implementar F15/F23 conforme dependências e credenciais permitirem, sem simular homologação.
+2. Implementar F23 ([#24](https://github.com/Personed/Fio/issues/24)): contrato controle/orquestrador/microVM, agora que F14 e a base F18 existem.
+3. Implementar F15/F50 conforme dependências e credenciais permitirem, sem simular homologação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
 
@@ -120,7 +124,7 @@ No último estado observado, PRs #66–#79 estavam verdes; PR #80 acabou de entr
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

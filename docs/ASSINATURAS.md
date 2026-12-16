@@ -1,0 +1,82 @@
+# Assinaturas, consumo e margem
+
+[PRD](../PRD.md) · [SDD](../SDD.md) · [Plano de execução](../ROADMAP.md)
+
+O cliente compra acesso ao Fio por período com limites compreensíveis. A oferta precisa permitir prever custo, interromper uso e cancelar sem surpresa. O primeiro experimento comercial usa uma assinatura mensal por espaço pessoal e uma moeda por contrato. Stripe Billing, Checkout e portal hospedado são a referência inicial de integração em modo de teste. A decisão final de fornecedor e moeda é comercial.
+
+## Hipóteses para simular, sem preço anunciado
+
+| Limite de teste | Avaliação por convite | Solo | Pro |
+| --- | --- | --- | --- |
+| Projetos ativos | 1 | 3 | 10 |
+| Operações simultâneas | 1 | 1 | 2 |
+| Unidades por período | 30 no total | 300 por mês | 1.200 por mês |
+| Retenção da mídia | 3 dias | 14 dias | 30 dias |
+| Autonomia disponível | Acompanhar | Até propor | Até propor |
+| Renovação | Não, encerra em 7 dias | Mensal | Mensal |
+
+Números de ensaio para F30–F35. F42 pode alterá-los antes de qualquer venda. Operações simultâneas são trabalhos do mesmo agente, sujeitos a um limite global e aos recursos do executor. Todas as faixas mantêm isolamento, consentimento, exportação, visibilidade de custo e cancelamento. Limite de projetos ativos não autoriza apagar os demais.
+
+No piloto não haverá excedente automático, recarga silenciosa, saldo negativo imposto ao cliente nem promessa de uso ilimitado. Mostrar preço total, periodicidade, data de renovação, uso incluído, exemplo de consumo, retenção, política de cancelamento e como buscar suporte antes do checkout. Fatura e acesso devem ser compreensíveis também após o cancelamento.
+
+## Duas medidas diferentes
+
+1. **Franquia do usuário.** Créditos inteiros com tabela de consumo versionada e visível. Para cada operação, publicar taxas por tokens de entrada e saída, segundos de execução e classes de ferramenta aplicáveis. Mostrar a estimativa e o teto antes de agir. Arredondar uma vez por operação segundo a regra publicada. Agrupar consumo fracionário internamente quando necessário.
+2. **Custo do serviço.** Livro interno por fornecedor e operação com preços de entrada, saída, cache, execução, armazenamento e tráfego. Guardar valores em milionésimos da moeda com código de moeda e versão de tarifa. Faturas externas permanecem na unidade original. Conversão de moeda exige cotação, data e fonte explícitas. Não equiparar um crédito ao valor cobrado pelo fornecedor.
+
+Sem tabela válida ou limite superior confiável, uma ação onerosa fica em espera. Os preços de modelo podem mudar. Uma mudança interna não reescreve o saldo nem o contrato vigente. Custos de falhas da plataforma ficam registrados para medir a margem, sem consumir franquia do usuário em duplicidade.
+
+## Reserva antes do trabalho
+
+Calcular o saldo disponível como créditos concedidos mais ajustes líquidos menos liquidações e reservas em aberto. Aplicar também o teto remanescente do objetivo. Uma ação é elegível se o maior consumo possível couber nos dois e no teto interno de custo do serviço. A verificação vale para o somatório dos projetos.
+
+Exemplo de teste com **100** unidades no período e **50** no objetivo A.
+
+| Evento | Reservado no espaço | Consumido no espaço | Disponível no espaço | Disponível em A |
+| --- | --- | --- | --- | --- |
+| Início | 0 | 0 | 100 | 50 |
+| Reservar 30 em A | 30 | 0 | 70 | 20 |
+| Recusar outra reserva de 25 em A | 30 | 0 | 70 | 20 |
+| Reservar 60 em B, cujo teto permite | 90 | 0 | 10 | 20 |
+| A confirma uso de 18 e devolve 12 | 60 | 18 | 22 | 32 |
+| Repetir o recibo de A | 60 | 18 | 22 | 32 |
+| B expira sem confirmação do provedor | 60 | 18 | 22 | 32 |
+| B confirma que não iniciou | 0 | 18 | 82 | 32 |
+
+O vencimento do lease do trabalhador não prova ausência de gasto. Manter a reserva incerta até consulta ou revisão auditada. Se um fornecedor cobrar além do teto contratado, registrar a diferença como incidente do serviço e suspender a operação. A reserva original permanece como limite máximo de débito do cliente.
+
+## Ciclo comercial do piloto
+
+| Situação | Como tratar |
+| --- | --- |
+| Checkout criado ou retorno de sucesso no navegador | Estado pendente. Identificador de preço escolhido pelo servidor. Nenhum crédito pelo redirecionamento |
+| Fatura elegível paga e assinatura ativa | Conferir ambiente, cliente, preço, fatura, ciclo e vigência atuais. Criar uma concessão base por assinatura e período |
+| Renovação | Abrir novo período uma vez. Não acumular sobra. Reservas já despachadas liquidam no período original |
+| Renovação atrasada | Manter o acesso já pago até o fim da vigência. Após ela, suspender novas despesas, oferecer regularização, histórico e exportação |
+| Mudança de plano | No piloto entra no próximo ciclo, sem prorrateio imediato. Informar data e limites. Se houver projetos excedentes, permitir selecionar os ativos e manter os demais pausados |
+| Cancelamento normal | Suspender renovação e confirmar data final. Permitir reversão antes do fim se o provedor confirmar. Ao término interromper novos trabalhos pagos |
+| Estorno ou contestação | Conciliar com a fatura original, impedir crédito repetido e encaminhar caso parcial ou ambíguo para revisão. Ajustes são novos lançamentos com motivo |
+| Evento perdido, duplicado ou invertido | Consultar estado oficial e vigência. Um evento antigo não concede saldo atual nem reabre período encerrado |
+| Exclusão da conta | Confirmar encerramento da renovação, revogar acessos, permitir exportação conforme política, purgar dados e registrar exceções justificadas |
+
+Confirmar o corpo assinado do webhook antes de processar. O ID do evento evita repetição de transporte. Unicidade da fatura e da concessão base evita repetição financeira mesmo em dois eventos diferentes. Não armazenar dados de cartão. Diferenciar credenciais, identificadores e eventos de homologação e produção. Nenhuma compra foi realizada neste planejamento.
+
+## Viabilidade da venda
+
+F35 produz simulação versionada e F42 substitui hipóteses pelos dados do piloto. Medir o custo das tentativas malsucedidas, armazenamento após ociosidade, pagamentos, suporte e contas em avaliação. Evitar contar uma taxa duas vezes.
+
+Para um período e uma única moeda, usar `P` como preço bruto, `r` como fração das deduções proporcionais, `f` como custo fixo de transação por assinatura, `v` como custo variável de serviço por assinante, `F` como custo fixo mensal e `N` como assinantes pagantes. Calcular em cenários, sem assumir que todos consomem a média.
+
+- Contribuição unitária antes da infraestrutura fixa é `C = P × (1 − r) − f − v`.
+- Saldo operacional modelado é `N × C − F`. Com vários planos, somar as contribuições por plano antes de subtrair F uma vez.
+- Havendo `C > 0`, o número de assinantes para equilíbrio no cenário homogêneo é `ceil(F / C)`. Se `C ≤ 0`, aumentar volume nas mesmas condições não paga a infraestrutura.
+- Para meta de margem sobre o preço bruto `m`, testar `P ≥ (f + v + F/N) / (1 − r − m)` apenas se `N > 0` e `1 − r − m > 0`.
+
+**Exemplo inteiramente fictício**, em unidades monetárias. Com P de 50, r de 10%, f de 1, v de 14 e F de 300, C é 30 e o equilíbrio ocorre em 10 pagantes. Se v subir para 39, C cai para 5 e serão necessários 60. Reduzir o custo fixo do banco ajuda, mas perder o controle das execuções pode inviabilizar a oferta mesmo em uma máquina barata.
+
+Registrar cenários leve, mediano, intenso e franquia integral, além de concentração de uso simultâneo. Só habilitar preço após validar termos, tributação aplicável, fornecedores, margem desejada, acesso ao suporte e capacidade operacional. Este exemplo não é uma tabela de preços nem uma estimativa de demanda.
+
+## Referências para a implementação
+
+- [Stripe · webhooks e ordenação dos eventos](https://docs.stripe.com/webhooks)
+- [Stripe · eventos de assinatura e confirmação do acesso](https://docs.stripe.com/billing/subscriptions/webhooks)

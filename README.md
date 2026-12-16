@@ -2,7 +2,7 @@
 
 Um agente na nuvem para acompanhar vários projetos de software, do pedido do cliente à demonstração da entrega.
 
-**Fase atual · Base inicial em construção.** O repositório contém o planejamento, um monólito Rust inicial, a base da interface web e um ambiente local reproduzível. Integrações reais, agente completo e cobrança ainda serão implementados nas próximas issues.
+**Fase atual · Base inicial em construção.** O repositório contém o planejamento, um monólito Rust inicial, autenticação com sessões revogáveis, a base da interface web e um ambiente local reproduzível. Integrações reais de repositório, agente completo e cobrança ainda serão implementados nas próximas issues.
 
 [Começar por F01](https://github.com/Personed/Fio/issues/2) · [Acompanhar o plano](https://github.com/Personed/Fio/issues/1) · [Consultar os sete marcos](https://github.com/Personed/Fio/milestones)
 
@@ -20,13 +20,13 @@ Comandos de verificação já disponíveis:
 
 ```bash
 just check       # formatação, Clippy, lint e tipos
-just test        # testes Rust e build web
+just test        # testes Rust, PostgreSQL/RLS, autenticação e build web
 just e2e         # PostgreSQL real e readiness do serviço
 just bench-small # coleta preliminar do ambiente
 just test-kvm    # benchmark inicial Firecracker/Jailer/KVM
 ```
 
-A API local usa `127.0.0.1:4100`; a interface Vite usa `127.0.0.1:4300` e faz proxy para a API. Nenhuma credencial externa é necessária para o cenário inicial.
+A API local usa `127.0.0.1:4100`; a interface Vite usa `127.0.0.1:4300` e faz proxy para a API. Nenhuma credencial externa é necessária para a suíte determinística. Para exercitar o fluxo OAuth real, configure `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` e mantenha `FIO_AUTH_TEST_MODE=false`; o modo de teste é exclusivo de desenvolvimento e nunca é evidência de homologação.
 
 ## Uma entrega de exemplo
 

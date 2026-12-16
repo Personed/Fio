@@ -16,7 +16,11 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 axum = "0.8.4"
+hex = "0.4.3"
+rand = "0.9.2"
+reqwest = { version = "0.12.23", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0.228", features = ["derive"] }
+sha2 = "0.10.9"
 serde_json = "1.0.145"
 sqlx = { version = "0.8.6", features = ["postgres", "runtime-tokio", "uuid", "chrono", "json", "migrate"] }
 thiserror = "2.0.17"

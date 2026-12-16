@@ -18,6 +18,7 @@ check:
 test:
     cargo test --workspace
     ./scripts/test_db_isolation.sh
+    ./scripts/test_auth_flow.sh
     cd web && npm run build
 
 e2e:

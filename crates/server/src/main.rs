@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use fio_adapters::PostgresAdapter;
 use fio_app::{LiveStatus, ReadyStatus};
@@ -12,10 +12,13 @@ use std::time::Duration;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
+mod auth;
+
 #[derive(Clone)]
 struct AppState {
     db: PostgresAdapter,
     migrated: Arc<AtomicBool>,
+    auth: auth::AuthConfig,
 }
 
 async fn live() -> Json<LiveStatus> {
@@ -61,7 +64,7 @@ async fn openapi() -> Json<serde_json::Value> {
         "info": {
             "title": "Fio API",
             "version": "0.1.0",
-            "description": "Contratos iniciais de saúde. Rotas de objetivos, integrações e cobrança entram nas próximas entregas."
+            "description": "Contratos iniciais de saúde e autenticação. Rotas de objetivos, integrações e cobrança entram nas próximas entregas."
         },
         "paths": {
             "/health/live": {
@@ -78,6 +81,30 @@ async fn openapi() -> Json<serde_json::Value> {
                         "503": { "description": "Dependência indisponível" }
                     }
                 }
+            },
+            "/v1/auth/github/start": {
+                "get": {
+                    "summary": "Inicia login GitHub com estado de uso único",
+                    "responses": { "303": { "description": "Redireciona para o GitHub" }, "503": { "description": "Login não configurado" } }
+                }
+            },
+            "/v1/auth/github/callback": {
+                "get": {
+                    "summary": "Consome o retorno GitHub e cria sessão revogável",
+                    "responses": { "303": { "description": "Sessão criada" }, "401": { "description": "Estado ou código inválido" } }
+                }
+            },
+            "/v1/auth/session": {
+                "get": {
+                    "summary": "Consulta a sessão autenticada e o espaço derivado no servidor",
+                    "responses": { "200": { "description": "Sessão ativa" }, "401": { "description": "Sessão ausente, vencida ou revogada" } }
+                }
+            },
+            "/v1/auth/logout": {
+                "post": {
+                    "summary": "Revoga a sessão após validação CSRF",
+                    "responses": { "204": { "description": "Sessão revogada" }, "401": { "description": "Sessão inválida" }, "403": { "description": "CSRF inválido" } }
+                }
             }
         }
     }))
@@ -88,6 +115,10 @@ fn app(state: AppState) -> Router {
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/v1/openapi.json", get(openapi))
+        .route("/v1/auth/github/start", get(auth::start_github))
+        .route("/v1/auth/github/callback", get(auth::callback_github))
+        .route("/v1/auth/session", get(auth::session))
+        .route("/v1/auth/logout", post(auth::logout))
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }
@@ -111,7 +142,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(address).await?;
 
     tracing::info!(%address, "servidor Fio ouvindo");
-    axum::serve(listener, app(AppState { db, migrated })).await?;
+    axum::serve(
+        listener,
+        app(AppState {
+            db,
+            migrated,
+            auth: auth::AuthConfig::from_env(),
+        }),
+    )
+    .await?;
     Ok(())
 }
 
@@ -131,6 +170,7 @@ mod tests {
         let response = app(AppState {
             db,
             migrated: Arc::new(AtomicBool::new(false)),
+            auth: crate::auth::AuthConfig::test(),
         })
         .oneshot(
             Request::builder()
@@ -149,6 +189,7 @@ mod tests {
         let response = app(AppState {
             db,
             migrated: Arc::new(AtomicBool::new(false)),
+            auth: crate::auth::AuthConfig::test(),
         })
         .oneshot(
             Request::builder()
@@ -167,6 +208,7 @@ mod tests {
         let response = app(AppState {
             db,
             migrated: Arc::new(AtomicBool::new(true)),
+            auth: crate::auth::AuthConfig::test(),
         })
         .oneshot(
             Request::builder()

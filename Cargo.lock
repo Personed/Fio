@@ -395,9 +395,12 @@ dependencies = [
 name = "fio-firecracker"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "hmac",
  "libc",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",

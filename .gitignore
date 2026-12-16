@@ -1,0 +1,16 @@
+target/
+node_modules/
+dist/
+.env
+*.log
+.DS_Store
+coverage/
+reports/
+
+ops/postgres-data/
+ops/postgres.log
+ops/firecracker/
+ops/microvms/
+ops/microvms-bench/
+ops/jailer/
+ops/jailer-bench/

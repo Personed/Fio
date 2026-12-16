@@ -7,7 +7,7 @@
 
 Uma identidade lógica por espaço pessoal, uma conversa e N projetos. Um objetivo é um compromisso versionado que pode aguardar dias sem processo residente por cliente. Um trabalho é uma tentativa limitada de mover um objetivo adiante. Consumidores da fila não têm personalidade, conta de provedor ou autonomia própria.
 
-Começar com monólito modular em Rust estável, Tokio, Axum, Serde e SQLx. Web em React, TypeScript e Vite, distribuída como arquivos estáticos. Serviço e consumidor no mesmo binário com modos `all`, `api` e `worker`. PostgreSQL compartilhado mantém estado, fila, auditoria e livro de uso. Objetos privados guardam mídias. Modelos e execução de código ficam fora do host de controle.
+Começar com monólito modular em Rust estável, Tokio, Axum, Serde e SQLx. Web em React, TypeScript e Vite, distribuída como arquivos estáticos. Serviço e consumidor no mesmo binário com modos `all`, `api` e `worker`. PostgreSQL compartilhado mantém estado, fila, auditoria e livro de uso. Objetos privados guardam mídias. Modelos ficam fora do host de controle. O runtime ativo do agente e o código dos projetos executam exclusivamente em microVMs Firecracker/KVM exclusivas e descartáveis. Docker, Docker Compose, Docker Engine e Kubernetes não são dependências em nenhum ambiente.
 
 ```mermaid
 flowchart TD
@@ -19,7 +19,7 @@ flowchart TD
     W --> P["Política e reserva"]
     P --> L["Modelo escolhido"]
     P --> G["GitHub App"]
-    P --> S["Executor isolado"]
+    P --> S["MicroVM Firecracker exclusiva"]
     S --> E["Validação de evidências"]
     E --> O["Objetos privados"]
     E --> D
@@ -33,12 +33,13 @@ flowchart TD
 | --- | --- |
 | `crates/domain` | Tipos, estado, invariantes de autorização e custo, sem rede |
 | `crates/app` | Casos de uso, planejamento, verificação, agenda, reconciliação e portas |
-| `crates/adapters` | PostgreSQL, GitHub, provedor de modelo, cobrança, objetos e executor |
+| `crates/adapters` | PostgreSQL, GitHub, provedor de modelo, cobrança e objetos |
+| `crates/firecracker` | Orquestrador próprio de microVMs Firecracker/KVM, limites, cancelamento, descarte e reconciliação |
 | `crates/server` | HTTP, autenticação, eventos, consumidores, configuração e telemetria |
 | `web` | Conversa, Projetos, Decisões e conta |
 | `migrations`, `tests`, `ops` | Esquema, cenários, ambientes, implantação e recuperação |
 
-Não é necessário um broker, Redis, banco vetorial ou cluster dedicado para iniciar o piloto. A extração de um serviço precisa responder a uma medição. A fronteira do executor isolado é obrigatória quando houver código de cliente.
+Não é necessário um broker, Redis, banco vetorial ou cluster dedicado para iniciar o piloto. A extração de um serviço precisa responder a uma medição. A fronteira de microVM é obrigatória sempre que houver código de cliente ou runtime ativo do agente. Se KVM ou Firecracker estiver indisponível, o trabalho fica bloqueado e auditado; nunca há fallback para execução no host. O detalhamento está no [ADR 0002](docs/adr/0002-execucao-firecracker-kvm.md).
 
 ## 2. Modelo persistente e fronteiras
 
@@ -160,20 +161,21 @@ Projeto e SHA ilustrativos. Validar a origem do check e se o SHA pertence ao pro
 
 ## 7. Execução de código e entrega
 
-1. A API prepara um pacote imutável com revisão, árvore, testes confiáveis, imagem fixada por digest e política. O executor recebe só uma identidade de trabalho, limites e permissões temporárias para esse pacote e seus artefatos.
-2. Usar provedor de sandbox com isolamento próprio para código não confiável, como microVM descartável gerenciada. Ambiente efêmero, sem montagem do host, metadados de infraestrutura, credencial da GitHub App, token de banco ou acesso de rede por padrão. Dependências apenas de canais previamente autorizados e com integridade verificada.
-3. Limitar tempo, CPU, memória, disco, processos, saída e transferência. Cancelamento solicita interrupção, depois encerramento forçado ao fim da tolerância. Reconciliar trabalhos órfãos. Destruir o ambiente e registrar recibo de descarte.
-4. Capturar resultados estruturados e evidências com origem e digest. Sanitizar antes de disponibilizar. Arquivos ficam privados, com tipo validado, retenção e URLs curtas. A chave de objeto sozinha não autoriza acesso. Remover artefatos órfãos e registrar apenas metadados mínimos.
-5. O verificador compara o material testado, a origem do relatório e os critérios. Teste pulado, base movida, relatório gerado sem origem confiável ou vídeo sem asserção verificável não bastam. Após falha, usar a mesma prova para orientar correção limitada.
-6. A integração de escrita fica no serviço de controle. Validar caminhos, diff, base, permissão e limites de novo. Criar branch dedicada sem sobrescrever a padrão. Antes de apresentar sucesso, conferir SHA ou digest da árvore, checks da revisão entregue e PR em rascunho. Uma resposta perdida exige conciliar a branch e o PR existentes antes de repetir.
+1. A API prepara um pacote imutável com revisão, árvore, testes confiáveis, perfil de rootfs fixado por digest e política. O orquestrador recebe só uma identidade de trabalho, limites e permissões temporárias para esse pacote e seus artefatos.
+2. O orquestrador próprio em Rust cria uma microVM Firecracker exclusiva por execução, sempre encapsulada pelo jailer da mesma versão, com kernel e filesystem próprios, disco efêmero, runtime ativo do agente e canal de controle autenticado. O jailer aplica cgroup v2 de CPU, memória e processos, além de limites de arquivo/descritores; a microVM roda com UID/GID sem privilégio interativo. Ambientes nunca são compartilhados entre clientes ou reutilizados entre trabalhos.
+3. O convidado não recebe montagem do host, metadados de infraestrutura, credencial permanente da GitHub App, token de banco, segredos da plataforma ou acesso de rede por padrão. Credenciais estritamente necessárias são curtas, escopadas ao trabalho e revogadas na destruição. Dependências saem apenas por canais previamente autorizados e com integridade verificada.
+4. Limitar tempo, CPU, memória, disco, processos, saída e transferência. Cancelamento solicita interrupção pelo canal de controle, depois encerramento forçado ao fim da tolerância. Inatividade encerra a microVM. O contexto recuperável permanece no estado persistente e em artefatos assinados fora do convidado. Reconciliar trabalhos órfãos após queda. Destruir a microVM e registrar recibo de descarte.
+5. Capturar resultados estruturados e evidências com origem e digest. Sanitizar antes de disponibilizar. Arquivos ficam privados, com tipo validado, retenção e URLs curtas. A chave de objeto sozinha não autoriza acesso. Remover artefatos órfãos e registrar apenas metadados mínimos.
+6. O verificador compara o material testado, a origem do relatório e os critérios. Teste pulado, base movida, relatório gerado sem origem confiável ou vídeo sem asserção verificável não bastam. Após falha, usar a mesma prova para orientar correção limitada.
+7. A integração de escrita fica no serviço de controle. Validar caminhos, diff, base, permissão e limites de novo. Criar branch dedicada sem sobrescrever a padrão. Antes de apresentar sucesso, conferir SHA ou digest da árvore, checks da revisão entregue e PR em rascunho. Uma resposta perdida exige conciliar a branch e o PR existentes antes de repetir.
 
-**Provedores indisponíveis.** GitHub indisponível deixa a projeção marcada como desatualizada. Falha do executor não vira teste falho de produto. Falta de prova vira inconclusivo. Ausência de saldo ou confirmação financeira pausa novas operações pagas. Em cada caso, preservar o que foi concluído e enunciar como retomar.
+**Provedores indisponíveis.** GitHub indisponível deixa a projeção marcada como desatualizada. KVM, Firecracker ou capacidade de virtualização indisponível bloqueia novas execuções e nunca aciona fallback no host. Falha do executor não vira teste falho de produto. Falta de prova vira inconclusivo. Ausência de saldo ou confirmação financeira pausa novas operações pagas. Em cada caso, preservar o que foi concluído e enunciar como retomar.
 
 ## 8. Assinaturas e operação
 
 O [contrato comercial](docs/ASSINATURAS.md) define limites e casos de teste. Bloquear em ordem fixa o período do espaço e o objetivo. Conferir direitos e ambos os saldos. Inserir reserva única para a operação e intenção de envio na mesma transação. Chave lógica e versão da tarifa persistem. Na liquidação, atualizar projeções e inserir lançamento imutável com recibo único. Estorno é lançamento compensatório. Correção administrativa exige motivo e trilha de auditoria. Rodar conciliação periódica de recibos, concessões, saldo projetado e eventos ausentes.
 
-A implantação tem ambientes separados, segredos versionados em cofre, migrações compatíveis com uma versão anterior e liberação gradual. Começar com pool pequeno de serviço, concorrência limitada e perfis do [ADR 0001](docs/adr/0001-dados-e-capacidade.md). Configurar alertas para fila antiga, leases vencidos, erros externos, memória, pool, WAL, armazenamento, saldos incertos e efeitos sem recibo. Métricas agregadas por classe, sem prompts, código ou IDs de cliente como rótulos.
+A implantação tem ambientes separados, segredos versionados em cofre, migrações compatíveis com uma versão anterior e liberação gradual. Começar com pool pequeno de serviço, concorrência limitada e perfis do [ADR 0001](docs/adr/0001-dados-e-capacidade.md), além das medidas de microVM do [ADR 0002](docs/adr/0002-execucao-firecracker-kvm.md). Configurar alertas para fila antiga, leases vencidos, erros externos, microVMs órfãs, indisponibilidade de KVM, memória, pool, WAL, armazenamento, saldos incertos e efeitos sem recibo. Métricas agregadas por classe, sem prompts, código ou IDs de cliente como rótulos.
 
 Na recuperação, congelar despachos e conciliar efeitos externos antes de habilitar escritas. Estados de operação e chaves idempotentes precisam sobreviver ao período de reentrega. O [roteiro de validação](docs/VALIDACAO.md) delimita as provas para piloto e produção.
 
@@ -182,3 +184,4 @@ Na recuperação, congelar despachos e conciliar efeitos externos antes de habil
 - [GitHub · validação de entregas](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) e [boas práticas de webhooks](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)
 - [PostgreSQL · RLS](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) e [bloqueios em SELECT](https://www.postgresql.org/docs/current/sql-select.html)
 - [Stripe · eventos de assinaturas](https://docs.stripe.com/billing/subscriptions/webhooks)
+- [Firecracker · documentação](https://github.com/firecracker-microvm/firecracker/tree/main/docs), [API](https://github.com/firecracker-microvm/firecracker/blob/main/docs/api_requests/actions.md) e [KVM](https://www.kernel.org/doc/html/latest/virt/kvm/index.html)

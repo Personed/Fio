@@ -74,7 +74,7 @@ Os identificadores abaixo ligam o comportamento esperado às [issues](ROADMAP.md
 | R13 | Ação sensível exige permissão compatível com a revisão atual. Aprovação expirada ou revogada não tem efeito. |
 | R14 | Uma dependência entre projetos do mesmo espaço acorda os objetivos certos, com as escolhas anteriores preservadas. |
 | R15 | O agente avança trabalho elegível, agrupa alertas, respeita silêncio e avisa sobre risco ou perda de sinal. |
-| R16 | Execução de código tem isolamento, prazo, recursos limitados, cancelamento e descarte comprovado. |
+| R16 | Execução de código ocorre somente em microVM Firecracker/KVM exclusiva e descartável, com filesystem próprio, prazo, recursos limitados, cancelamento e descarte comprovado. Não há fallback para o host. |
 | R17 | Uma alteração autorizada produz branch e PR em rascunho auditáveis. Uma repetição não gera outro PR. |
 | R18 | Cada conclusão aponta para prova da revisão correta. Falha funcional, prova antiga ou ausente impedem sucesso. |
 | R19 | Um ciclo limitado de correção tenta, retesta e para explicitamente quando faltar progresso, saldo ou permissão. |
@@ -97,7 +97,7 @@ O usuário pode interromper novos passos a qualquer momento. O sistema sinaliza 
 
 **Primeiro valor em M1.** Um objetivo em leitura é retomado por um evento real, mesmo com o navegador fechado. **Continuidade em M2.** A conversa passa a considerar vários projetos e decisões, com consumo limitado. **Beta funcional em M3.** O agente prova uma correção com testes, branch e rascunho. **M4 e M5.** Contratar, operar e cancelar com segurança, suporte e margem medida. M6 avalia canais adicionais.
 
-Não fazem parte da primeira venda um editor de fluxos, agentes independentes por projeto, marketplace, orquestrador de equipes, kernel próprio de execução, vetores obrigatórios ou suporte universal a linguagens. O piloto começa por um fluxo reproduzível em Linux. Outras plataformas exigem executores compatíveis e evidência própria.
+Não fazem parte da primeira venda um editor de fluxos, agentes independentes por projeto, marketplace, orquestrador de equipes, kernel próprio de sistema operacional, vetores obrigatórios ou suporte universal a linguagens. Docker, Docker Compose, Docker Engine e Kubernetes também não fazem parte do produto. O piloto começa por um fluxo reproduzível em Linux com KVM e Firecracker. Outras plataformas exigem executores compatíveis e evidência própria. Se a virtualização estiver indisponível, a execução permanece bloqueada; nunca há fallback para código de cliente no host.
 
 ## Como saber se funciona
 

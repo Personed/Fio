@@ -1,8 +1,10 @@
 # Plano de entrega do Fio
 
-[Issue central](https://github.com/Personed/Fio/issues/1) · [Marcos no GitHub](https://github.com/Personed/Fio/milestones) · [Produto](PRD.md) · [SDD](SDD.md) · [Guia de trabalho](AGENTS.md)
+[Issue central](https://github.com/Personed/Fio/issues/1) · [Marcos no GitHub](https://github.com/Personed/Fio/milestones) · [Produto](PRD.md) · [SDD](SDD.md) · [Execução Firecracker](docs/adr/0002-execucao-firecracker-kvm.md) · [Guia de trabalho](AGENTS.md)
 
 Este é o mapa de dependências da primeira versão. **Estado, discussões e evidências ficam nas issues.** Os códigos Fxx são estáveis mesmo que uma issue seja substituída. A primeira tarefa é [#2](https://github.com/Personed/Fio/issues/2). As primeiras 44 entregas compõem o caminho até o lançamento e a revisão de sete dias. As três últimas são experimentos independentes de expansão.
+
+**Restrição arquitetural prioritária:** todo o produto e o desenvolvimento funcionam sem Docker, Docker Compose, Docker Engine ou Kubernetes. O runtime ativo do agente e o código dos projetos executam somente em microVMs Firecracker/KVM exclusivas e descartáveis. Não existe fallback para código de cliente no host. Essa restrição altera especialmente F01, F06, F23–F29, F39 e F40.
 
 ## Ordem de entrega
 
@@ -38,12 +40,12 @@ A coluna de requisito remete à matriz do [PRD](PRD.md). A ausência de data é 
 
 | Código | Issue | Requisito | Depende de |
 | --- | --- | --- | --- |
-| F01 | [#2 Inicializar Rust, web e CI com um cenário reproduzível](https://github.com/Personed/Fio/issues/2) | R01 | Início |
+| F01 | [#2 Inicializar Rust, web, CI e ambiente sem Docker com um cenário reproduzível](https://github.com/Personed/Fio/issues/2) | R01 | Início |
 | F02 | [#3 Persistir contas, projetos e objetivos com isolamento por espaço](https://github.com/Personed/Fio/issues/3) | R02 | [#2](https://github.com/Personed/Fio/issues/2) |
 | F03 | [#4 Criar login, sessão e espaço pessoal](https://github.com/Personed/Fio/issues/4) | R02 | [#3](https://github.com/Personed/Fio/issues/3) |
 | F04 | [#5 Entregar fila durável, agenda e caixa de saída transacional](https://github.com/Personed/Fio/issues/5) | R03 | [#3](https://github.com/Personed/Fio/issues/3) |
 | F05 | [#6 Definir a máquina de estados e o histórico de cada objetivo](https://github.com/Personed/Fio/issues/6) | R04 | [#2](https://github.com/Personed/Fio/issues/2) |
-| F06 | [#7 Medir a infraestrutura mínima em 1 e 2 GB de RAM](https://github.com/Personed/Fio/issues/7) | R05 | [#3](https://github.com/Personed/Fio/issues/3), [#5](https://github.com/Personed/Fio/issues/5) |
+| F06 | [#7 Medir serviço, PostgreSQL e microVMs Firecracker em 1 e 2 GB de RAM](https://github.com/Personed/Fio/issues/7) | R05 | [#3](https://github.com/Personed/Fio/issues/3), [#5](https://github.com/Personed/Fio/issues/5) |
 
 ### M1 · Primeiro objetivo
 
@@ -75,13 +77,13 @@ A coluna de requisito remete à matriz do [PRD](PRD.md). A ausência de data é 
 
 | Código | Issue | Requisito | Depende de |
 | --- | --- | --- | --- |
-| F23 | [#24 Definir o contrato entre o agente e o executor](https://github.com/Personed/Fio/issues/24) | R16 | [#15](https://github.com/Personed/Fio/issues/15), [#19](https://github.com/Personed/Fio/issues/19) |
-| F24 | [#25 Executar builds e testes em ambiente descartável](https://github.com/Personed/Fio/issues/25) | R16 | [#24](https://github.com/Personed/Fio/issues/24) |
+| F23 | [#24 Definir o contrato entre agente, orquestrador e microVM Firecracker](https://github.com/Personed/Fio/issues/24) | R16 | [#15](https://github.com/Personed/Fio/issues/15), [#19](https://github.com/Personed/Fio/issues/19) |
+| F24 | [#25 Executar builds e testes em microVMs Firecracker exclusivas](https://github.com/Personed/Fio/issues/25) | R16 | [#24](https://github.com/Personed/Fio/issues/24) |
 | F25 | [#26 Preparar branch, commit e pull request em rascunho](https://github.com/Personed/Fio/issues/26) | R17 | [#8](https://github.com/Personed/Fio/issues/8), [#19](https://github.com/Personed/Fio/issues/19), [#20](https://github.com/Personed/Fio/issues/20), [#24](https://github.com/Personed/Fio/issues/24) |
 | F26 | [#27 Guardar e apresentar evidências por revisão](https://github.com/Personed/Fio/issues/27) | R18 | [#3](https://github.com/Personed/Fio/issues/3), [#13](https://github.com/Personed/Fio/issues/13), [#24](https://github.com/Personed/Fio/issues/24) |
 | F27 | [#28 Comparar a prova de execução com os critérios da entrega](https://github.com/Personed/Fio/issues/28) | R18 | [#10](https://github.com/Personed/Fio/issues/10), [#25](https://github.com/Personed/Fio/issues/25), [#27](https://github.com/Personed/Fio/issues/27) |
 | F28 | [#29 Implementar ciclo limitado de correção e reteste](https://github.com/Personed/Fio/issues/29) | R19 | [#18](https://github.com/Personed/Fio/issues/18), [#20](https://github.com/Personed/Fio/issues/20), [#25](https://github.com/Personed/Fio/issues/25), [#28](https://github.com/Personed/Fio/issues/28) |
-| F29 | [#30 Provar a entrega de ponta a ponta até o PR](https://github.com/Personed/Fio/issues/30) | R09 | [#23](https://github.com/Personed/Fio/issues/23), [#26](https://github.com/Personed/Fio/issues/26), [#28](https://github.com/Personed/Fio/issues/28), [#29](https://github.com/Personed/Fio/issues/29) |
+| F29 | [#30 Provar a entrega de ponta a ponta até o PR com Firecracker real](https://github.com/Personed/Fio/issues/30) | R09 | [#23](https://github.com/Personed/Fio/issues/23), [#26](https://github.com/Personed/Fio/issues/26), [#28](https://github.com/Personed/Fio/issues/28), [#29](https://github.com/Personed/Fio/issues/29) |
 
 ### M4 · Planos e assinaturas
 
@@ -101,8 +103,8 @@ A coluna de requisito remete à matriz do [PRD](PRD.md). A ausência de data é 
 | F36 | [#37 Observar saúde, atrasos e custos sem expor conteúdo](https://github.com/Personed/Fio/issues/37) | R23 | [#5](https://github.com/Personed/Fio/issues/5), [#15](https://github.com/Personed/Fio/issues/15), [#30](https://github.com/Personed/Fio/issues/30), [#33](https://github.com/Personed/Fio/issues/33) |
 | F37 | [#38 Ensaiar backup, restauração e retomada sem duplicações](https://github.com/Personed/Fio/issues/38) | R23 | [#5](https://github.com/Personed/Fio/issues/5), [#27](https://github.com/Personed/Fio/issues/27), [#33](https://github.com/Personed/Fio/issues/33) |
 | F38 | [#39 Implementar exportação, retenção, desconexão e exclusão](https://github.com/Personed/Fio/issues/39) | R23 | [#4](https://github.com/Personed/Fio/issues/4), [#17](https://github.com/Personed/Fio/issues/17), [#27](https://github.com/Personed/Fio/issues/27), [#35](https://github.com/Personed/Fio/issues/35) |
-| F39 | [#40 Automatizar homologação, implantação gradual e reversão](https://github.com/Personed/Fio/issues/40) | R23 | [#2](https://github.com/Personed/Fio/issues/2), [#5](https://github.com/Personed/Fio/issues/5), [#25](https://github.com/Personed/Fio/issues/25), [#37](https://github.com/Personed/Fio/issues/37), [#38](https://github.com/Personed/Fio/issues/38) |
-| F40 | [#41 Revalidar capacidade, concorrência e degradação com a carga completa](https://github.com/Personed/Fio/issues/41) | R05 | [#7](https://github.com/Personed/Fio/issues/7), [#30](https://github.com/Personed/Fio/issues/30), [#36](https://github.com/Personed/Fio/issues/36), [#37](https://github.com/Personed/Fio/issues/37), [#40](https://github.com/Personed/Fio/issues/40) |
+| F39 | [#40 Automatizar homologação, implantação gradual e reversão sem Docker](https://github.com/Personed/Fio/issues/40) | R23 | [#2](https://github.com/Personed/Fio/issues/2), [#5](https://github.com/Personed/Fio/issues/5), [#25](https://github.com/Personed/Fio/issues/25), [#37](https://github.com/Personed/Fio/issues/37), [#38](https://github.com/Personed/Fio/issues/38) |
+| F40 | [#41 Revalidar capacidade, concorrência, microVMs e degradação com a carga completa](https://github.com/Personed/Fio/issues/41) | R05 | [#7](https://github.com/Personed/Fio/issues/7), [#30](https://github.com/Personed/Fio/issues/30), [#36](https://github.com/Personed/Fio/issues/36), [#37](https://github.com/Personed/Fio/issues/37), [#40](https://github.com/Personed/Fio/issues/40) |
 | F41 | [#42 Auditar jornadas, permissões e acessibilidade antes do piloto](https://github.com/Personed/Fio/issues/42) | R24 | [#23](https://github.com/Personed/Fio/issues/23), [#30](https://github.com/Personed/Fio/issues/30), [#35](https://github.com/Personed/Fio/issues/35), [#39](https://github.com/Personed/Fio/issues/39), [#40](https://github.com/Personed/Fio/issues/40) |
 | F42 | [#43 Conduzir piloto fechado e definir oferta comercial](https://github.com/Personed/Fio/issues/43) | R22 | [#36](https://github.com/Personed/Fio/issues/36), [#41](https://github.com/Personed/Fio/issues/41), [#42](https://github.com/Personed/Fio/issues/42) |
 | F43 | [#44 Preparar aquisição, ajuda e operação do primeiro cliente pago](https://github.com/Personed/Fio/issues/44) | R24 | [#35](https://github.com/Personed/Fio/issues/35), [#39](https://github.com/Personed/Fio/issues/39), [#43](https://github.com/Personed/Fio/issues/43) |

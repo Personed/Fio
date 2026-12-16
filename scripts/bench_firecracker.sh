@@ -14,30 +14,32 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   exit 2
 fi
 
-cargo build -q -p fio-firecracker --example boot_microvm
+cargo build -q -p fio-firecracker --example boot_microvm --example bench_microvm_fleet
 bench_bin="target/debug/examples/boot_microvm"
+fleet_bin="target/debug/examples/bench_microvm_fleet"
 if [[ "$(id -u)" -ne 0 ]] && ! sudo -n true 2>/dev/null; then
   echo "o jailer exige root ou capacidades equivalentes; benchmark bloqueado sem fallback ao host" >&2
   exit 2
 fi
 
+common_env=(
+  "FIO_FIRECRACKER_BIN=$assets_dir/firecracker"
+  "FIO_JAILER_BIN=$assets_dir/jailer"
+  "FIO_FC_KERNEL=$assets_dir/vmlinux-6.18.65"
+  "FIO_FC_ROOTFS=$assets_dir/ubuntu-24.04.ext4"
+)
+
 run_once() {
-  local common=(
-    "FIO_FIRECRACKER_BIN=$assets_dir/firecracker"
-    "FIO_JAILER_BIN=$assets_dir/jailer"
-    "FIO_FC_KERNEL=$assets_dir/vmlinux-6.18.65"
-    "FIO_FC_ROOTFS=$assets_dir/ubuntu-24.04.ext4"
-    "FIO_FC_WORKDIR=ops/jailer-bench"
-  )
   if [[ "$(id -u)" -eq 0 ]]; then
-    env "${common[@]}" "$bench_bin"
+    env "${common_env[@]}" FIO_FC_WORKDIR=ops/jailer-bench "$bench_bin"
   else
-    sudo env "${common[@]}" "$bench_bin"
+    sudo env "${common_env[@]}" FIO_FC_WORKDIR=ops/jailer-bench "$bench_bin"
   fi
 }
 
 rev="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 out="reports/bench-firecracker-${rev}.txt"
+fleet_json="${out%.txt}-fleet.json"
 {
   echo "Fio · benchmark preliminar Firecracker/KVM com jailer"
   echo "revisão: ${rev}"
@@ -55,5 +57,13 @@ out="reports/bench-firecracker-${rev}.txt"
     run_once
     echo
   done
-  echo "Este é o benchmark inicial do orquestrador. O ensaio completo de concorrência, isolamento e custo pertence a F06/F24/F40."
+  echo "frota concorrente"
+  sudo rm -rf "ops/jailer-fleet" 2>/dev/null || rm -rf "ops/jailer-fleet"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    env "${common_env[@]}" FIO_FC_WORKDIR=ops/jailer-fleet FIO_BENCH_VM_CONCURRENCY="${FIO_BENCH_VM_CONCURRENCY:-3}" "$fleet_bin" | tee "$fleet_json"
+  else
+    sudo env "${common_env[@]}" FIO_FC_WORKDIR=ops/jailer-fleet FIO_BENCH_VM_CONCURRENCY="${FIO_BENCH_VM_CONCURRENCY:-3}" "$fleet_bin" | tee "$fleet_json"
+  fi
+  echo
+  echo "Este benchmark mede boot, memória incremental, concorrência pequena, isolamento de UID/cgroup, inatividade, tempo máximo/cancelamento e destruição. Nó executor dedicado, maiores concorrências e custo monetário final permanecem em F06/F24/F40."
 } | tee "$out"

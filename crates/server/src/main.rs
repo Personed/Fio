@@ -134,7 +134,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let migration_database_url = std::env::var("MIGRATION_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio".to_string());
     let bind = std::env::var("FIO_BIND").unwrap_or_else(|_| "127.0.0.1:4100".to_string());
-    let db = PostgresAdapter::lazy(&database_url, 4)?;
+    let pool_size = std::env::var("FIO_DB_POOL")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(4);
+    let db = PostgresAdapter::lazy(&database_url, pool_size)?;
     let migration_db = PostgresAdapter::lazy(&migration_database_url, 1)?;
     let migrated = Arc::new(AtomicBool::new(false));
     tokio::spawn(migrate_when_available(migration_db, migrated.clone()));

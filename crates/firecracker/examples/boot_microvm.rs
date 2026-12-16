@@ -33,6 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         disk_mib: 768,
         process_limit: 128,
         max_runtime: Duration::from_secs(30),
+        inactivity_timeout: None,
         network: NetworkPolicy::Disabled,
     };
 

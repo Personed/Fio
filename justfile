@@ -30,5 +30,11 @@ bench-small:
 bench-firecracker:
     ./scripts/bench_firecracker.sh
 
+bench-capacity-smoke:
+    BENCH_ROUNDS=1 BENCH_PROFILES=1024 BENCH_SKIP_SEED=true BENCH_REST_SECONDS=2 BENCH_LOAD_SECONDS=5 BENCH_BURST_SECONDS=2 BENCH_RECOVERY_SECONDS=2 ./scripts/bench_control_capacity.sh
+
+bench-capacity:
+    ./scripts/bench_control_capacity.sh
+
 test-kvm:
     ./scripts/bench_firecracker.sh

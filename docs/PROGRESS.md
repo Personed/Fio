@@ -107,15 +107,24 @@ Implementado: contrato v1 do executor e primeiro runtime real do agente em Firec
 
 Implementado: adaptador de modelo determinístico e real configurável por HTTPS, validação estrita de plano/ferramentas, cancelamento/timeout/erros tipados, recibo sanitizado com preço versionado e mediação da inferência pelo controle enquanto o convidado roda em microVM sem rede. Prova real KVM passou com plano válido e rejeição de troca silenciosa, JSON inválido, truncamento, indisponibilidade e KVM falso. Persistência/ledger, contexto autorizado e homologação externa continuam pendentes.
 
+
+### F24 · [#25](https://github.com/Personed/Fio/issues/25) · PR [#85](https://github.com/Personed/Fio/pull/85)
+
+Implementado: primeira execução real de código de projeto em microVM Firecracker/KVM exclusiva e descartável, distinta da microVM do agente. O convidado estático `fio-guest-project` roda sem Docker como PID 1, remove privilégios, recebe payload pequeno por `vsock:1053`, aplica limites de CPU/processos/memória/arquivo/tempo e devolve resultado autenticado. O controle confere digest do pacote, operação/lease, tamanho, digest e HMAC, e destrói a microVM antes de retornar.
+
+Evidência: `just test-kvm` passou em KVM real. Agente e projeto executaram concorrentemente com microVMs distintas; sondas sintéticas comprovaram sucesso, timeout, CPU, memória, disco, rede bloqueada, saturação de processos, digest adulterado rejeitado antes da criação, reconciliação de órfão e ausência de fallback com KVM inválido. `just check`, `just test` e `just e2e` passaram em `dbd6c7b`; CI do PR #85 passou. Evidência em `docs/evidence/f24/`.
+
+Pendente: pacotes/dependências completos, comandos/argumentos do contrato, importação real de repositório, código real de cliente, integração com fila/objetivos/políticas/reservas/custos e nó executor separado.
+
 ## CI da pilha
 
-No último estado observado, PRs #66 e #83 estavam verdes; PR #84 acabou de entrar na pilha e aguarda observação de CI; o restante será reavaliado. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#85 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#80.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#85.
 2. Persistir invocações de modelo, integrar fila/objetivos e ligar reservas F14 sem homologação externa simulada.
-3. Continuar F24/F17 conforme dependências e documentar a restrição Vertra/KVM na implantação.
+3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
 
@@ -124,7 +133,7 @@ No último estado observado, PRs #66 e #83 estavam verdes; PR #84 acabou de entr
 - Nenhuma credencial de GitHub App real, OAuth real, CodeRabbit, WhatsApp ou pagamentos foi configurada nesta sessão.
 - Homologação externa, piloto, estabilização e períodos reais não foram simulados.
 - Não há deploy, cobrança real ou envio externo autorizado.
-- KVM existe nesta máquina; o runtime completo ainda não executa agente/projeto dentro de microVMs.
+- KVM existe nesta máquina; agente e sondas de projeto já executam em microVMs reais, mas ainda não há fluxo completo de cliente nem nó executor separado.
 - Não extrapolar capacidade por RAM; aguardar medições F06.
 
 ## Como retomar após reinício ou compactação
@@ -132,7 +141,7 @@ No último estado observado, PRs #66 e #83 estavam verdes; PR #84 acabou de entr
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

@@ -1,0 +1,11 @@
+{
+  "scope": "reteste focado da mensagem específica de ciclo",
+  "expectedMessage": "Dependência não registrada: o vínculo criaria um ciclo entre objetivos.",
+  "messageVisible": true,
+  "reverseDependencyCountBefore": 0,
+  "reverseDependencyCountAfter": 0,
+  "predecessorStateAfter": "ready:1",
+  "existingDependenciesUnchanged": ["wait_fix active", "use_stable active"],
+  "mobile": {"innerWidth": 360, "documentWidth": 360, "bodyWidth": 360, "overflowCount": 0},
+  "console": "sem erros/exceções; somente logs normais de Vite/React DevTools"
+}

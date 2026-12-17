@@ -446,3 +446,21 @@ pre {
 .envio-decisao { display: grid; gap: .7rem; border: 1px solid rgba(122,162,255,.28); border-radius: .7rem; padding: .8rem; margin: .8rem 0; }
 .texto-envio { white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(0,0,0,.22); border-radius: .5rem; padding: .65rem; max-height: 12rem; overflow: auto; }
 .preparar-envio { display: grid; gap: .7rem; margin-bottom: 1rem; }
+
+.dependencias-objetivo {
+  margin: .8rem 0;
+  padding: .75rem;
+  border: 1px solid #33415c;
+  border-radius: .75rem;
+  background: rgba(15, 23, 42, .35);
+}
+.dependencias-objetivo summary { cursor: pointer; font-weight: 700; }
+.dependencias-objetivo form { display: grid; gap: .7rem; margin-top: .8rem; }
+.dependencias-objetivo fieldset { border: 1px solid #33415c; border-radius: .6rem; display: grid; gap: .35rem; }
+.lista-dependencias, .eventos-dependencias { padding-left: 1.2rem; }
+.dependencia-escolha { color: #aab4c8; margin: 0; }
+@media (prefers-color-scheme: light) {
+  .dependencias-objetivo { background: #f8fafc; border-color: #cbd5e1; }
+  .dependencias-objetivo fieldset { border-color: #cbd5e1; }
+  .dependencia-escolha { color: #46516a; }
+}

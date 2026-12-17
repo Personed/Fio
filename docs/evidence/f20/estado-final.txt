@@ -5,29 +5,43 @@ Aplicativo cliente B aguardando motor|ready|2
 Aplicativo com escolha vencida|waiting_event|1
 Aplicativo usando estável|ready|2
 Projeto alheio aguardando|waiting_event|1
-Corrida A|ready|1
+Aplicativo pronto escolhendo esperar|ready|3
+Corrida A|waiting_event|2
 Corrida B|ready|1
 Motor com acesso revogado|verifying|2
 Aplicativo com acesso revogado|waiting_event|1
 Aplicativo base independente|waiting_event|1
 Aplicativo independente aguardando|waiting_event|1
+goal_clients
+9068f599-bebc-444c-9ffe-4181ada4c46e|7ebad0e6-70bb-4c4e-bb6a-d920097f2785|9abb7730-c3c6-4923-8fd3-819fe109e346|primary
+ff731b06-14f9-4fee-b8ca-8afee0f72174|5a46dfe8-2f4e-4eec-8b7b-2cc4d8e47049|d055e0e8-c482-4918-ab5e-c87575099947|primary
 dependencies
-5273c6fc-6d91-4319-911f-c4165e6f8ddb|removed|2
-3cfed2f4-7c52-48b9-a585-97cc892d1114|removed|2
-f42f71aa-0a6d-4834-b240-df4479dd3466|removed|2
-02b2d2dc-0ac2-401f-bedc-c0aa5a34020c|removed|2
-f743040b-1c62-4b12-ad60-d74be48ddc80|removed|2
-cfa6a990-a0a8-42c2-8288-526bb9f300c1|active|1
-df20f867-329b-4eeb-9c99-3cdbe39f6fae|removed|2
+ff731b06-14f9-4fee-b8ca-8afee0f72174|removed|2
+9068f599-bebc-444c-9ffe-4181ada4c46e|removed|2
+2d104449-a608-484b-8d16-3c40efd8a25c|removed|2
+479f78f4-9941-4bad-b976-a54caf988c35|removed|2
+bc17a444-cdb3-4f2e-98d3-4d0dd9e7e9e6|removed|2
+3f3f1ca6-d95c-4436-b806-268ca3d9e419|removed|2
+461edc7b-4ca0-42c4-a315-f99433c92dcd|active|1
+69433a9b-bad3-4b4c-a868-0ef3cd012bc6|removed|2
 events
-f743040b-1c62-4b12-ad60-d74be48ddc80|choice_applied|escolha do dono aplicada: usar a versão estável nesta entrega e registrar a correção para a próxima
-02b2d2dc-0ac2-401f-bedc-c0aa5a34020c|rejected|revisão da prova não corresponde à revisão escolhida pelo dono
-3cfed2f4-7c52-48b9-a585-97cc892d1114|released|prova compatível recebida; dependente elegível retomado sem chamada de modelo
-5273c6fc-6d91-4319-911f-c4165e6f8ddb|released|prova compatível recebida; dependente elegível retomado sem chamada de modelo
-f743040b-1c62-4b12-ad60-d74be48ddc80|correction_registered|correção compatível registrada para a próxima entrega; versão estável atual preservada
-5273c6fc-6d91-4319-911f-c4165e6f8ddb|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
-3cfed2f4-7c52-48b9-a585-97cc892d1114|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
-f42f71aa-0a6d-4834-b240-df4479dd3466|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
-02b2d2dc-0ac2-401f-bedc-c0aa5a34020c|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
-f743040b-1c62-4b12-ad60-d74be48ddc80|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
-df20f867-329b-4eeb-9c99-3cdbe39f6fae|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
+ff731b06-14f9-4fee-b8ca-8afee0f72174|waiting_for_fix|escolha do dono registrada: aguardar a correção específica antes de retomar a entrega
+9068f599-bebc-444c-9ffe-4181ada4c46e|waiting_for_fix|escolha do dono registrada: aguardar a correção específica antes de retomar a entrega
+2d104449-a608-484b-8d16-3c40efd8a25c|waiting_for_fix|escolha do dono registrada: aguardar a correção específica antes de retomar a entrega
+479f78f4-9941-4bad-b976-a54caf988c35|waiting_for_fix|escolha do dono registrada: aguardar a correção específica antes de retomar a entrega
+bc17a444-cdb3-4f2e-98d3-4d0dd9e7e9e6|waiting_for_fix|escolha do dono registrada: aguardar a correção específica antes de retomar a entrega
+3f3f1ca6-d95c-4436-b806-268ca3d9e419|choice_applied|escolha do dono aplicada: usar a versão estável nesta entrega e registrar a correção para a próxima
+2d104449-a608-484b-8d16-3c40efd8a25c|released|prova compatível recebida; dependente elegível retomado sem chamada de modelo
+3f3f1ca6-d95c-4436-b806-268ca3d9e419|correction_registered|correção compatível registrada para a próxima entrega; versão estável atual preservada
+9068f599-bebc-444c-9ffe-4181ada4c46e|released|prova compatível recebida; dependente elegível retomado sem chamada de modelo
+bc17a444-cdb3-4f2e-98d3-4d0dd9e7e9e6|rejected|revisão da prova não corresponde à revisão escolhida pelo dono
+ff731b06-14f9-4fee-b8ca-8afee0f72174|released|prova compatível recebida; dependente elegível retomado sem chamada de modelo
+461edc7b-4ca0-42c4-a315-f99433c92dcd|waiting_for_fix|escolha do dono registrada: aguardar a correção específica antes de retomar a entrega
+69433a9b-bad3-4b4c-a868-0ef3cd012bc6|waiting_for_fix|escolha do dono registrada: aguardar a correção específica antes de retomar a entrega
+ff731b06-14f9-4fee-b8ca-8afee0f72174|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
+9068f599-bebc-444c-9ffe-4181ada4c46e|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
+2d104449-a608-484b-8d16-3c40efd8a25c|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
+479f78f4-9941-4bad-b976-a54caf988c35|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
+bc17a444-cdb3-4f2e-98d3-4d0dd9e7e9e6|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
+3f3f1ca6-d95c-4436-b806-268ca3d9e419|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente
+69433a9b-bad3-4b4c-a868-0ef3cd012bc6|removed|vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente

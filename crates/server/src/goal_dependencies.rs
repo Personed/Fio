@@ -224,6 +224,90 @@ async fn apply_use_stable_choice_tx(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn apply_wait_fix_hold_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    actor_user_id: Uuid,
+    predecessor_goal_id: Uuid,
+    dependent_goal_id: Uuid,
+    criterion_key: &str,
+    expected_revision: i32,
+    revision_vector: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    let dependent = sqlx::query(
+        "SELECT g.id, g.state, g.version,
+                (SELECT max(r.revision) FROM goal_revisions r WHERE r.workspace_id = g.workspace_id AND r.goal_id = g.id) AS revision
+         FROM goals g
+         WHERE g.workspace_id = $1 AND g.id = $2
+         FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(dependent_goal_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(dependent) = dependent else {
+        return Ok(());
+    };
+    let event_key = format!("choice:wait-fix:{expected_revision}");
+    insert_dependency_event(
+        tx,
+        workspace_id,
+        predecessor_goal_id,
+        dependent_goal_id,
+        criterion_key,
+        &event_key,
+        "waiting_for_fix",
+        "escolha do dono registrada: aguardar a correção específica antes de retomar a entrega",
+        serde_json::json!({
+            "release_mode": "wait_fix",
+            "expected_revision": expected_revision,
+            "revision_vector": revision_vector,
+            "actor_user_id": actor_user_id,
+            "dependent_state": dependent.get::<String, _>("state"),
+            "model_invocations": 0,
+        }),
+    )
+    .await?;
+    if dependent.get::<String, _>("state") != "ready" {
+        return Ok(());
+    }
+    let new_version = dependent.get::<i32, _>("version") + 1;
+    let updated = sqlx::query(
+        "UPDATE goals SET state = 'waiting_event', version = $4, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND version = $3 AND state = 'ready'",
+    )
+    .bind(workspace_id)
+    .bind(dependent_goal_id)
+    .bind(dependent.get::<i32, _>("version"))
+    .bind(new_version)
+    .execute(&mut **tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    sqlx::query(
+        "INSERT INTO goal_history (workspace_id, id, goal_id, revision, from_state, to_state, actor_user_id, reason, payload)
+         VALUES ($1, $2, $3, $4, 'ready', 'waiting_event', $5, $6, $7)",
+    )
+    .bind(workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(dependent_goal_id)
+    .bind(dependent.get::<i32, _>("revision"))
+    .bind(actor_user_id)
+    .bind("escolha wait_fix aplicada; entrega atual mantida em espera da dependência explícita")
+    .bind(serde_json::json!({
+        "predecessor_goal_id": predecessor_goal_id,
+        "criterion_key": criterion_key,
+        "release_mode": "wait_fix",
+        "revision_vector": revision_vector,
+        "model_invocations": 0,
+    }))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 pub async fn remove_dependencies_for_project_access_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace_id: Uuid,
@@ -450,27 +534,6 @@ pub async fn create_goal_dependency(
     let Ok(dependent_wait) = dependent_wait else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if let Some(interpretation) = dependent_wait {
-        let wait = interpretation
-            .get("wait_condition")
-            .cloned()
-            .unwrap_or_default();
-        if wait.get("event").and_then(|value| value.as_str()) == Some("goal_dependency") {
-            let matches_goal = wait
-                .get("predecessor_goal_id")
-                .and_then(|value| value.as_str())
-                == Some(request.predecessor_goal_id.to_string().as_str());
-            let matches_criterion = wait.get("criterion_key").and_then(|value| value.as_str())
-                == Some(criterion_key.as_str());
-            if !matches_goal || !matches_criterion {
-                return error(
-                    StatusCode::CONFLICT,
-                    "dependency_wait_mismatch",
-                    "a espera atual do dependente aponta para outro predecessor ou critério",
-                );
-            }
-        }
-    }
     match cycle_exists(
         &mut tx,
         auth.workspace_id,
@@ -490,6 +553,31 @@ pub async fn create_goal_dependency(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 
+    if let Some(interpretation) = dependent_wait {
+        let wait = interpretation
+            .get("wait_condition")
+            .cloned()
+            .unwrap_or_default();
+        if !wait.is_null() && wait != serde_json::json!({}) {
+            let matches_goal = wait
+                .get("predecessor_goal_id")
+                .and_then(|value| value.as_str())
+                == Some(request.predecessor_goal_id.to_string().as_str());
+            let matches_criterion = wait.get("criterion_key").and_then(|value| value.as_str())
+                == Some(criterion_key.as_str());
+            let matches_dependency = wait.get("event").and_then(|value| value.as_str())
+                == Some("goal_dependency")
+                && matches_goal
+                && matches_criterion;
+            if !matches_dependency {
+                return error(
+                    StatusCode::CONFLICT,
+                    "dependency_wait_mismatch",
+                    "a espera atual do dependente aponta para outro evento, predecessor ou critério",
+                );
+            }
+        }
+    }
     let dependent_revision = sqlx::query_scalar::<_, i32>(
         "SELECT COALESCE(max(revision), 0) FROM goal_revisions
          WHERE workspace_id = $1 AND goal_id = $2",
@@ -603,6 +691,22 @@ pub async fn create_goal_dependency(
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    if release_mode == "wait_fix"
+        && apply_wait_fix_hold_tx(
+            &mut tx,
+            auth.workspace_id,
+            auth.user_id,
+            request.predecessor_goal_id,
+            dependent_goal_id,
+            &criterion_key,
+            expected_revision,
+            &revision_vector,
+        )
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if release_mode == "use_stable"
         && apply_use_stable_choice_tx(
             &mut tx,
@@ -813,14 +917,15 @@ pub(crate) async fn apply_dependency_signal_tx(
             .get("wait_condition")
             .cloned()
             .unwrap_or_default();
-        let wait_matches = wait.get("event").and_then(|value| value.as_str())
+        let mismatches_explicit_dependency = wait.get("event").and_then(|value| value.as_str())
             == Some("goal_dependency")
-            && wait
+            && (wait
                 .get("predecessor_goal_id")
                 .and_then(|value| value.as_str())
-                == Some(predecessor_goal_id.to_string().as_str())
-            && wait.get("criterion_key").and_then(|value| value.as_str()) == Some(criterion_key);
-        if !wait_matches {
+                != Some(predecessor_goal_id.to_string().as_str())
+                || wait.get("criterion_key").and_then(|value| value.as_str())
+                    != Some(criterion_key));
+        if mismatches_explicit_dependency {
             continue;
         }
         let inserted = insert_dependency_event(

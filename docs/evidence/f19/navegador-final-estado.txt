@@ -1,0 +1,11 @@
+--- final counts
+applied|3
+expired|1
+pending|5
+refused|1
+superseded|5
+--- active duplicate targets
+--- cancel decision
+69b27cf5-2c8a-4aef-a3b6-2ea5b3afca9e|applied|2|approve|cancel_plan|aprovado pelo responsável no painel|42fe90bb6701e5f5|{"kind": "cancel_plan", "plan_status": "cancelled"}|2026-12-17 19:01:57.555576+00
+--- plan state
+e4f362ab-8b2f-4baa-a5e6-90c62d52c48d|cancelled|1|blocked

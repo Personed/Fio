@@ -125,6 +125,52 @@ type CustosObjetivo = {
   };
 };
 
+type AlternativaDecisao = {
+  key: string;
+  label: string;
+  summary: string;
+  cost_delta_amount: number;
+  currency: string;
+  effect: string;
+  consequence: string;
+};
+
+type DecisaoHumana = {
+  id: string;
+  kind: string;
+  status: string;
+  title: string;
+  question: string;
+  alternatives: AlternativaDecisao[];
+  recommendation_key: string;
+  affected_projects: Array<{ project_id: string; name: string; head_sha: string; status: string }>;
+  evidence: {
+    error?: string;
+    step_seq?: number;
+    step_action?: string;
+    tool?: string | null;
+  };
+  cost_delta_amount: number;
+  currency: string;
+  refusal_effect: string;
+  target: { type: string; id: string; version: number; revision: number; digest: string };
+  goal_id?: string | null;
+  plan_id?: string | null;
+  valid_until: string;
+  deferred_until?: string | null;
+  response: {
+    action: string;
+    alternative_key: string;
+    reason: string;
+    version?: number | null;
+    digest: string;
+    responded_by_user_id?: string | null;
+    responded_at?: string | null;
+  };
+  application_result: Record<string, unknown>;
+  version: number;
+};
+
 
 type PlanoPergunta = {
   key: string;
@@ -852,6 +898,75 @@ const areas: Array<{ id: Area; titulo: string; descricao: string }> = [
   { id: 'decisoes', titulo: 'Decisões', descricao: 'Responda às escolhas que exigem escopo, custo ou permissão.' },
 ];
 
+function CartaoDecisaoHumana({
+  decisao,
+  ocupado,
+  onResponder,
+}: {
+  decisao: DecisaoHumana;
+  ocupado: string;
+  onResponder: (decisao: DecisaoHumana, action: 'approve' | 'refuse' | 'defer', alternativeKey: string, motivo: string) => void;
+}) {
+  const [motivo, setMotivo] = useState('');
+  const pendente = decisao.status === 'pending';
+  const recomendada = decisao.recommendation_key;
+  return (
+    <article className="card decisao-humana">
+      <header>
+        <h3>{decisao.title}</h3>
+        <span>{decisao.status} · versão {decisao.version}</span>
+      </header>
+      <p>{decisao.question}</p>
+      <dl className="custos">
+        <div><dt>Custo estimado da decisão</dt><dd>{decisao.cost_delta_amount} {decisao.currency}</dd></div>
+        <div><dt>Validade</dt><dd>{new Date(decisao.valid_until).toLocaleString('pt-BR')}</dd></div>
+        <div><dt>Alvo</dt><dd>{decisao.target.type} · versão {decisao.target.version} · revisão {decisao.target.revision} · digest {decisao.target.digest.slice(0, 12)}</dd></div>
+        {decisao.evidence.step_seq && <div><dt>Evidência</dt><dd>passo {decisao.evidence.step_seq} · {decisao.evidence.step_action} · {decisao.evidence.tool ?? 'sem ferramenta'} · {decisao.evidence.error}</dd></div>}
+      </dl>
+      {decisao.affected_projects.length > 0 && (
+        <p>Projetos afetados: {decisao.affected_projects.map((projeto) => `${projeto.name}${projeto.head_sha ? `@${projeto.head_sha.slice(0, 8)}` : ' sem HEAD'}`).join(', ')}</p>
+      )}
+      <p><strong>Efeito da recusa:</strong> {decisao.refusal_effect}</p>
+      {pendente ? (
+        <>
+          <div className="decisao-alternativas">
+            {decisao.alternatives.map((alternativa) => (
+              <section className={alternativa.key === recomendada ? 'alternativa recomendada' : 'alternativa'} key={alternativa.key}>
+                <h4>{alternativa.label}{alternativa.key === recomendada ? ' · recomendada' : ''}</h4>
+                <p>{alternativa.summary}</p>
+                <p>Custo adicional {alternativa.cost_delta_amount} {alternativa.currency}. {alternativa.consequence}</p>
+                <button
+                  type="button"
+                  disabled={ocupado === decisao.id}
+                  onClick={() => onResponder(decisao, 'approve', alternativa.key, motivo || 'aprovado pelo responsável no painel')}
+                >
+                  Aprovar: {alternativa.label}
+                </button>
+              </section>
+            ))}
+          </div>
+          <label>
+            Motivo da recusa ou observação da decisão
+            <textarea value={motivo} onChange={(event) => setMotivo(event.target.value)} rows={2} maxLength={300} placeholder="Opcional para aprovar/adiar; obrigatório para recusar" />
+          </label>
+          <div className="card-actions">
+            <button type="button" className="danger" disabled={!motivo.trim() || ocupado === decisao.id} onClick={() => onResponder(decisao, 'refuse', '', motivo)}>Recusar</button>
+            <button type="button" disabled={ocupado === decisao.id} onClick={() => onResponder(decisao, 'defer', '', motivo || 'adiado pelo responsável no painel')}>Adiar 1 hora</button>
+          </div>
+        </>
+      ) : (
+        <dl className="custos">
+          <div><dt>Resposta</dt><dd>{decisao.response.action || decisao.status} {decisao.response.alternative_key ? `· ${decisao.response.alternative_key}` : ''}</dd></div>
+          {decisao.response.version && <div><dt>Versão respondida</dt><dd>{decisao.response.version}</dd></div>}
+          {decisao.response.reason && <div><dt>Motivo</dt><dd>{decisao.response.reason}</dd></div>}
+          {decisao.response.digest && <div><dt>Digest da resposta</dt><dd>{decisao.response.digest.slice(0, 16)}</dd></div>}
+          {decisao.deferred_until && <div><dt>Adiada até</dt><dd>{new Date(decisao.deferred_until).toLocaleString('pt-BR')}</dd></div>}
+        </dl>
+      )}
+    </article>
+  );
+}
+
 function App() {
   const [area, setArea] = useState<Area>('conversa');
   const [saude, setSaude] = useState<Carregamento>('verificando');
@@ -865,6 +980,8 @@ function App() {
   const [projecoes, setProjecoes] = useState<Record<string, ProjecaoEntrega>>({});
   const [planos, setPlanos] = useState<Record<string, Plano[]>>({});
   const [invocacoes, setInvocacoes] = useState<Record<string, InvocacaoModelo[]>>({});
+  const [decisoesHumanas, setDecisoesHumanas] = useState<DecisaoHumana[]>([]);
+  const [decisaoOcupada, setDecisaoOcupada] = useState('');
   const projecaoCursorRef = useRef<Record<string, string>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const ultimaMensagemSeqRef = useRef(0);
@@ -919,6 +1036,12 @@ function App() {
       setProjetos(proj);
       setObjetivos(goals);
       setClientes(clients);
+      try {
+        const response = await api<{ decisions: DecisaoHumana[] }>('/v1/decisions');
+        setDecisoesHumanas(response.decisions);
+      } catch {
+        setDecisoesHumanas([]);
+      }
       const msgs = await api<Mensagem[]>(`/v1/conversation/messages?since_seq=${incremental ? ultimaMensagemSeqRef.current : 0}`);
       if (msgs.length > 0) {
         setMensagens((atuais) => {
@@ -1018,7 +1141,7 @@ function App() {
     () => projetos.find((projeto) => projeto.id === activeProjectId) ?? projetos[0],
     [activeProjectId, projetos],
   );
-  const decisoes = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state));
+  const objetivosEmDecisao = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state) && !decisoesHumanas.some((decisao) => decisao.goal_id === objetivo.id && ['pending', 'deferred'].includes(decisao.status)));
   const criterioVisivel = objetivoForm.success_condition.trim() && objetivoForm.title.trim() && objetivoForm.request_text.trim() && objetivoForm.expected_outcome.trim() && projetoAtivo;
 
   async function sair() {
@@ -1183,6 +1306,25 @@ function App() {
     }
   }
 
+  async function responderDecisao(decisao: DecisaoHumana, action: 'approve' | 'refuse' | 'defer', alternativeKey: string, motivo: string) {
+    setErroAcao('');
+    setDecisaoOcupada(decisao.id);
+    try {
+      await api(`/v1/decisions/${decisao.id}/resolve`, mutacao('POST', {
+        expected_version: decisao.version,
+        action,
+        alternative_key: alternativeKey,
+        reason: motivo,
+        ...(action === 'defer' ? { defer_minutes: 60 } : {}),
+      }));
+      await carregar(true);
+    } catch {
+      setErroAcao('A decisão não foi aplicada; validade, versão, orçamento, permissão ou HEAD podem ter mudado em outra aba.');
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -1340,10 +1482,17 @@ function App() {
           {area === 'decisoes' && (
             <section className="panel">
               <h2>Decisões</h2>
-              <p>Somente escolhas que exigem escopo, custo ou permissão. Nenhuma ação externa é executada nesta fila.</p>
-              {decisoes.length === 0 ? <div className="empty"><strong>Nenhuma decisão pendente.</strong><span>O estado vazio é real; novas decisões aparecem na atualização incremental.</span></div> : (
+              <p>Somente escolhas que exigem escopo, custo ou permissão. Aprovações aqui retomam ou cancelam somente o alvo versionado exibido; não são aceite do cliente nem autorização de envio externo.</p>
+              {decisoesHumanas.length > 0 && (
                 <div className="cards">
-                  {decisoes.map((objetivo) => (
+                  {decisoesHumanas.map((decisao) => (
+                    <CartaoDecisaoHumana key={decisao.id} decisao={decisao} ocupado={decisaoOcupada} onResponder={responderDecisao} />
+                  ))}
+                </div>
+              )}
+              {objetivosEmDecisao.length === 0 && decisoesHumanas.length === 0 ? <div className="empty"><strong>Nenhuma decisão pendente.</strong><span>O estado vazio é real; novas decisões aparecem na atualização incremental.</span></div> : objetivosEmDecisao.length > 0 && (
+                <div className="cards">
+                  {objetivosEmDecisao.map((objetivo) => (
                     <article className="card" key={objetivo.id}>
                       <header><h3>{objetivo.title}</h3><span>{objetivo.state} · versão {objetivo.version}</span></header>
                       <p>Orçamento {objetivo.budget_amount} {objetivo.budget_currency} · prioridade {objetivo.priority}</p>

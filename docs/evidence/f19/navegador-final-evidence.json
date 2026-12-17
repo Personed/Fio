@@ -1,0 +1,30 @@
+{
+  "scope": "Validação final rápida F19 antes do PR",
+  "results": {
+    "no_active_duplicates": "passed",
+    "only_current_substitutes_actionable": "passed",
+    "cancel_plan_ui": "passed",
+    "cancel_plan_effect": "passed: plan cancelled, step remained blocked",
+    "reload_persistence": "passed: response approve cancel_plan, digest 42fe90bb6701e5f5, Versão respondida 1",
+    "terminal_buttons_absent": "passed",
+    "console": "passed: no errors/exceptions"
+  },
+  "initial_counts": {
+    "pending": 6,
+    "applied": 2,
+    "refused": 1,
+    "expired": 1,
+    "superseded": 5
+  },
+  "final_counts": {
+    "pending": 5,
+    "applied": 3,
+    "refused": 1,
+    "expired": 1,
+    "superseded": 5
+  },
+  "decision": "69b27cf5-2c8a-4aef-a3b6-2ea5b3afca9e",
+  "new_failures": [],
+  "mobile_keyboard": "not repeated; no relevant structural layout change beyond the new response field, and no obvious desktop breakage",
+  "sanitization": "no cookies/session tokens included"
+}

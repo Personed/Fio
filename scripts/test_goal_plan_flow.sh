@@ -127,6 +127,12 @@ api_patch() {
     -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" \
     -d "$payload" "$base$path"
 }
+api_get() {
+  local path="$1" out="$2"
+  curl -sS -o "$out" -w '%{http_code}' \
+    -H "Cookie: fio_session=$owner_session" \
+    "$base$path"
+}
 invalid_source_payload=$(python3 - <<'PY'
 import json
 print(json.dumps({
@@ -941,9 +947,253 @@ assert resolved['acceptance_criteria']==['relatório igual ao checkout em homolo
 assert resolved['deadline']=='sem prazo fixo; urgência significa prioridade alta', resolved
 PY
 
+# F19: transformar o primeiro passo do plano recém-ativado em uma decisão real de escopo.
+# A alteração direta é apenas o estado inicial controlado; a materialização, validação,
+# concorrência, aplicação única e retomada acontecem pelos contratos do servidor/fila.
+decision_control_step=$(db_at_workspace "SELECT id FROM goal_plan_steps WHERE plan_id='$plan_missing' AND seq=1")
+db_at_workspace "UPDATE goal_plan_steps SET status='blocked', last_error='falha sintética controlada para decisão', finished_at=now(), updated_at=now() WHERE id='$decision_control_step'" >/dev/null
+db_at_workspace "UPDATE goal_plans SET status='paused', updated_at=now() WHERE id='$plan_missing'" >/dev/null
+db_at_workspace "UPDATE job_queue_index queue SET state='cancelled', lease_owner=NULL, lease_expires_at_unix=NULL, updated_at=now() FROM jobs job WHERE queue.workspace_id=job.workspace_id AND queue.id=job.id AND job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_missing' AND queue.state='pending'" >/dev/null
+
+status=$(api_get "/v1/decisions" /tmp/fio-decision-list.json)
+[[ "$status" == "200" ]]
+python3 - "$plan_missing" <<'PY'
+import json,sys
+plan_id=sys.argv[1]
+data=json.load(open('/tmp/fio-decision-list.json'))['decisions']
+assert len(data) >= 6, len(data)
+row=next(item for item in data if item['evidence'].get('plan_id')==plan_id)
+assert row['kind']=='scope' and row['status']=='pending', row
+assert row['target']['type']=='goal_plan_step' and len(row['target']['digest'])==64, row
+assert row['recommendation_key']=='hold_for_scope_change', row
+assert len(row['alternatives'])==3, row['alternatives']
+assert row['affected_projects'], row
+assert row['cost_delta_amount']==0 and row['currency']=='USD', row
+assert 'permanece' in row['refusal_effect'] or 'mantém' in row['refusal_effect'], row
+assert row['valid_until'] > row['valid_from'], row
+print(row['id']+':'+str(row['version']))
+PY
+retry_parts=$(python3 - "$plan_missing" <<'PY'
+import json,sys
+plan_id=sys.argv[1]
+data=json.load(open('/tmp/fio-decision-list.json'))['decisions']
+row=next(item for item in data if item['evidence'].get('plan_id')==plan_id)
+print(row['id']+' '+str(row['version']))
+PY
+)
+retry_decision=${retry_parts%% *}
+retry_version=${retry_parts##* }
+status=$(api_get "/v1/decisions/$retry_decision" /tmp/fio-decision-detail-created.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+data=json.load(open('/tmp/fio-decision-detail-created.json'))
+assert any(event['event_type']=='created' for event in data['events']), data['events']
+PY
+
+wrong_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"retry_once","reason":"versão errada"}' "$((retry_version + 1))")
+status=$(api_post "/v1/decisions/$retry_decision/resolve" "$wrong_payload" /tmp/fio-decision-wrong-version.json)
+[[ "$status" == "409" ]]
+grep -q decision_version_conflict /tmp/fio-decision-wrong-version.json
+
+python3 - "$retry_version" <<'PY' >/tmp/fio-decision-approve-payload.json
+import json,sys
+print(json.dumps({'expected_version':int(sys.argv[1]),'action':'approve','alternative_key':'retry_once','reason':'falha transitória sintética; repetir uma vez'}))
+PY
+approve_payload=$(cat /tmp/fio-decision-approve-payload.json)
+curl -sS -o /tmp/fio-decision-approve-a.json -w '%{http_code}'   -X POST -H 'content-type: application/json'   -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf"   -d "$approve_payload" "$base/v1/decisions/$retry_decision/resolve" >/tmp/fio-decision-approve-a.status &
+approve_a_pid=$!
+curl -sS -o /tmp/fio-decision-approve-b.json -w '%{http_code}'   -X POST -H 'content-type: application/json'   -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf"   -d "$approve_payload" "$base/v1/decisions/$retry_decision/resolve" >/tmp/fio-decision-approve-b.status &
+approve_b_pid=$!
+wait "$approve_a_pid" "$approve_b_pid"
+approve_a_status=$(cat /tmp/fio-decision-approve-a.status)
+approve_b_status=$(cat /tmp/fio-decision-approve-b.status)
+python3 - "$approve_a_status" "$approve_b_status" <<'PY'
+import sys
+statuses=sorted([sys.argv[1],sys.argv[2]])
+assert statuses==['200','409'], statuses
+PY
+python3 - <<'PY'
+import json,os
+for name in ('a','b'):
+ data=json.load(open(f'/tmp/fio-decision-approve-{name}.json'))
+ if 'decision' in data:
+  decision=data['decision']
+  assert decision['status']=='applied', decision
+  assert decision['response']['action']=='approve', decision
+  assert decision['response']['alternative_key']=='retry_once', decision
+  assert len(decision['response']['digest'])==64, decision
+  assert decision['response']['version']==decision['version']-1, decision
+  assert decision['response']['responded_by_user_id'], decision
+  assert decision['application_result']['kind']=='retry_step', decision
+  assert decision['application_result']['job_id'], decision
+  open('/tmp/fio-decision-applied.json','w').write(json.dumps(data))
+ else:
+  assert data['error'] in ('decision_not_pending','decision_version_conflict'), data
+assert os.path.exists('/tmp/fio-decision-applied.json')
+PY
+retry_job=$(python3 -c 'import json; print(json.load(open("/tmp/fio-decision-applied.json"))["decision"]["application_result"]["job_id"])')
+retry_state=$(db_at_workspace "SELECT (SELECT status FROM goal_plan_steps WHERE id='$decision_control_step') || ':' || (SELECT status FROM goal_plans WHERE id='$plan_missing') || ':' || (SELECT state FROM job_queue_index WHERE id='$retry_job')")
+[[ "$retry_state" == "pending:active:pending" ]]
+run_worker /tmp/fio-plan-worker-decision-retry.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-decision-retry.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+retry_step_result=$(db_at_workspace "SELECT result->>'kind' FROM goal_plan_steps WHERE id='$decision_control_step'")
+[[ "$retry_step_result" == "project_read" ]]
+status=$(api_post "/v1/decisions/$retry_decision/resolve" "$approve_payload" /tmp/fio-decision-reapply.json)
+[[ "$status" == "409" ]]
+grep -q decision_not_pending /tmp/fio-decision-reapply.json
+status=$(api_get "/v1/decisions/$retry_decision" /tmp/fio-decision-detail-applied.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+data=json.load(open('/tmp/fio-decision-detail-applied.json'))
+kinds=[event['event_type'] for event in data['events']]
+assert 'created' in kinds and 'approved' in kinds and 'applied' in kinds, kinds
+PY
+
+decision_lookup() {
+  local plan_lookup="$1"
+  python3 - "$plan_lookup" <<'PY'
+import json,sys
+plan_id=sys.argv[1]
+data=json.load(open('/tmp/fio-decision-list.json'))['decisions']
+row=next(item for item in data if item['evidence'].get('plan_id')==plan_id)
+print(row['id']+' '+str(row['version']))
+PY
+}
+respond_simple() {
+  local decision="$1" version="$2" payload="$3" out="$4"
+  api_post "/v1/decisions/$decision/resolve" "$payload" "$out"
+}
+
+parts=$(decision_lookup "$plan_tool_revision")
+defer_decision=${parts%% *}; defer_version=${parts##* }
+defer_payload=$(printf '{"expected_version":%s,"action":"defer","defer_minutes":5,"reason":"aguardar revisão humana do escopo"}' "$defer_version")
+status=$(respond_simple "$defer_decision" "$defer_version" "$defer_payload" /tmp/fio-decision-defer.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+row=json.load(open('/tmp/fio-decision-defer.json'))['decision']
+assert row['status']=='deferred' and row['deferred_until'], row
+assert row['response']['action']=='defer', row
+PY
+db_at_workspace "UPDATE human_decisions SET deferred_until=now()-interval '1 second' WHERE id='$defer_decision'" >/dev/null
+status=$(api_get "/v1/decisions" /tmp/fio-decision-list-reopened.json)
+[[ "$status" == "200" ]]
+python3 - "$defer_decision" <<'PY'
+import json,sys
+rows=json.load(open('/tmp/fio-decision-list-reopened.json'))['decisions']
+row=next(item for item in rows if item['id']==sys.argv[1])
+assert row['status']=='pending' and row['version']>=2, row
+PY
+
+parts=$(decision_lookup "$plan_current")
+refuse_decision=${parts%% *}; refuse_version=${parts##* }
+refuse_payload=$(printf '{"expected_version":%s,"action":"refuse","reason":"não repetir porque a autorização do objetivo expirou"}' "$refuse_version")
+status=$(respond_simple "$refuse_decision" "$refuse_version" "$refuse_payload" /tmp/fio-decision-refuse.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+row=json.load(open('/tmp/fio-decision-refuse.json'))['decision']
+assert row['status']=='refused' and row['response']['digest'], row
+assert row['application_result']['kind']=='refused', row
+PY
+
+parts=$(decision_lookup "$plan_duration")
+expired_decision=${parts%% *}; expired_version=${parts##* }
+db_at_workspace "UPDATE human_decisions SET valid_from=now()-interval '2 days', valid_until=now()-interval '1 day' WHERE id='$expired_decision'" >/dev/null
+expired_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tarde demais"}' "$expired_version")
+status=$(respond_simple "$expired_decision" "$expired_version" "$expired_payload" /tmp/fio-decision-expired.json)
+[[ "$status" == "409" ]]
+grep -q decision_expired /tmp/fio-decision-expired.json
+expired_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$expired_decision'")
+[[ "$expired_state" == "expired" ]]
+
+parts=$(decision_lookup "$plan_boundary")
+head_decision=${parts%% *}; head_version=${parts##* }
+old_head=$(db_at_workspace "SELECT COALESCE(head_sha,'') FROM projects WHERE id='$project'")
+db_at_workspace "UPDATE projects SET head_sha='deadbeefdecisao' WHERE id='$project'" >/dev/null
+head_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após novo HEAD"}' "$head_version")
+status=$(respond_simple "$head_decision" "$head_version" "$head_payload" /tmp/fio-decision-head-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-head-stale.json
+db_at_workspace "UPDATE projects SET head_sha=NULLIF('$old_head','') WHERE id='$project'" >/dev/null
+head_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$head_decision'")
+[[ "$head_state" == "superseded" ]]
+
+parts=$(decision_lookup "$plan_policy")
+permission_decision=${parts%% *}; permission_version=${parts##* }
+db_at_workspace "UPDATE tool_registry SET enabled=false WHERE key='project.read'" >/dev/null
+permission_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após permissão removida"}' "$permission_version")
+status=$(respond_simple "$permission_decision" "$permission_version" "$permission_payload" /tmp/fio-decision-permission-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-permission-stale.json
+db_at_workspace "UPDATE tool_registry SET enabled=true WHERE key='project.read'" >/dev/null
+permission_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$permission_decision'")
+[[ "$permission_state" == "superseded" ]]
+
+parts=$(decision_lookup "$plan_repeat")
+budget_decision=${parts%% *}; budget_version=${parts##* }
+db_at_workspace "UPDATE goals SET budget_amount=budget_amount-1 WHERE id='$goal_id'" >/dev/null
+budget_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após reduzir orçamento"}' "$budget_version")
+status=$(respond_simple "$budget_decision" "$budget_version" "$budget_payload" /tmp/fio-decision-budget-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-budget-stale.json
+budget_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$budget_decision'")
+[[ "$budget_state" == "superseded" ]]
+
+# Ao mudar o alvo, uma substituta pode ser materializada, mas nunca deve coexistir
+# com a decisão antiga pendente/adiada para o mesmo passo.
+status=$(api_get "/v1/decisions" /tmp/fio-decision-list-reconciled.json)
+[[ "$status" == "200" ]]
+python3 - "$plan_repeat" <<'PY'
+import json,sys,collections
+initial=json.load(open('/tmp/fio-decision-list.json'))['decisions']
+final=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
+old=next(item for item in initial if item['evidence'].get('plan_id')==sys.argv[1])
+same_step=[item for item in final if item['target']['id']==old['target']['id']]
+active=[item for item in same_step if item['status'] in ('pending','deferred')]
+assert len(active)==1, same_step
+assert active[0]['id']!=old['id'], active
+assert active[0]['target']['digest']!=old['target']['digest'], active
+by_step=collections.defaultdict(list)
+for item in final:
+ if item['status'] in ('pending','deferred'):
+  by_step[item['target']['id']].append(item['id'])
+duplicates={step:ids for step,ids in by_step.items() if len(ids)>1}
+assert not duplicates, duplicates
+PY
+
+parts=$(python3 - "$plan_event_failure" <<'PY'
+import json,sys
+rows=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
+row=next(item for item in rows if item['evidence'].get('plan_id')==sys.argv[1] and item['status']=='pending')
+print(row['id']+' '+str(row['version']))
+PY
+)
+cancel_decision=${parts%% *}; cancel_version=${parts##* }
+cancel_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"cancel_plan","reason":"falha externa confirmada; cancelar este plano"}' "$cancel_version")
+status=$(api_post "/v1/decisions/$cancel_decision/resolve" "$cancel_payload" /tmp/fio-decision-cancel.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+row=json.load(open('/tmp/fio-decision-cancel.json'))['decision']
+assert row['status']=='applied', row
+assert row['response']['alternative_key']=='cancel_plan', row
+assert row['application_result']['kind']=='cancel_plan', row
+PY
+cancel_plan_state=$(db_at_workspace "SELECT status || ':' || COALESCE((interruption->>'kind'),'') FROM goal_plans WHERE id='$plan_event_failure'")
+[[ "$cancel_plan_state" == "cancelled:cancelled" ]]
+
 login test-github-user-other
 other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/plans" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$other_count" == "0" ]]
+other_decisions=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/decisions" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["decisions"]))')
+[[ "$other_decisions" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"
+echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada e invalidação por HEAD/permissão/orçamento, e isolamento"

@@ -134,7 +134,7 @@ Pendente: leitor de tela real, projeção transacional única orientada por even
 
 ## CI da pilha
 
-No último estado observado, os PRs #66–#87 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 ainda precisa ser observado. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#87 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 

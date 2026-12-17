@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{authenticate, now_unix, set_context, sha256_hex, valid_csrf};
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub struct CriterionInput {
     pub key: String,
     pub description: String,
@@ -30,6 +30,54 @@ fn default_review_policy() -> String {
     "standard".into()
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct ClientLinkInput {
+    pub client_id: Uuid,
+    pub recipient_id: Option<Uuid>,
+    #[serde(default = "default_client_role")]
+    pub role: String,
+}
+
+fn default_client_role() -> String {
+    "primary".into()
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+pub struct SourceInput {
+    pub key: String,
+    pub kind: String,
+    pub version: String,
+    pub origin: String,
+    pub digest: Option<String>,
+    #[serde(default)]
+    pub metadata: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct CriterionLinkInput {
+    pub criterion_key: String,
+    pub project_id: Uuid,
+    pub fact_key: String,
+    #[serde(default = "default_link_role")]
+    pub role: String,
+    pub sha: Option<String>,
+}
+
+fn default_link_role() -> String {
+    "coverage".into()
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct CriterionLinkResponse {
+    pub id: Uuid,
+    pub criterion_key: String,
+    pub project_id: Uuid,
+    pub fact_type: String,
+    pub fact_key: String,
+    pub role: String,
+    pub sha: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct CreateGoalRequest {
     pub idempotency_key: Option<String>,
@@ -46,6 +94,22 @@ pub struct CreateGoalRequest {
     pub wait_condition: Option<serde_json::Value>,
     #[serde(default)]
     pub criteria: Vec<CriterionInput>,
+    #[serde(default)]
+    pub request_text: String,
+    #[serde(default)]
+    pub expected_outcome: String,
+    #[serde(default = "default_request_origin")]
+    pub request_origin: String,
+    #[serde(default)]
+    pub clients: Vec<ClientLinkInput>,
+    #[serde(default)]
+    pub sources: Vec<SourceInput>,
+    #[serde(default)]
+    pub criterion_links: Vec<CriterionLinkInput>,
+}
+
+fn default_request_origin() -> String {
+    "internal".into()
 }
 
 fn default_priority() -> i32 {
@@ -68,6 +132,12 @@ pub struct PatchGoalRequest {
     pub budget_currency: Option<String>,
     pub wait_condition: Option<serde_json::Value>,
     pub criteria: Option<Vec<CriterionInput>>,
+    pub request_text: Option<String>,
+    pub expected_outcome: Option<String>,
+    pub request_origin: Option<String>,
+    pub clients: Option<Vec<ClientLinkInput>>,
+    pub sources: Option<Vec<SourceInput>>,
+    pub criterion_links: Option<Vec<CriterionLinkInput>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -92,6 +162,12 @@ pub struct GoalResponse {
     pub project_id: Uuid,
     pub wait_condition: Option<serde_json::Value>,
     pub criteria: Vec<CriterionInput>,
+    pub request_text: String,
+    pub expected_outcome: String,
+    pub request_origin: String,
+    pub clients: Vec<ClientLinkInput>,
+    pub sources: Vec<SourceInput>,
+    pub criterion_links: Vec<CriterionLinkResponse>,
     pub next_step: String,
     pub created_at_unix: i64,
     pub updated_at_unix: i64,
@@ -123,7 +199,18 @@ pub async fn create_goal(
         request.budget_amount,
         request.wait_condition.as_ref(),
         &request.criteria,
-    ) {
+    )
+    .and_then(|_| {
+        validate_delivery_shape(
+            &request.request_text,
+            &request.expected_outcome,
+            &request.request_origin,
+            &request.clients,
+            &request.sources,
+            &request.criterion_links,
+            &request.criteria,
+        )
+    }) {
         return (StatusCode::BAD_REQUEST, error).into_response();
     }
     let canonical = serde_json::to_vec(&request).unwrap_or_default();
@@ -162,6 +249,16 @@ pub async fn create_goal(
     if !project_exists(&mut tx, auth.workspace_id, request.project_id).await {
         return (StatusCode::NOT_FOUND, "projeto não encontrado no espaço").into_response();
     }
+    if let Err(error) = validate_delivery_relationships(
+        &mut tx,
+        auth.workspace_id,
+        &request.clients,
+        &request.criterion_links,
+    )
+    .await
+    {
+        return (StatusCode::BAD_REQUEST, error).into_response();
+    }
     let inserted = sqlx::query(
         "INSERT INTO goals (workspace_id, id, title, state, version, priority, budget_amount, budget_currency)
          VALUES ($1, $2, $3, $4, 1, $5, $6, $7)",
@@ -183,31 +280,54 @@ pub async fn create_goal(
         &request.success_condition,
         request.wait_condition.as_ref(),
     );
-    if sqlx::query(
-        "INSERT INTO goal_revisions (workspace_id, goal_id, revision, title, interpretation, created_by_user_id)
-         VALUES ($1, $2, 1, $3, $4, $5)",
+    let revision_inserted = sqlx::query(
+        "INSERT INTO goal_revisions
+         (workspace_id, goal_id, revision, title, interpretation, created_by_user_id, request_text, expected_outcome, request_origin)
+         VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8)",
     )
     .bind(auth.workspace_id)
     .bind(goal_id)
     .bind(&request.title)
     .bind(&interpretation)
     .bind(auth.user_id)
+    .bind(&request.request_text)
+    .bind(&request.expected_outcome)
+    .bind(&request.request_origin)
     .execute(&mut *tx)
+    .await;
+    if revision_inserted.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if insert_revision_details(
+        &mut tx,
+        auth.workspace_id,
+        goal_id,
+        1,
+        request.project_id,
+        &request.criteria,
+    )
     .await
     .is_err()
-        || insert_revision_details(
-            &mut tx,
-            auth.workspace_id,
-            goal_id,
-            1,
-            request.project_id,
-            &request.criteria,
-        )
-        .await
-        .is_err()
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    let criterion_links = match insert_delivery_details(
+        &mut tx,
+        auth.workspace_id,
+        goal_id,
+        1,
+        DeliveryDetailsInput {
+            clients: &request.clients,
+            sources: &request.sources,
+            links: &request.criterion_links,
+        },
+        auth.user_id,
+    )
+    .await
+    {
+        Ok(links) => links,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
     if insert_history(
         &mut tx,
         auth.workspace_id,
@@ -238,6 +358,12 @@ pub async fn create_goal(
         project_id: request.project_id,
         wait_condition: request.wait_condition.clone(),
         criteria: request.criteria.clone(),
+        request_text: request.request_text.clone(),
+        expected_outcome: request.expected_outcome.clone(),
+        request_origin: request.request_origin.clone(),
+        clients: request.clients.clone(),
+        sources: request.sources.clone(),
+        criterion_links,
         next_step: next_step(initial_state, request.wait_condition.as_ref()),
         created_at_unix: now,
         updated_at_unix: now,
@@ -412,6 +538,24 @@ pub async fn patch_goal(
         .clone()
         .or(current.wait_condition.clone());
     let criteria = request.criteria.clone().unwrap_or(current.criteria.clone());
+    let request_text = request
+        .request_text
+        .clone()
+        .unwrap_or(current.request_text.clone());
+    let expected_outcome = request
+        .expected_outcome
+        .clone()
+        .unwrap_or(current.expected_outcome.clone());
+    let request_origin = request
+        .request_origin
+        .clone()
+        .unwrap_or(current.request_origin.clone());
+    let clients = request.clients.clone().unwrap_or(current.clients.clone());
+    let sources = request.sources.clone().unwrap_or(current.sources.clone());
+    let criterion_links = request
+        .criterion_links
+        .clone()
+        .unwrap_or(criterion_links_as_inputs(&current.criterion_links));
     if let Err(error) = validate_goal_input(
         &title,
         &action,
@@ -419,7 +563,18 @@ pub async fn patch_goal(
         budget,
         wait_condition.as_ref(),
         &criteria,
-    ) {
+    )
+    .and_then(|_| {
+        validate_delivery_shape(
+            &request_text,
+            &expected_outcome,
+            &request_origin,
+            &clients,
+            &sources,
+            &criterion_links,
+            &criteria,
+        )
+    }) {
         return (StatusCode::BAD_REQUEST, error).into_response();
     }
 
@@ -432,9 +587,17 @@ pub async fn patch_goal(
     if set_context(&mut tx, auth.workspace_id, auth.user_id)
         .await
         .is_err()
-        || !project_exists(&mut tx, auth.workspace_id, project_id).await
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !project_exists(&mut tx, auth.workspace_id, project_id).await {
+        return (StatusCode::NOT_FOUND, "projeto não encontrado no espaço").into_response();
+    }
+    if let Err(error) =
+        validate_delivery_relationships(&mut tx, auth.workspace_id, &clients, &criterion_links)
+            .await
+    {
+        return (StatusCode::BAD_REQUEST, error).into_response();
     }
     let updated = sqlx::query(
         "UPDATE goals
@@ -458,9 +621,10 @@ pub async fn patch_goal(
         return (StatusCode::CONFLICT, "versão alterada por outra aba").into_response();
     }
     let interpretation = goal_interpretation(&action, &success, wait_condition.as_ref());
-    if sqlx::query(
-        "INSERT INTO goal_revisions (workspace_id, goal_id, revision, title, interpretation, created_by_user_id)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+    let revision_inserted = sqlx::query(
+        "INSERT INTO goal_revisions
+         (workspace_id, goal_id, revision, title, interpretation, created_by_user_id, request_text, expected_outcome, request_origin)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(auth.workspace_id)
     .bind(goal_id)
@@ -468,32 +632,88 @@ pub async fn patch_goal(
     .bind(&title)
     .bind(&interpretation)
     .bind(auth.user_id)
+    .bind(&request_text)
+    .bind(&expected_outcome)
+    .bind(&request_origin)
     .execute(&mut *tx)
+    .await;
+    if revision_inserted.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if insert_revision_details(
+        &mut tx,
+        auth.workspace_id,
+        goal_id,
+        new_revision,
+        project_id,
+        &criteria,
+    )
     .await
     .is_err()
-        || insert_revision_details(
-            &mut tx,
-            auth.workspace_id,
-            goal_id,
-            new_revision,
-            project_id,
-            &criteria,
-        )
-        .await
-        .is_err()
-        || insert_history(
-            &mut tx,
-            auth.workspace_id,
-            goal_id,
-            new_revision,
-            Some(&current.state),
-            &current.state,
-            auth.user_id,
-            "objetivo editado",
-            serde_json::json!({"version": new_version}),
-        )
-        .await
-        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let inserted_links = match insert_delivery_details(
+        &mut tx,
+        auth.workspace_id,
+        goal_id,
+        new_revision,
+        DeliveryDetailsInput {
+            clients: &clients,
+            sources: &sources,
+            links: &criterion_links,
+        },
+        auth.user_id,
+    )
+    .await
+    {
+        Ok(links) => links,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let mut proof_keys = affected_proof_keys(
+        &current,
+        &criteria,
+        &criterion_links,
+        request.criteria.is_some(),
+        request.criterion_links.is_some(),
+    );
+    let scope_changed = (request.request_text.is_some() && current.request_text != request_text)
+        || (request.expected_outcome.is_some() && current.expected_outcome != expected_outcome)
+        || (request.sources.is_some() && current.sources != sources);
+    if scope_changed {
+        proof_keys = criteria
+            .iter()
+            .map(|criterion| criterion.key.clone())
+            .collect();
+    }
+    let invalidated_proofs = match invalidate_proofs_for_criteria(
+        &mut tx,
+        auth.workspace_id,
+        goal_id,
+        &proof_keys,
+    )
+    .await
+    {
+        Ok(count) => count,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if insert_history(
+        &mut tx,
+        auth.workspace_id,
+        goal_id,
+        new_revision,
+        Some(&current.state),
+        &current.state,
+        auth.user_id,
+        "objetivo editado",
+        serde_json::json!({
+            "version": new_version,
+            "proof_keys_invalidated": proof_keys,
+            "proofs_invalidated": invalidated_proofs,
+        }),
+    )
+    .await
+    .is_err()
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -511,6 +731,12 @@ pub async fn patch_goal(
         project_id,
         wait_condition: wait_condition.clone(),
         criteria,
+        request_text,
+        expected_outcome,
+        request_origin,
+        clients,
+        sources,
+        criterion_links: inserted_links,
         next_step: next_step(&current.state, wait_condition.as_ref()),
         created_at_unix: current.created_at_unix,
         updated_at_unix: now_unix(),
@@ -725,7 +951,7 @@ async fn load_goal(
     };
     let version = goal.get::<i32, _>("version");
     let Some(revision_row) = sqlx::query(
-        "SELECT revision, title, interpretation FROM goal_revisions
+        "SELECT revision, title, interpretation, request_text, expected_outcome, request_origin FROM goal_revisions
          WHERE workspace_id = $1 AND goal_id = $2 AND revision <= $3
          ORDER BY revision DESC LIMIT 1",
     )
@@ -761,8 +987,13 @@ async fn load_goal(
     .bind(revision)
     .fetch_all(&mut *tx)
     .await?;
+    let (clients, sources, criterion_links) =
+        load_delivery_details(&mut tx, workspace_id, goal_id, revision).await?;
     tx.commit().await?;
-    let wait_condition = interpretation.get("wait_condition").cloned();
+    let wait_condition = interpretation
+        .get("wait_condition")
+        .cloned()
+        .filter(|value| !value.is_null());
     let state = goal.get::<String, _>("state");
     Ok(Some(GoalResponse {
         id: goal.get("id"),
@@ -796,6 +1027,12 @@ async fn load_goal(
                 source_versions: row.get("source_versions"),
             })
             .collect(),
+        request_text: revision_row.get("request_text"),
+        expected_outcome: revision_row.get("expected_outcome"),
+        request_origin: revision_row.get("request_origin"),
+        clients,
+        sources,
+        criterion_links,
         next_step: next_step(&state, wait_condition.as_ref()),
         created_at_unix: goal.get("created_at_unix"),
         updated_at_unix: goal.get("updated_at_unix"),
@@ -873,6 +1110,410 @@ async fn project_exists(
     .ok()
     .flatten()
     .is_some()
+}
+
+fn fact_type_for_key(fact_key: &str) -> Option<&str> {
+    fact_key.split(':').next().filter(|kind| {
+        matches!(*kind, "issue" | "pull_request")
+            && fact_key
+                .split_once(':')
+                .and_then(|(_, number)| number.parse::<u64>().ok())
+                .is_some()
+    })
+}
+
+fn criterion_links_as_inputs(links: &[CriterionLinkResponse]) -> Vec<CriterionLinkInput> {
+    links
+        .iter()
+        .map(|link| CriterionLinkInput {
+            criterion_key: link.criterion_key.clone(),
+            project_id: link.project_id,
+            fact_key: link.fact_key.clone(),
+            role: link.role.clone(),
+            sha: link.sha.clone(),
+        })
+        .collect()
+}
+
+fn validate_delivery_shape(
+    request_text: &str,
+    expected_outcome: &str,
+    request_origin: &str,
+    clients: &[ClientLinkInput],
+    sources: &[SourceInput],
+    links: &[CriterionLinkInput],
+    criteria: &[CriterionInput],
+) -> Result<(), String> {
+    if request_text.len() > 20_000 || expected_outcome.len() > 4_000 {
+        return Err("pedido ou resultado esperado excede o limite".into());
+    }
+    if !matches!(
+        request_origin,
+        "internal" | "manual_paste" | "whatsapp" | "import"
+    ) {
+        return Err("origem do pedido inválida".into());
+    }
+    let delivery_requested = request_origin != "internal"
+        || !clients.is_empty()
+        || !sources.is_empty()
+        || !links.is_empty();
+    if delivery_requested && (request_text.trim().is_empty() || expected_outcome.trim().is_empty())
+    {
+        return Err("entrega vinculada precisa de pedido e resultado esperado".into());
+    }
+    let mut primary = 0;
+    let mut client_ids = std::collections::HashSet::new();
+    for client in clients {
+        if !matches!(client.role.as_str(), "primary" | "beneficiary") {
+            return Err("papel do cliente inválido".into());
+        }
+        if client.role == "primary" {
+            primary += 1;
+        }
+        if !client_ids.insert(client.client_id) {
+            return Err("cliente duplicado na entrega".into());
+        }
+    }
+    if primary > 1 {
+        return Err("somente um cliente principal é permitido".into());
+    }
+    let mut source_keys = std::collections::HashSet::new();
+    for source in sources {
+        if source.key.trim().is_empty()
+            || source.kind.trim().is_empty()
+            || source.version.trim().is_empty()
+            || source.origin.trim().is_empty()
+            || source.key.len() > 120
+            || source.version.len() > 160
+            || source.origin.len() > 160
+        {
+            return Err("fonte precisa de chave, versão e origem limitadas".into());
+        }
+        if !matches!(
+            source.kind.as_str(),
+            "document" | "conversation" | "issue" | "pull_request" | "file" | "audio" | "other"
+        ) {
+            return Err("tipo de fonte inválido".into());
+        }
+        if let Some(digest) = &source.digest {
+            if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err("digest da fonte precisa ser hexadecimal de 64 caracteres".into());
+            }
+        }
+        if !source_keys.insert(source.key.clone()) {
+            return Err("fonte duplicada na mesma revisão".into());
+        }
+    }
+    let criterion_keys = criteria
+        .iter()
+        .map(|criterion| criterion.key.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let mut link_keys = std::collections::HashSet::new();
+    for link in links {
+        if !criterion_keys.contains(link.criterion_key.as_str()) {
+            return Err("vínculo aponta para critério inexistente".into());
+        }
+        if fact_type_for_key(&link.fact_key).is_none() {
+            return Err("vínculo precisa usar issue:N ou pull_request:N".into());
+        }
+        if !matches!(link.role.as_str(), "coverage" | "evidence" | "reference") {
+            return Err("papel do vínculo inválido".into());
+        }
+        if let Some(sha) = &link.sha {
+            if sha.len() < 7
+                || sha.len() > 64
+                || !sha
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            {
+                return Err("SHA do vínculo precisa ser hexadecimal minúsculo".into());
+            }
+        }
+        if !link_keys.insert((
+            link.criterion_key.clone(),
+            link.project_id,
+            link.fact_key.clone(),
+        )) {
+            return Err("vínculo duplicado na mesma revisão".into());
+        }
+    }
+    Ok(())
+}
+
+async fn validate_delivery_relationships(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    clients: &[ClientLinkInput],
+    links: &[CriterionLinkInput],
+) -> Result<(), String> {
+    for client in clients {
+        let exists =
+            sqlx::query("SELECT 1 AS found FROM clients WHERE workspace_id = $1 AND id = $2")
+                .bind(workspace_id)
+                .bind(client.client_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+        if !exists {
+            return Err("cliente não encontrado no espaço".into());
+        }
+        if let Some(recipient_id) = client.recipient_id {
+            let valid = sqlx::query(
+                "SELECT 1 AS found FROM recipients
+                 WHERE workspace_id = $1 AND id = $2 AND client_id = $3",
+            )
+            .bind(workspace_id)
+            .bind(recipient_id)
+            .bind(client.client_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+            if !valid {
+                return Err("contato não pertence ao cliente informado".into());
+            }
+        }
+    }
+    for link in links {
+        if !project_exists(tx, workspace_id, link.project_id).await {
+            return Err("projeto do vínculo não encontrado no espaço".into());
+        }
+    }
+    Ok(())
+}
+
+struct DeliveryDetailsInput<'a> {
+    clients: &'a [ClientLinkInput],
+    sources: &'a [SourceInput],
+    links: &'a [CriterionLinkInput],
+}
+
+async fn insert_delivery_details(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    goal_id: Uuid,
+    revision: i32,
+    details: DeliveryDetailsInput<'_>,
+    actor_user_id: Uuid,
+) -> Result<Vec<CriterionLinkResponse>, sqlx::Error> {
+    for client in details.clients {
+        sqlx::query(
+            "INSERT INTO goal_clients (workspace_id, goal_id, revision, client_id, recipient_id, role)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(workspace_id)
+        .bind(goal_id)
+        .bind(revision)
+        .bind(client.client_id)
+        .bind(client.recipient_id)
+        .bind(&client.role)
+        .execute(&mut **tx)
+        .await?;
+    }
+    for source in details.sources {
+        sqlx::query(
+            "INSERT INTO goal_revision_sources
+             (workspace_id, goal_id, revision, source_key, source_kind, source_version, source_origin, content_digest, metadata)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(workspace_id)
+        .bind(goal_id)
+        .bind(revision)
+        .bind(&source.key)
+        .bind(&source.kind)
+        .bind(&source.version)
+        .bind(&source.origin)
+        .bind(&source.digest)
+        .bind(&source.metadata)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let mut responses = Vec::new();
+    for link in details.links {
+        let id = Uuid::new_v4();
+        let fact_type = fact_type_for_key(&link.fact_key).unwrap_or("issue");
+        sqlx::query(
+            "INSERT INTO goal_criterion_links
+             (workspace_id, id, goal_id, revision, criterion_key, project_id, fact_type, fact_key, link_role, linked_sha, created_by_user_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(workspace_id)
+        .bind(id)
+        .bind(goal_id)
+        .bind(revision)
+        .bind(&link.criterion_key)
+        .bind(link.project_id)
+        .bind(fact_type)
+        .bind(&link.fact_key)
+        .bind(&link.role)
+        .bind(&link.sha)
+        .bind(actor_user_id)
+        .execute(&mut **tx)
+        .await?;
+        responses.push(CriterionLinkResponse {
+            id,
+            criterion_key: link.criterion_key.clone(),
+            project_id: link.project_id,
+            fact_type: fact_type.into(),
+            fact_key: link.fact_key.clone(),
+            role: link.role.clone(),
+            sha: link.sha.clone(),
+        });
+    }
+    Ok(responses)
+}
+
+async fn load_delivery_details(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    goal_id: Uuid,
+    revision: i32,
+) -> Result<
+    (
+        Vec<ClientLinkInput>,
+        Vec<SourceInput>,
+        Vec<CriterionLinkResponse>,
+    ),
+    sqlx::Error,
+> {
+    let clients = sqlx::query(
+        "SELECT client_id, recipient_id, role FROM goal_clients
+         WHERE workspace_id = $1 AND goal_id = $2 AND revision = $3
+         ORDER BY role, client_id",
+    )
+    .bind(workspace_id)
+    .bind(goal_id)
+    .bind(revision)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|row| ClientLinkInput {
+        client_id: row.get("client_id"),
+        recipient_id: row.get("recipient_id"),
+        role: row.get("role"),
+    })
+    .collect::<Vec<_>>();
+    let sources = sqlx::query(
+        "SELECT source_key, source_kind, source_version, source_origin, content_digest, metadata
+         FROM goal_revision_sources
+         WHERE workspace_id = $1 AND goal_id = $2 AND revision = $3
+         ORDER BY source_key",
+    )
+    .bind(workspace_id)
+    .bind(goal_id)
+    .bind(revision)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|row| SourceInput {
+        key: row.get("source_key"),
+        kind: row.get("source_kind"),
+        version: row.get("source_version"),
+        origin: row.get("source_origin"),
+        digest: row.get("content_digest"),
+        metadata: row.get("metadata"),
+    })
+    .collect::<Vec<_>>();
+    let links = sqlx::query(
+        "SELECT id, criterion_key, project_id, fact_type, fact_key, link_role, linked_sha
+         FROM goal_criterion_links
+         WHERE workspace_id = $1 AND goal_id = $2 AND revision = $3
+         ORDER BY criterion_key, fact_key",
+    )
+    .bind(workspace_id)
+    .bind(goal_id)
+    .bind(revision)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|row| CriterionLinkResponse {
+        id: row.get("id"),
+        criterion_key: row.get("criterion_key"),
+        project_id: row.get("project_id"),
+        fact_type: row.get("fact_type"),
+        fact_key: row.get("fact_key"),
+        role: row.get("link_role"),
+        sha: row.get("linked_sha"),
+    })
+    .collect::<Vec<_>>();
+    Ok((clients, sources, links))
+}
+
+fn affected_proof_keys(
+    current: &GoalResponse,
+    criteria: &[CriterionInput],
+    links: &[CriterionLinkInput],
+    criteria_changed: bool,
+    links_changed: bool,
+) -> Vec<String> {
+    let mut affected = std::collections::BTreeSet::new();
+    if criteria_changed {
+        let current_map = current
+            .criteria
+            .iter()
+            .map(|criterion| (criterion.key.clone(), criterion))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let new_map = criteria
+            .iter()
+            .map(|criterion| (criterion.key.clone(), criterion))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for key in current_map.keys().chain(new_map.keys()) {
+            if current_map.get(key) != new_map.get(key) {
+                affected.insert(key.clone());
+            }
+        }
+    }
+    if links_changed {
+        let group = |items: &[CriterionLinkInput]| {
+            let mut grouped: std::collections::BTreeMap<String, Vec<CriterionLinkInput>> =
+                std::collections::BTreeMap::new();
+            for link in items {
+                grouped
+                    .entry(link.criterion_key.clone())
+                    .or_default()
+                    .push(link.clone());
+            }
+            for values in grouped.values_mut() {
+                values.sort_by_key(|link| {
+                    (link.project_id, link.fact_key.clone(), link.role.clone())
+                });
+            }
+            grouped
+        };
+        let before = group(&criterion_links_as_inputs(&current.criterion_links));
+        let after = group(links);
+        for key in before.keys().chain(after.keys()) {
+            if before.get(key) != after.get(key) {
+                affected.insert(key.clone());
+            }
+        }
+    }
+    affected.into_iter().collect()
+}
+
+async fn invalidate_proofs_for_criteria(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    goal_id: Uuid,
+    keys: &[String],
+) -> Result<u64, sqlx::Error> {
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    let result = sqlx::query(
+        "UPDATE goal_signal_results
+         SET result = 'outdated'
+         WHERE workspace_id = $1 AND goal_id = $2 AND criterion_key = ANY($3) AND result <> 'outdated'",
+    )
+    .bind(workspace_id)
+    .bind(goal_id)
+    .bind(keys)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 async fn insert_revision_details(

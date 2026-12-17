@@ -53,6 +53,20 @@ type Mensagem = {
   created_at_unix: number;
 };
 
+type ContatoCliente = {
+  id: string;
+  display_name: string;
+  email: string;
+  channel: string;
+};
+
+type Cliente = {
+  id: string;
+  external_ref: string;
+  display_name: string;
+  contacts: ContatoCliente[];
+};
+
 type ResumoProjeto = {
   evaluation?: {
     check_state: string;
@@ -88,7 +102,8 @@ function cookie(name: string) {
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   if (!response.ok) {
-    const error = new Error(`${response.status}`) as Error & { status: number };
+    const detail = (await response.text()).trim();
+    const error = new Error(detail || `${response.status}`) as Error & { status: number };
     error.status = response.status;
     throw error;
   }
@@ -119,11 +134,15 @@ function App() {
   const [sessao, setSessao] = useState<Sessao | null | 'verificando'>('verificando');
   const [instalacoes, setInstalacoes] = useState<Instalacao[]>([]);
   const [projetos, setProjetos] = useState<Projeto[]>([]);
+  const [clientes, setClientes] = useState<Cliente[]>([]);
   const [resumos, setResumos] = useState<Record<string, ResumoProjeto>>({});
   const [objetivos, setObjetivos] = useState<Objetivo[]>([]);
   const [custos, setCustos] = useState<Record<string, CustosObjetivo>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const ultimaMensagemSeqRef = useRef(0);
+  const clienteIdempotencyRef = useRef(crypto.randomUUID());
+  const clienteExternalRef = useRef(`painel-${crypto.randomUUID()}`);
+  const objetivoIdempotencyRef = useRef(crypto.randomUUID());
   const [reconexao, setReconexao] = useState<'conectado' | 'reconectando' | 'erro'>('conectado');
   const [activeProjectId, setActiveProjectId] = useState(() => localStorage.getItem('fio.projeto') ?? '');
   const [texto, setTexto] = useState('');
@@ -135,6 +154,14 @@ function App() {
     sha: '',
     budget_amount: 0,
     priority: 100,
+    request_text: '',
+    expected_outcome: '',
+    client_mode: 'internal',
+    client_id: '',
+    new_client_name: '',
+    contact_name: '',
+    contact_email: '',
+    pr_numbers: '',
   });
   const [erroAcao, setErroAcao] = useState('');
   const autenticado = sessao !== null && sessao !== 'verificando';
@@ -154,14 +181,16 @@ function App() {
         }
         throw error;
       }
-      const [inst, proj, goals] = await Promise.all([
+      const [inst, proj, goals, clients] = await Promise.all([
         api<Instalacao[]>('/v1/integrations/github/installations'),
         api<Projeto[]>('/v1/projects'),
         api<Objetivo[]>('/v1/goals'),
+        api<Cliente[]>('/v1/clients'),
       ]);
       setInstalacoes(inst);
       setProjetos(proj);
       setObjetivos(goals);
+      setClientes(clients);
       const msgs = await api<Mensagem[]>(`/v1/conversation/messages?since_seq=${incremental ? ultimaMensagemSeqRef.current : 0}`);
       if (msgs.length > 0) {
         setMensagens((atuais) => {
@@ -215,7 +244,7 @@ function App() {
     [activeProjectId, projetos],
   );
   const decisoes = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state));
-  const criterioVisivel = objetivoForm.success_condition.trim() && objetivoForm.title.trim() && projetoAtivo;
+  const criterioVisivel = objetivoForm.success_condition.trim() && objetivoForm.title.trim() && objetivoForm.request_text.trim() && objetivoForm.expected_outcome.trim() && projetoAtivo;
 
   async function sair() {
     await fetch('/v1/auth/logout', { method: 'POST', headers: { 'x-fio-csrf': cookie('fio_csrf') ?? '' } });
@@ -257,8 +286,49 @@ function App() {
         }
       : undefined;
     try {
+      let clientesVinculados: Array<{ client_id: string; recipient_id?: string; role: 'primary' }> = [];
+      let clienteCriadoId: string | null = null;
+      if (objetivoForm.client_mode === 'existing' && objetivoForm.client_id) {
+        const cliente = clientes.find((item) => item.id === objetivoForm.client_id);
+        if (!cliente) throw new Error('cliente ausente');
+        clientesVinculados = [{
+          client_id: cliente.id,
+          ...(cliente.contacts[0] ? { recipient_id: cliente.contacts[0].id } : {}),
+          role: 'primary',
+        }];
+      }
+      if (objetivoForm.client_mode === 'new') {
+        if (!objetivoForm.new_client_name.trim()) throw new Error('cliente sem nome');
+        const temContato = objetivoForm.contact_name.trim() || objetivoForm.contact_email.trim();
+        const criado = await api<{ id: string; contact?: ContatoCliente | null }>('/v1/clients', mutacao('POST', {
+          idempotency_key: clienteIdempotencyRef.current,
+          external_ref: clienteExternalRef.current,
+          display_name: objetivoForm.new_client_name.trim(),
+          ...(temContato ? {
+            contact_name: objetivoForm.contact_name.trim(),
+            contact_email: objetivoForm.contact_email.trim(),
+          } : {}),
+        }));
+        clienteCriadoId = criado.id;
+        clientesVinculados = [{
+          client_id: criado.id,
+          ...(criado.contact ? { recipient_id: criado.contact.id } : {}),
+          role: 'primary',
+        }];
+      }
+      const prs = objetivoForm.pr_numbers
+        .split(/[,\s]+/)
+        .map((numero) => numero.trim())
+        .filter(Boolean);
+      if (prs.some((numero) => !/^[0-9]+$/.test(numero))) throw new Error('PR inválido');
+      const criterion_links = [...new Set(prs)].map((numero) => ({
+        criterion_key: 'c1',
+        project_id: projetoAtivo.id,
+        fact_key: `pull_request:${numero}`,
+        role: 'coverage',
+      }));
       await api('/v1/goals', mutacao('POST', {
-        idempotency_key: crypto.randomUUID(),
+        idempotency_key: objetivoIdempotencyRef.current,
         title: objetivoForm.title,
         action: objetivoForm.action,
         success_condition: objetivoForm.success_condition,
@@ -266,6 +336,28 @@ function App() {
         priority: Number(objetivoForm.priority),
         budget_amount: Number(objetivoForm.budget_amount),
         budget_currency: 'USD',
+        request_text: objetivoForm.request_text,
+        expected_outcome: objetivoForm.expected_outcome,
+        request_origin: 'manual_paste',
+        clients: clientesVinculados,
+        sources: [
+          {
+            key: 'pedido-colado',
+            kind: 'conversation',
+            version: 'revisão atual do formulário',
+            origin: 'manual_paste',
+            digest: null,
+            metadata: {},
+          },
+          ...(projetoAtivo.head_sha ? [{
+            key: 'head-do-projeto',
+            kind: 'other',
+            version: projetoAtivo.head_sha,
+            origin: `${projetoAtivo.provider}:${projetoAtivo.name}`,
+            digest: null,
+            metadata: {},
+          }] : []),
+        ],
         wait_condition: wait,
         criteria: [{
           key: 'c1',
@@ -273,13 +365,32 @@ function App() {
           required: true,
           expected_proof: wait ? { kind: 'check', check_name: objetivoForm.check_name, sha: objetivoForm.sha } : { kind: 'manual' },
           review_policy: 'required',
-          source_versions: { interface: 'f12' },
+          source_versions: { interface: 'f48' },
         }],
+        criterion_links,
       }));
-      setObjetivoForm((form) => ({ ...form, title: '', success_condition: '', check_name: '', sha: '' }));
+      clienteIdempotencyRef.current = crypto.randomUUID();
+      clienteExternalRef.current = `painel-${crypto.randomUUID()}`;
+      objetivoIdempotencyRef.current = crypto.randomUUID();
+      setObjetivoForm((form) => ({
+        ...form,
+        title: '',
+        success_condition: '',
+        check_name: '',
+        sha: '',
+        request_text: '',
+        expected_outcome: '',
+        pr_numbers: '',
+        client_mode: clienteCriadoId ? 'existing' : form.client_mode,
+        client_id: clienteCriadoId ?? form.client_id,
+        new_client_name: '',
+        contact_name: '',
+        contact_email: '',
+      }));
       await carregar(true);
-    } catch {
-      setErroAcao('Objetivo não criado. Revise o vínculo e o critério antes de tentar de novo.');
+    } catch (error) {
+      const detalhe = error instanceof Error && error.message && !/^[0-9]+$/.test(error.message) ? ` ${error.message}` : '';
+      setErroAcao(`Objetivo não criado. Revise cliente, vínculos e critério antes de tentar de novo.${detalhe}`);
     }
   }
 
@@ -319,7 +430,7 @@ function App() {
         <span className={`status status-${saude}`}>Serviço: {saude === 'pronto' || saude === 'expirado' ? 'pronto' : saude === 'erro' ? 'erro' : 'verificando'}</span>
         {saude === 'expirado' && <span className="status status-expirado">Sessão: expirada ou revogada</span>}
         <span className={`status rede-${reconexao}`}>Atualização: {reconexao === 'conectado' ? 'incremental ativa' : reconexao === 'reconectando' ? 'reconectando' : 'falha; nova tentativa automática'}</span>
-        {autenticado && <span className="contexto">Espaço: {sessao.workspace_name} · Cliente: não configurado · Projeto: {projetoAtivo?.name ?? 'nenhum'}</span>}
+        {autenticado && <span className="contexto">Espaço: {sessao.workspace_name} · Cliente: {clientes.length ? `${clientes.length} registrado(s)` : 'interno'} · Projeto: {projetoAtivo?.name ?? 'nenhum'}</span>}
       </section>
 
       {!autenticado && sessao !== 'verificando' ? (
@@ -361,6 +472,31 @@ function App() {
                 {projetos.length === 0 && <div className="empty"><strong>Nenhum repositório concedido.</strong><span>Instale a GitHub App e conceda apenas os repositórios necessários.</span><a href="/v1/integrations/github/install/start?return_to=/">Conectar GitHub App</a></div>}
                 {instalacoes.some((item) => item.access_state !== 'active') && <p className="aviso">Há instalação pausada/revogada; fatos antigos não autorizam nova ação.</p>}
                 <label>Título<input value={objetivoForm.title} onChange={(event) => setObjetivoForm({ ...objetivoForm, title: event.target.value })} /></label>
+                <label>Pedido colado<textarea value={objetivoForm.request_text} onChange={(event) => setObjetivoForm({ ...objetivoForm, request_text: event.target.value })} rows={4} placeholder="Cole aqui o relato autorizado, sem dados desnecessários" /></label>
+                <label>Resultado esperado<textarea value={objetivoForm.expected_outcome} onChange={(event) => setObjetivoForm({ ...objetivoForm, expected_outcome: event.target.value })} rows={2} /></label>
+                <label>Cliente
+                  <select value={objetivoForm.client_mode === 'existing' ? objetivoForm.client_id : objetivoForm.client_mode} onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === 'internal' || value === 'new') {
+                      setObjetivoForm({ ...objetivoForm, client_mode: value, client_id: '' });
+                    } else {
+                      setObjetivoForm({ ...objetivoForm, client_mode: 'existing', client_id: value });
+                    }
+                  }}>
+                    <option value="internal">Caso interno, sem contato</option>
+                    <option value="new">Novo cliente…</option>
+                    {clientes.map((cliente) => <option key={cliente.id} value={cliente.id}>{cliente.display_name}</option>)}
+                  </select>
+                </label>
+                {objetivoForm.client_mode === 'new' && (
+                  <div className="duo">
+                    <label>Nome do cliente<input value={objetivoForm.new_client_name} onChange={(event) => setObjetivoForm({ ...objetivoForm, new_client_name: event.target.value })} /></label>
+                    <label>Contato (opcional; use nome e email juntos)<input value={objetivoForm.contact_name} onChange={(event) => setObjetivoForm({ ...objetivoForm, contact_name: event.target.value })} /></label>
+                    <label>Email do contato<input type="email" value={objetivoForm.contact_email} onChange={(event) => setObjetivoForm({ ...objetivoForm, contact_email: event.target.value })} /></label>
+                    <small>Para cadastrar contato, preencha nome e email; para omiti-lo, deixe ambos vazios.</small>
+                  </div>
+                )}
+                <label>PRs ligados ao critério (opcional)<input value={objetivoForm.pr_numbers} onChange={(event) => setObjetivoForm({ ...objetivoForm, pr_numbers: event.target.value })} placeholder="11, 12" /></label>
                 <label>Ação permitida<input value={objetivoForm.action} onChange={(event) => setObjetivoForm({ ...objetivoForm, action: event.target.value })} /></label>
                 <label>Critério de sucesso<textarea value={objetivoForm.success_condition} onChange={(event) => setObjetivoForm({ ...objetivoForm, success_condition: event.target.value })} rows={3} /></label>
                 <div className="duo">
@@ -374,6 +510,8 @@ function App() {
                 <div className="criterio-revisao">
                   <strong>Critério antes de ativar</strong>
                   <p>{objetivoForm.success_condition || 'Descreva a prova esperada antes de criar o objetivo.'}</p>
+                  {objetivoForm.expected_outcome && <p>Resultado combinado: {objetivoForm.expected_outcome}</p>}
+                  {objetivoForm.pr_numbers && <p>PRs vinculados: {objetivoForm.pr_numbers}</p>}
                   {objetivoForm.check_name && <p>Retomada somente pelo check {objetivoForm.check_name} no SHA {objetivoForm.sha || 'não informado'}.</p>}
                 </div>
                 <button className="primary" type="submit" disabled={!criterioVisivel}>Ativar objetivo</button>

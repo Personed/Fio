@@ -980,6 +980,56 @@ struct PlanReadAudit<'a> {
     created_by_user_id: Uuid,
 }
 
+struct PlanBoundaryAudit<'a> {
+    workspace_id: Uuid,
+    plan_id: Uuid,
+    step_id: Uuid,
+    goal_id: Uuid,
+    step_seq: i32,
+    target_present: bool,
+    tool_key: &'a str,
+    capability: &'a str,
+    operation_kind: &'a str,
+    estimated_cost_amount: i64,
+    policy_revision: i32,
+    authorized_policy_revision: Option<i32>,
+    created_by_user_id: Uuid,
+}
+
+async fn insert_plan_boundary_audit_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    audit: &PlanBoundaryAudit<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO tool_policy_audit (
+           workspace_id, id, tool_key, capability, grant_id, execution_id, project_id, goal_id,
+           client_key, phase, decision, deny_reason, policy_revision, grant_revision, reason,
+           result, context, created_by_user_id
+         ) VALUES ($1,$2,$3,$4,NULL,NULL,NULL,$5,'','execution','denied','read_only_boundary',$6,NULL,
+                  'passo de plano fora da fronteira somente leitura','efeito negado antes da execução',$7,$8)",
+    )
+    .bind(audit.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(audit.tool_key)
+    .bind(audit.capability)
+    .bind(audit.goal_id)
+    .bind(audit.policy_revision)
+    .bind(serde_json::json!({
+        "plan_id": audit.plan_id,
+        "step_id": audit.step_id,
+        "step_seq": audit.step_seq,
+        "arguments": {"target_present": audit.target_present},
+        "reservation_present": false,
+        "estimated_cost_amount": audit.estimated_cost_amount,
+        "operation_kind": audit.operation_kind,
+        "authorized_policy_revision": audit.authorized_policy_revision,
+    }))
+    .bind(audit.created_by_user_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn insert_plan_read_audit_tx(
     tx: &mut Transaction<'_, Postgres>,
     audit: &PlanReadAudit<'_>,
@@ -1205,8 +1255,48 @@ async fn process_plan_claim(
     let mut result = serde_json::json!({});
     let mut block_reason: Option<String> = None;
     match action.as_str() {
-        "observe" | "validate" | "verify" => {
+        "observe" | "validate" | "verify" | "act" => {
             if tool.as_deref() != Some("project.read") {
+                if let Some(tool_key) = tool.as_deref() {
+                    let registry = sqlx::query(
+                        "SELECT capability, operation_kind, estimated_cost_amount, registry_revision
+                         FROM tool_registry WHERE key = $1",
+                    )
+                    .bind(tool_key)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                    if let Some(registry) = registry {
+                        let authorized_policy_revision = plan
+                            .get::<serde_json::Value, _>("tool_revisions")
+                            .get(tool_key)
+                            .and_then(|value| value.as_i64())
+                            .and_then(|value| i32::try_from(value).ok());
+                        insert_plan_boundary_audit_tx(
+                            &mut tx,
+                            &PlanBoundaryAudit {
+                                workspace_id: claim.workspace_id,
+                                plan_id,
+                                step_id,
+                                goal_id: plan.get::<Uuid, _>("goal_id"),
+                                step_seq: step.get::<i32, _>("seq"),
+                                target_present: step
+                                    .get::<Option<String>, _>("target")
+                                    .is_some_and(|value| !value.trim().is_empty()),
+                                tool_key,
+                                capability: &registry.get::<String, _>("capability"),
+                                operation_kind: &registry.get::<String, _>("operation_kind"),
+                                estimated_cost_amount: registry
+                                    .get::<i64, _>("estimated_cost_amount"),
+                                policy_revision: registry.get::<i32, _>("registry_revision"),
+                                authorized_policy_revision,
+                                created_by_user_id: plan.get::<Uuid, _>("created_by_user_id"),
+                            },
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    }
+                }
                 block_reason = Some("passo exige ferramenta fora da leitura autorizada".into());
             } else {
                 let registry = sqlx::query(
@@ -1267,6 +1357,7 @@ async fn process_plan_claim(
                             audit_result = "leitura autorizada executada";
                             result = serde_json::json!({
                                 "kind": "project_read",
+                                "step_action": action,
                                 "project": project.get::<String, _>("name"),
                                 "project_status": project.get::<String, _>("project_status"),
                                 "sync_state": project.get::<String, _>("sync_state"),
@@ -1321,10 +1412,6 @@ async fn process_plan_claim(
                 "wait_condition": step.get::<Option<String>, _>("wait_condition"),
                 "summary": "espera persistida sem inferência ociosa; retomada depende de evento ou decisão",
             });
-        }
-        "act" => {
-            block_reason =
-                Some("ação ainda não autorizada/executável nesta fatia somente leitura".into());
         }
         _ => {
             block_reason = Some("tipo de passo desconhecido".into());
@@ -1381,7 +1468,7 @@ async fn process_plan_claim(
         .map_err(|error| error.to_string())?;
     } else {
         let next = sqlx::query(
-            "SELECT id, seq, step_key FROM goal_plan_steps
+            "SELECT id, seq, step_key, action FROM goal_plan_steps
              WHERE workspace_id = $1 AND plan_id = $2 AND status = 'pending'
              ORDER BY seq LIMIT 1",
         )
@@ -1397,7 +1484,7 @@ async fn process_plan_claim(
                 "seq": next_seq,
                 "step_id": next_id,
                 "step_key": next.get::<String, _>("step_key"),
-                "cycle": "observe",
+                "cycle": next.get::<String, _>("action"),
                 "revision": expected_revision,
             });
             sqlx::query(

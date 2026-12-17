@@ -818,7 +818,7 @@ pub async fn activate_goal_plan(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let first_step = sqlx::query(
-        "SELECT id, seq, step_key FROM goal_plan_steps
+        "SELECT id, seq, step_key, action FROM goal_plan_steps
          WHERE workspace_id = $1 AND plan_id = $2 AND status = 'pending'
          ORDER BY seq LIMIT 1",
     )
@@ -936,7 +936,7 @@ pub async fn activate_goal_plan(
         "seq": first_step.get::<i32, _>("seq"),
         "step_id": first_step.get::<Uuid, _>("id"),
         "step_key": first_step.get::<String, _>("step_key"),
-        "cycle": "observe",
+        "cycle": first_step.get::<String, _>("action"),
         "revision": row.get::<i32, _>("revision"),
     });
     let updated = sqlx::query(
@@ -1486,7 +1486,7 @@ pub async fn resume_goal_plan(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
     let next = sqlx::query(
-        "SELECT id, seq, step_key FROM goal_plan_steps
+        "SELECT id, seq, step_key, action FROM goal_plan_steps
          WHERE workspace_id = $1 AND plan_id = $2 AND status = 'pending'
          ORDER BY seq LIMIT 1",
     )
@@ -1507,7 +1507,7 @@ pub async fn resume_goal_plan(
             "seq": next_seq,
             "step_id": next_id,
             "step_key": next.get::<String, _>("step_key"),
-            "cycle": "observe",
+            "cycle": next.get::<String, _>("action"),
             "revision": revision,
         });
         let update_plan = sqlx::query(

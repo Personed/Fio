@@ -1,8 +1,8 @@
 {
-  "outcome": "waiting",
-  "plan_id": "73955049-baf8-44e8-8fad-767b65d3692a",
+  "outcome": "succeeded",
+  "plan_id": "4b9e68a8-0a0f-4273-99a4-59872656274f",
   "processed": true,
   "reason": "",
-  "step_id": "b04514f0-f4ba-40f6-a326-41153e284712",
-  "step_status": "waiting"
+  "step_id": "717b66bc-c049-4cc3-8901-a73ad5442e30",
+  "step_status": "succeeded"
 }

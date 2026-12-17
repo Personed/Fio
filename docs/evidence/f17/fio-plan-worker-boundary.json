@@ -1,0 +1,8 @@
+{
+  "outcome": "blocked",
+  "plan_id": "8a88dda4-1ecf-47cf-b669-d085b9921e04",
+  "processed": true,
+  "reason": "passo exige ferramenta fora da leitura autorizada",
+  "step_id": "9018e765-1f65-4961-b7d8-d13fd5da8618",
+  "step_status": "blocked"
+}

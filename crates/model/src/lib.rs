@@ -505,6 +505,64 @@ pub struct DeterministicAdapter {
 }
 
 pub fn valid_plan_json() -> String {
+    valid_plan_json_for_prompt("")
+}
+
+pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
+    let lower = prompt.to_lowercase();
+    if lower.contains("observado:") || lower.contains("bug observado:") {
+        return serde_json::json!({
+            "schema_version": 1,
+            "intent": "reproduzir o bug observado e verificar o critério antes de autorizar ação externa",
+            "steps": [
+                {
+                    "id": "ler",
+                    "action": "observe",
+                    "tool": "project.read",
+                    "target": "condições do relato e estado autorizado do projeto",
+                    "max_units": 0,
+                    "required_evidence": ["condições do relato preservadas"]
+                },
+                {
+                    "id": "propor",
+                    "action": "propose",
+                    "target": "separar bug observado de hipótese de causa antes da reprodução",
+                    "max_units": 0,
+                    "required_evidence": []
+                },
+                {
+                    "id": "validar",
+                    "action": "validate",
+                    "tool": "project.read",
+                    "target": "resultado esperado, critérios e prova exigida",
+                    "max_units": 0,
+                    "required_evidence": ["critérios ligados ao relato"]
+                },
+                {
+                    "id": "agir",
+                    "action": "act",
+                    "tool": "project.read",
+                    "target": "reprodução controlada somente leitura das condições autorizadas",
+                    "max_units": 0,
+                    "required_evidence": ["trilha de reprodução sem escrita"]
+                },
+                {
+                    "id": "verificar",
+                    "action": "verify",
+                    "tool": "project.read",
+                    "target": "prova esperada do critério de aceite",
+                    "max_units": 0,
+                    "required_evidence": ["prova verificável do critério"]
+                },
+                {
+                    "id": "esperar",
+                    "action": "wait",
+                    "wait_condition": "revisão humana do resultado da reprodução"
+                }
+            ]
+        })
+        .to_string();
+    }
     serde_json::json!({
         "schema_version": 1,
         "intent": "ler o projeto autorizado antes de propor ação",
@@ -533,9 +591,10 @@ impl ModelAdapter for DeterministicAdapter {
             tokio::time::sleep(delay).await;
         }
         let (content, finish_reason) = match &self.behavior {
-            DeterministicBehavior::ValidPlan | DeterministicBehavior::Delayed(_) => {
-                (valid_plan_json(), "stop".to_string())
-            }
+            DeterministicBehavior::ValidPlan | DeterministicBehavior::Delayed(_) => (
+                valid_plan_json_for_prompt(&request.prompt),
+                "stop".to_string(),
+            ),
             DeterministicBehavior::InvalidJson => ("{not-json".into(), "stop".into()),
             DeterministicBehavior::Truncated => (valid_plan_json(), "length".into()),
             DeterministicBehavior::WrongModel => (valid_plan_json(), "stop".into()),
@@ -606,6 +665,37 @@ mod tests {
         let receipt = invocation.sanitized_receipt().to_string();
         assert!(!receipt.contains("pedido sintético"));
         assert!(receipt.contains("input_digest"));
+    }
+
+    #[tokio::test]
+    async fn relato_observado_gera_ciclo_multietapas_dependente_do_prompt() {
+        let invocation = invoke_model(
+            &DeterministicAdapter {
+                behavior: DeterministicBehavior::ValidPlan,
+            },
+            request_for_test("Observado: checkout falha às vezes. Hipótese: cache."),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let plan = validate_plan_json(invocation.content.as_bytes(), &tools()).unwrap();
+        let actions = plan
+            .steps
+            .iter()
+            .map(|step| step.action)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            [
+                PlanAction::Observe,
+                PlanAction::Propose,
+                PlanAction::Validate,
+                PlanAction::Act,
+                PlanAction::Verify,
+                PlanAction::Wait,
+            ]
+        );
+        assert!(plan.steps[3].required_evidence[0].contains("sem escrita"));
     }
 
     #[tokio::test]

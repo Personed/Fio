@@ -134,7 +134,7 @@ run=json.load(open('/tmp/fio-plan-worker-model.json'))
 assert run['processed'] is True and run['outcome']=='succeeded', run
 PY
 plan_steps=$(db_at_workspace "SELECT jsonb_typeof(plan->'steps') || ':' || jsonb_array_length(plan->'steps') FROM model_invocations WHERE id='$invocation_id'")
-[[ "$plan_steps" == "array:2" ]]
+[[ "$plan_steps" == "array:6" ]]
 
 status=$(api_post "/v1/goals/$goal_id/plans" "{\"idempotency_key\":\"plano-rascunho\",\"model_invocation_id\":\"$invocation_id\"}" /tmp/fio-plan-created.json)
 [[ "$status" == "201" ]]
@@ -143,7 +143,9 @@ python3 - <<'PY'
 import json
 plan=json.load(open('/tmp/fio-plan-created.json'))
 assert plan['status']=='draft' and plan['revision']==1
-assert len(plan['steps'])==2
+assert len(plan['steps'])==6
+assert [step['action'] for step in plan['steps']]==['observe','propose','validate','act','verify','wait']
+assert plan['steps'][3]['step_key']=='agir' and plan['steps'][3]['required_evidence']
 ext=plan['extraction']
 assert ext['outcome']=='Checkout salva e confirma sem erro intermitente.', ext
 assert ext['deadline']=='sexta-feira.', ext
@@ -208,16 +210,33 @@ step1=$(db_at_workspace "SELECT status || ':' || (result->>'kind') || ':' || (re
 read_audit_count=$(db_at_workspace "SELECT count(*) FROM tool_policy_audit WHERE goal_id='$goal_id' AND tool_key='project.read' AND decision='allowed'")
 [[ "$read_audit_count" == "1" ]]
 cursor1=$(db_at_workspace "SELECT (cursor->>'seq') || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
-[[ "$cursor1" == "2:observe" ]]
+[[ "$cursor1" == "2:propose" ]]
 
-run_worker /tmp/fio-plan-worker-step2.json
+for seq in 2 3 4 5; do
+  run_worker "/tmp/fio-plan-worker-step${seq}.json"
+  STEP_FILE="/tmp/fio-plan-worker-step${seq}" python3 - <<'PY'
+import json,os
+run=json.load(open(os.environ['STEP_FILE'] + '.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+done
+step2=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=2")
+[[ "$step2" == "succeeded:proposal_recorded" ]]
+read_steps=$(db_at_workspace "SELECT string_agg((result->>'step_action') || ':' || status, ',' ORDER BY seq) FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq IN (3,4,5)")
+[[ "$read_steps" == "validate:succeeded,act:succeeded,verify:succeeded" ]]
+read_audit_count=$(db_at_workspace "SELECT count(*) FROM tool_policy_audit WHERE goal_id='$goal_id' AND tool_key='project.read' AND decision='allowed'")
+[[ "$read_audit_count" == "4" ]]
+cursor5=$(db_at_workspace "SELECT (cursor->>'seq') || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
+[[ "$cursor5" == "6:wait" ]]
+
+run_worker /tmp/fio-plan-worker-step6.json
 python3 - <<'PY'
 import json
-run=json.load(open('/tmp/fio-plan-worker-step2.json'))
+run=json.load(open('/tmp/fio-plan-worker-step6.json'))
 assert run['processed'] is True and run['outcome']=='waiting', run
 PY
-step2=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=2")
-[[ "$step2" == "waiting:waiting" ]]
+step6=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=6")
+[[ "$step6" == "waiting:waiting" ]]
 plan_state=$(db_at_workspace "SELECT status || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
 [[ "$plan_state" == "active:wait" ]]
 pending_steps=$(db_at_workspace "SELECT count(*) FROM job_queue_index WHERE kind='agent.plan_step' AND state='pending'")
@@ -232,8 +251,8 @@ import json
 run=json.load(open('/tmp/fio-plan-resume.json'))
 assert run['status']=='completed', run
 PY
-step2_final=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=2")
-[[ "$step2_final" == "succeeded:human_resume" ]]
+step6_final=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=6")
+[[ "$step6_final" == "succeeded:human_resume" ]]
 plan_final=$(db_at_workspace "SELECT status || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
 [[ "$plan_final" == "completed:completed" ]]
 
@@ -405,6 +424,35 @@ revision_audit=$(db_at_workspace "SELECT decision || ':' || deny_reason || ':' |
 [[ "$revision_audit" == "denied:tool_revision_expired:1" ]]
 db_at_workspace "UPDATE tool_registry SET registry_revision = 1 WHERE key = 'project.read'" >/dev/null
 
+payload_boundary=$(printf '{"idempotency_key":"plano-fronteira-agir","model_invocation_id":"%s"}' "$invocation_repeat")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_boundary" /tmp/fio-plan-boundary-created.json)
+[[ "$status" == "201" ]]
+plan_boundary=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-boundary-created.json"))["id"])')
+python3 - <<'PY'
+import json
+step={
+ 'id':'agir-fora-da-fronteira','action':'act','tool':'project.test_run','target':'teste de projeto que não pode executar nesta fatia',
+ 'expected_revision':None,'max_units':0,'required_evidence':['execução não autorizada'],'wait_condition':None,
+}
+patch={'expected_revision':1,'intent':'verificar que agir fora da fronteira somente leitura bloqueia antes do efeito','steps':[step]}
+open('/tmp/fio-plan-boundary-patch.json','w').write(json.dumps(patch))
+PY
+status=$(api_patch "/v1/goal-plans/$plan_boundary" "$(cat /tmp/fio-plan-boundary-patch.json)" /tmp/fio-plan-boundary-patched.json)
+[[ "$status" == "200" ]]
+status=$(api_post "/v1/goal-plans/$plan_boundary/activate" '{"expected_revision":2,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-boundary-active.json)
+[[ "$status" == "200" ]]
+run_worker /tmp/fio-plan-worker-boundary.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-boundary.json'))
+assert run['processed'] is True and run['outcome']=='blocked', run
+assert 'fora da leitura autorizada' in run['reason'], run
+PY
+boundary_audit=$(db_at_workspace "SELECT decision || ':' || deny_reason || ':' || tool_key FROM tool_policy_audit WHERE goal_id='$goal_id' ORDER BY created_at DESC LIMIT 1")
+[[ "$boundary_audit" == "denied:read_only_boundary:project.test_run" ]]
+boundary_state=$(db_at_workspace "SELECT status || ':' || (SELECT status FROM goal_plan_steps WHERE plan_id='$plan_boundary' AND seq=1) FROM goal_plans WHERE id='$plan_boundary'")
+[[ "$boundary_state" == "paused:blocked" ]]
+
 payload_repeat=$(printf '{"idempotency_key":"plano-repeticao","model_invocation_id":"%s"}' "$invocation_repeat")
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_repeat" /tmp/fio-plan-repeat-created.json)
 [[ "$status" == "201" ]]
@@ -428,5 +476,5 @@ login test-github-user-other
 other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/plans" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$other_count" == "0" ]]
 
-echo "plano criado: $plan_id · revisão editada 2 · primeiro passo leu projeto · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"
+echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
+echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor nomeando a ação do próximo passo, reinício do worker, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"

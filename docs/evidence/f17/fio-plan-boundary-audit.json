@@ -1,0 +1,20 @@
+{
+    "result": "efeito negado antes da execução",
+    "context": {
+        "plan_id": "8a88dda4-1ecf-47cf-b669-d085b9921e04",
+        "step_id": "9018e765-1f65-4961-b7d8-d13fd5da8618",
+        "step_seq": 1,
+        "arguments": {
+            "target_present": true
+        },
+        "operation_kind": "microvm",
+        "reservation_present": false,
+        "estimated_cost_amount": 1,
+        "authorized_policy_revision": 1
+    },
+    "decision": "denied",
+    "tool_key": "project.test_run",
+    "capability": "test",
+    "deny_reason": "read_only_boundary",
+    "policy_revision": 1
+}

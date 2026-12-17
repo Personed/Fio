@@ -160,14 +160,22 @@ Evidência: `just check`, `just test`, `just e2e` e `just test-kvm` passaram na 
 
 Limitações: corrida visual exata em duas abas não foi comprovada porque a sincronização incremental atualizou a interface; concorrência real foi comprovada no backend. Envio aprovado é apenas intenção pendente de teste na outbox; não há provedor real, recibo externo, transporte binário de mídia, janela/consentimento/preferência de canal nem concessões externas específicas. A reserva aprovada permanece pendente até existir adaptador de envio. O botão de salvar regra permanece em decisões terminais por ser ação separada que não reaplica autorização. A issue #20 deve permanecer aberta.
 
+### F20 · [#21](https://github.com/Personed/Fio/issues/21) · PR [#91](https://github.com/Personed/Fio/pull/91)
+
+Implementado: primeira fatia backend de dependências explícitas entre objetivos do mesmo espaço. A migração aditiva `0025_goal_dependencies.sql` amplia `dependencies` com status, modo de liberação, condição, vetor de revisão e versão, e cria `dependency_events` com RLS. A API valida predecessor/dependente/critério na revisão esperada, escopo de fatos limitado, modos `wait_fix`/`use_stable`, serializa a edição do grafo por espaço e rejeita self/ciclo inclusive em corrida de arestas reversas. A prova GitHub normalizada avalia vínculos ativos na mesma transação, sem chamada de modelo: somente dependente elegível ainda esperando retoma; revisão vencida vira `rejected`; evento repetido após reinício é deduplicado. `use_stable` aplica a escolha do dono uma vez, preserva a versão atual e registra correção posterior para a próxima entrega sem novo efeito.
+
+Evidência: `./scripts/test_goal_dependencies.sh`, `just check`, `just test`, `just e2e` e `just test-kvm` passaram na árvore `660b02a` em PostgreSQL real e Firecracker/KVM real. O cenário usou três projetos sintéticos, prova compatível, revisão vencida, repetição após reinício, corrida de ciclo e terceiro projeto sem vínculo. Evidência saneada em `docs/evidence/f20/`; CI do PR #91 ainda pendente no checkpoint.
+
+Limitações: não há interface visual, remoção automática por acesso revogado, avaliação retroativa, fluxo completo de nova falha/correção por revisões nem atualização de compromissos elegíveis por cliente. Provas usam webhooks GitHub sintéticos autorizados. A issue #21 deve permanecer aberta.
+
 ## CI da pilha
 
-No último estado observado, os PRs #66–#90 estavam abertos na pilha; o PR #90 está com CI pendente em `2b93d90` (`verify`, job 154659777219) e passou anteriormente em `c627be4`/`f67c000`; o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#91 estavam abertos na pilha; o PR #91 estava com CI pendente em `660b02a`; o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#90.
-2. Continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#91.
+2. Continuar F20 com interface, remoção por acesso revogado, avaliação retroativa, correções entre revisões e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
 3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
@@ -185,7 +193,7 @@ No último estado observado, os PRs #66–#90 estavam abertos na pilha; o PR #90
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

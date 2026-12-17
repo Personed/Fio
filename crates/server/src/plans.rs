@@ -338,6 +338,310 @@ fn plan_json(row: &sqlx::postgres::PgRow, steps: Vec<serde_json::Value>) -> serd
     })
 }
 
+pub(crate) struct PlanContinuation {
+    pub status: &'static str,
+    pub next_step_id: Option<Uuid>,
+}
+
+pub(crate) async fn complete_waiting_plan_step_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    plan_id: Uuid,
+    step_id: Uuid,
+    result: serde_json::Value,
+    transition_reason: &str,
+) -> Result<Option<PlanContinuation>, sqlx::Error> {
+    let plan = sqlx::query(
+        "SELECT goal_id, goal_version, goal_revision, revision, status
+         FROM goal_plans
+         WHERE workspace_id = $1 AND id = $2
+         FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(plan_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
+    if plan.get::<String, _>("status") != "active" {
+        return Ok(None);
+    }
+    let current_goal = sqlx::query(
+        "SELECT g.version, r.revision
+         FROM goals g
+         JOIN LATERAL (
+           SELECT revision FROM goal_revisions r
+           WHERE r.workspace_id = g.workspace_id AND r.goal_id = g.id
+           ORDER BY revision DESC LIMIT 1
+         ) r ON true
+         WHERE g.workspace_id = $1 AND g.id = $2",
+    )
+    .bind(workspace_id)
+    .bind(plan.get::<Uuid, _>("goal_id"))
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(current_goal) = current_goal else {
+        return Ok(None);
+    };
+    if current_goal.get::<i32, _>("version") != plan.get::<i32, _>("goal_version")
+        || current_goal.get::<i32, _>("revision") != plan.get::<i32, _>("goal_revision")
+    {
+        return Ok(None);
+    }
+    let updated_step = sqlx::query(
+        "UPDATE goal_plan_steps
+         SET status = 'succeeded', result = $3, finished_at = now(), updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND plan_id = $4 AND status = 'waiting'",
+    )
+    .bind(workspace_id)
+    .bind(step_id)
+    .bind(&result)
+    .bind(plan_id)
+    .execute(&mut **tx)
+    .await?;
+    if updated_step.rows_affected() != 1 {
+        return Ok(None);
+    }
+    let next = sqlx::query(
+        "SELECT id, seq, step_key, action FROM goal_plan_steps
+         WHERE workspace_id = $1 AND plan_id = $2 AND status = 'pending'
+         ORDER BY seq LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(plan_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let revision = plan.get::<i32, _>("revision");
+    if let Some(next) = next {
+        let next_id = next.get::<Uuid, _>("id");
+        let next_seq = next.get::<i32, _>("seq");
+        let next_cursor = serde_json::json!({
+            "seq": next_seq,
+            "step_id": next_id,
+            "step_key": next.get::<String, _>("step_key"),
+            "cycle": next.get::<String, _>("action"),
+            "revision": revision,
+        });
+        sqlx::query(
+            "UPDATE goal_plans SET cursor = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(workspace_id)
+        .bind(plan_id)
+        .bind(&next_cursor)
+        .execute(&mut **tx)
+        .await?;
+        let job_id = Uuid::new_v4();
+        let operation_key = format!("plan-step:{plan_id}:r{revision}:seq{next_seq}");
+        let payload = serde_json::json!({
+            "plan_id": plan_id,
+            "goal_id": plan.get::<Uuid, _>("goal_id"),
+            "expected_goal_version": plan.get::<i32, _>("goal_version"),
+            "expected_plan_revision": revision,
+            "step_id": next_id,
+            "step_seq": next_seq,
+        });
+        sqlx::query(
+            "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
+             VALUES ($1,$2,'agent.plan_step',$3,$4)",
+        )
+        .bind(workspace_id)
+        .bind(job_id)
+        .bind(&operation_key)
+        .bind(&payload)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO job_queue_index
+             (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+             VALUES ($1,$2,'agent.plan_step','pending',75,$3,1)",
+        )
+        .bind(workspace_id)
+        .bind(job_id)
+        .bind(chrono::Utc::now().timestamp())
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO work_transitions (workspace_id, id, job_id, to_state, reason)
+             VALUES ($1,$2,$3,'pending',$4)",
+        )
+        .bind(workspace_id)
+        .bind(Uuid::new_v4())
+        .bind(job_id)
+        .bind(transition_reason)
+        .execute(&mut **tx)
+        .await?;
+        Ok(Some(PlanContinuation {
+            status: "active",
+            next_step_id: Some(next_id),
+        }))
+    } else {
+        sqlx::query(
+            "UPDATE goal_plans
+             SET status = 'completed', completed_at = now(), cursor = $3, updated_at = now()
+             WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(workspace_id)
+        .bind(plan_id)
+        .bind(serde_json::json!({"cycle":"completed","revision":revision}))
+        .execute(&mut **tx)
+        .await?;
+        Ok(Some(PlanContinuation {
+            status: "completed",
+            next_step_id: None,
+        }))
+    }
+}
+
+fn check_wait_parts(value: Option<&str>) -> Option<(Uuid, String, String)> {
+    let parsed: serde_json::Value = serde_json::from_str(value?).ok()?;
+    if parsed.get("type").and_then(|item| item.as_str()) != Some("event")
+        || parsed.get("event").and_then(|item| item.as_str()) != Some("github.check_run")
+    {
+        return None;
+    }
+    let project_id = parsed
+        .get("project_id")
+        .and_then(|item| item.as_str())
+        .and_then(|item| Uuid::parse_str(item).ok())?;
+    let check_name = parsed
+        .get("check_name")
+        .and_then(|item| item.as_str())
+        .map(str::trim)
+        .filter(|item| !item.is_empty() && item.len() <= 160)?
+        .to_string();
+    let sha = parsed
+        .get("sha")
+        .and_then(|item| item.as_str())
+        .map(str::trim)
+        .filter(|item| item.len() >= 7 && item.len() <= 64)?
+        .to_string();
+    Some((project_id, check_name, sha))
+}
+
+pub(crate) async fn apply_check_signal_to_plan_waits_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    project_id: Uuid,
+    check_name: &str,
+    sha: &str,
+    conclusion: &str,
+    details_url: Option<&str>,
+) -> Result<usize, sqlx::Error> {
+    let candidates = sqlx::query(
+        "SELECT gp.id AS plan_id, gps.id AS step_id, gps.wait_condition
+         FROM goal_plan_steps gps
+         JOIN goal_plans gp
+           ON gp.workspace_id = gps.workspace_id AND gp.id = gps.plan_id
+         JOIN goal_projects link
+           ON link.workspace_id = gp.workspace_id
+          AND link.goal_id = gp.goal_id
+          AND link.revision = gp.goal_revision
+          AND link.project_id = $2
+         JOIN goals g
+           ON g.workspace_id = gp.workspace_id AND g.id = gp.goal_id
+         JOIN LATERAL (
+           SELECT revision FROM goal_revisions current_revision
+           WHERE current_revision.workspace_id = g.workspace_id
+             AND current_revision.goal_id = g.id
+           ORDER BY revision DESC LIMIT 1
+         ) current_goal ON true
+         WHERE gps.workspace_id = $1
+           AND gps.status = 'waiting'
+           AND gp.status = 'active'
+           AND g.version = gp.goal_version
+           AND current_goal.revision = gp.goal_revision
+           AND gps.wait_condition LIKE '%github.check_run%'
+         ORDER BY gp.id, gps.seq
+         FOR UPDATE OF gp, gps",
+    )
+    .bind(workspace_id)
+    .bind(project_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let clean_url = details_url.map(|value| clean_text(value, 300));
+    let proof = serde_json::json!({
+        "event": "github.check_run",
+        "project_id": project_id,
+        "check_name": check_name,
+        "sha": sha,
+        "conclusion": conclusion,
+        "url": clean_url,
+        "evidence_scope": "check_especifico",
+        "does_not_prove": ["teste_funcional", "revisao_independente", "publicacao"],
+    });
+    let mut affected = 0;
+    for candidate in candidates {
+        let wait_condition = candidate.get::<Option<String>, _>("wait_condition");
+        let matches_wait = check_wait_parts(wait_condition.as_deref()).is_some_and(
+            |(wait_project, wait_check, wait_sha)| {
+                wait_project == project_id && wait_check == check_name && wait_sha == sha
+            },
+        );
+        if !matches_wait {
+            continue;
+        }
+        let plan_id = candidate.get::<Uuid, _>("plan_id");
+        let step_id = candidate.get::<Uuid, _>("step_id");
+        if conclusion == "success" {
+            let result = serde_json::json!({
+                "kind": "event_resume",
+                "summary": format!("check {check_name} concluído com sucesso em {sha}"),
+                "proof": proof,
+            });
+            let reason = format!("passo retomado após check GitHub {check_name}");
+            if complete_waiting_plan_step_tx(tx, workspace_id, plan_id, step_id, result, &reason)
+                .await?
+                .is_some()
+            {
+                affected += 1;
+            }
+        } else {
+            let summary = format!(
+                "check {check_name} concluído como {conclusion}; decisão humana necessária"
+            );
+            let result = serde_json::json!({
+                "kind": "event_check_failed",
+                "summary": summary,
+                "proof": proof,
+            });
+            let updated_step = sqlx::query(
+                "UPDATE goal_plan_steps
+                 SET status = 'blocked', result = $3, last_error = $4, finished_at = now(), updated_at = now()
+                 WHERE workspace_id = $1 AND id = $2 AND plan_id = $5 AND status = 'waiting'",
+            )
+            .bind(workspace_id)
+            .bind(step_id)
+            .bind(&result)
+            .bind(&summary)
+            .bind(plan_id)
+            .execute(&mut **tx)
+            .await?;
+            if updated_step.rows_affected() == 1 {
+                let interruption = serde_json::json!({
+                    "kind": "event_check_failed",
+                    "reason": summary,
+                    "resumed": false,
+                    "check_name": check_name,
+                    "sha": sha,
+                });
+                sqlx::query(
+                    "UPDATE goal_plans
+                     SET status = 'paused', interruption = $3, updated_at = now()
+                     WHERE workspace_id = $1 AND id = $2 AND status = 'active'",
+                )
+                .bind(workspace_id)
+                .bind(plan_id)
+                .bind(&interruption)
+                .execute(&mut **tx)
+                .await?;
+                affected += 1;
+            }
+        }
+    }
+    Ok(affected)
+}
+
 pub async fn create_goal_plan(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1470,122 +1774,20 @@ pub async fn resume_goal_plan(
         "kind": "human_resume",
         "summary": if reason.is_empty() { "espera encerrada por retomada autorizada" } else { reason.as_str() },
     });
-    let updated_step = sqlx::query(
-        "UPDATE goal_plan_steps
-         SET status = 'succeeded', result = $3, finished_at = now(), updated_at = now()
-         WHERE workspace_id = $1 AND id = $2 AND status = 'waiting'",
+    let continuation = match complete_waiting_plan_step_tx(
+        &mut tx,
+        auth.workspace_id,
+        plan_id,
+        step_id,
+        result,
+        "passo retomado após decisão humana",
     )
-    .bind(auth.workspace_id)
-    .bind(step_id)
-    .bind(&result)
-    .execute(&mut *tx)
-    .await;
-    match updated_step {
-        Ok(done) if done.rows_affected() == 1 => {}
-        Ok(_) => return StatusCode::CONFLICT.into_response(),
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
-    let next = sqlx::query(
-        "SELECT id, seq, step_key, action FROM goal_plan_steps
-         WHERE workspace_id = $1 AND plan_id = $2 AND status = 'pending'
-         ORDER BY seq LIMIT 1",
-    )
-    .bind(auth.workspace_id)
-    .bind(plan_id)
-    .fetch_optional(&mut *tx)
-    .await;
-    let next = match next {
-        Ok(next) => next,
+    .await
+    {
+        Ok(Some(continuation)) => continuation,
+        Ok(None) => return StatusCode::CONFLICT.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    let revision = row.get::<i32, _>("revision");
-    let has_next = next.is_some();
-    if let Some(next) = next {
-        let next_id = next.get::<Uuid, _>("id");
-        let next_seq = next.get::<i32, _>("seq");
-        let next_cursor = serde_json::json!({
-            "seq": next_seq,
-            "step_id": next_id,
-            "step_key": next.get::<String, _>("step_key"),
-            "cycle": next.get::<String, _>("action"),
-            "revision": revision,
-        });
-        let update_plan = sqlx::query(
-            "UPDATE goal_plans SET cursor = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2",
-        )
-        .bind(auth.workspace_id)
-        .bind(plan_id)
-        .bind(&next_cursor)
-        .execute(&mut *tx)
-        .await;
-        if update_plan.is_err() {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        let job_id = Uuid::new_v4();
-        let operation_key = format!("plan-step:{plan_id}:r{revision}:seq{next_seq}");
-        let goal_id = row.get::<Uuid, _>("goal_id");
-        let goal_version = row.get::<i32, _>("goal_version");
-        let payload = serde_json::json!({
-            "plan_id": plan_id,
-            "goal_id": goal_id,
-            "expected_goal_version": goal_version,
-            "expected_plan_revision": revision,
-            "step_id": next_id,
-            "step_seq": next_seq,
-        });
-        let job_inserted = sqlx::query(
-            "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
-             VALUES ($1,$2,'agent.plan_step',$3,$4)",
-        )
-        .bind(auth.workspace_id)
-        .bind(job_id)
-        .bind(&operation_key)
-        .bind(&payload)
-        .execute(&mut *tx)
-        .await;
-        if job_inserted.is_err() {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        let index_inserted = sqlx::query(
-            "INSERT INTO job_queue_index
-             (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
-             VALUES ($1,$2,'agent.plan_step','pending',75,$3,1)",
-        )
-        .bind(auth.workspace_id)
-        .bind(job_id)
-        .bind(chrono::Utc::now().timestamp())
-        .execute(&mut *tx)
-        .await;
-        if index_inserted.is_err() {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        let transition = sqlx::query(
-            "INSERT INTO work_transitions (workspace_id, id, job_id, to_state, reason)
-             VALUES ($1,$2,$3,'pending','passo retomado após decisão humana')",
-        )
-        .bind(auth.workspace_id)
-        .bind(Uuid::new_v4())
-        .bind(job_id)
-        .execute(&mut *tx)
-        .await;
-        if transition.is_err() {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    } else {
-        let update_plan = sqlx::query(
-            "UPDATE goal_plans
-             SET status = 'completed', completed_at = now(), cursor = $3, updated_at = now()
-             WHERE workspace_id = $1 AND id = $2",
-        )
-        .bind(auth.workspace_id)
-        .bind(plan_id)
-        .bind(serde_json::json!({"cycle":"completed","revision":revision}))
-        .execute(&mut *tx)
-        .await;
-        if update_plan.is_err() {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    }
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -1593,8 +1795,9 @@ pub async fn resume_goal_plan(
         StatusCode::OK,
         Json(serde_json::json!({
             "id": plan_id,
-            "status": if has_next { "active" } else { "completed" },
+            "status": continuation.status,
             "resumed_step_id": step_id,
+            "next_step_id": continuation.next_step_id,
         })),
     )
         .into_response()

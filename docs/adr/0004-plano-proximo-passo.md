@@ -2,7 +2,7 @@
 
 ## Estado
 
-Aceito na implementação inicial da F17, com interface editável inicial e ações de escrita ainda pendentes.
+Aceito na implementação inicial da F17, com interface editável inicial, retomada por checks GitHub e ações de escrita ainda pendentes.
 
 ## Contexto
 
@@ -14,6 +14,7 @@ O modelo pode propor passos, mas não pode decidir autorização nem executar fe
 - Criar rascunho editável com revisões imutáveis, extração determinística e perguntas de ambiguidade.
 - Ativar somente por ação explícita, com limites de duração/repetição e cursor persistente que nomeia a ação do próximo passo.
 - Enfileirar um passo por vez. O worker não chama modelo para executar passos; esperas não consomem inferência.
+- Aceitar uma condição de espera estruturada somente quando identificar `type=event`, `event=github.check_run`, `project_id`, `check_name` e `sha`. Um check GitHub normalizado precisa corresponder exatamente a projeto, nome e SHA enquanto plano e objetivo ainda estiverem na versão autorizada. Sucesso encerra a espera e enfileira o próximo passo/conclusão na mesma transação do processamento do evento; repetição não cria novo trabalho. Falha, cancelamento, timeout ou ação requerida bloqueia o passo e pausa o plano para decisão humana. Texto livre ou espera sem escopo exato permanece manual.
 - Permitir inicialmente somente `project.read`. `observe`, `validate`, `verify` e `act` podem executar essa ferramenta exclusivamente como leitura para exercitar o ciclo completo; qualquer ação fora dessa fronteira bloqueia e pausa, em vez de improvisar efeito.
 - Revalidar revisão do plano e versão do objetivo antes do efeito. Mudança expira a autorização.
 - Usar o contador de reivindicações da fila como limite duro de repetição sem progresso persistido. Ao exceder o teto, bloquear antes de qualquer leitura/ação.
@@ -26,8 +27,8 @@ O modelo pode propor passos, mas não pode decidir autorização nem executar fe
 1. **Executar o plano inteiro na microVM de inferência.** Menos transições, mas manteria VM/modelo ativos durante espera e misturaria proposta com autorização. Rejeitada.
 2. **Salvar apenas texto livre.** Mais simples, mas não seria editável/validável nem permitiria cursor seguro. Rejeitada.
 3. **Permitir ações genéricas desde o início.** Aceleraria demonstração, mas contornaria políticas e prova. Rejeitada; ações ficam bloqueadas até F19/F25 integrarem permissões.
-4. **Reprocessar automaticamente espera por timer.** Criaria repetição sem necessidade. A retomada inicial é explícita; eventos nomeados serão ligados depois.
+4. **Reprocessar automaticamente espera por timer.** Criaria repetição sem necessidade. Rejeitada; somente evento externo nomeado ou decisão humana explícita encerra a espera.
 
 ## Consequências e retorno
 
-O ciclo fica auditável, recuperável, interrompível e exercitável de ponta a ponta em modo somente leitura, mas ainda não é o agente completo: perguntas interativas, eventos automáticos, ciclos realmente dinâmicos e ações de escrita autorizadas precisam evoluir. As migrações são aditivas. Planos já ativos antes da captura de revisões ficam com mapa vazio e falham fechados; a retomada exige novo rascunho/ativação autorizada, não preenchimento retroativo silencioso. Antes de uso real, reversão é remover rotas/worker e não aplicar as migrações. Depois de dados reais, não apagar planos; desligue workers, conclua ou pause planos ativos e preserve revisões para auditoria.
+O ciclo fica auditável, recuperável, interrompível e exercitável de ponta a ponta em modo somente leitura, mas ainda não é o agente completo: perguntas interativas, outros eventos automáticos, ciclos realmente dinâmicos e ações de escrita autorizadas precisam evoluir. As migrações são aditivas. Planos já ativos antes da captura de revisões ficam com mapa vazio e falham fechados; a retomada exige novo rascunho/ativação autorizada, não preenchimento retroativo silencioso. Antes de uso real, reversão é remover rotas/worker e não aplicar as migrações. Depois de dados reais, não apagar planos; desligue workers, conclua ou pause planos ativos e preserve revisões para auditoria.

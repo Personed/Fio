@@ -1,0 +1,118 @@
+{
+    "failure": {
+        "steps": [
+            {
+                "seq": 1,
+                "action": "wait",
+                "status": "blocked",
+                "last_error": "check validacao-plano conclu\u00eddo como failure; decis\u00e3o humana necess\u00e1ria",
+                "result_kind": "event_check_failed"
+            }
+        ],
+        "status": "paused",
+        "plan_id": "215663c6-63f3-4afd-97a4-d5f12717b509",
+        "interruption": {
+            "sha": "def456abc",
+            "kind": "event_check_failed",
+            "reason": "check validacao-plano conclu\u00eddo como failure; decis\u00e3o humana necess\u00e1ria",
+            "resumed": false,
+            "check_name": "validacao-plano"
+        },
+        "pending_jobs": 0
+    },
+    "success": {
+        "steps": [
+            {
+                "seq": 1,
+                "action": "observe",
+                "status": "succeeded",
+                "summary": null,
+                "result_kind": "project_read"
+            },
+            {
+                "seq": 2,
+                "action": "propose",
+                "status": "succeeded",
+                "summary": "proposta estruturada registrada; autoriza\u00e7\u00e3o e a\u00e7\u00e3o permanecem no controle",
+                "result_kind": "proposal_recorded"
+            },
+            {
+                "seq": 3,
+                "action": "validate",
+                "status": "succeeded",
+                "summary": null,
+                "result_kind": "project_read"
+            },
+            {
+                "seq": 4,
+                "action": "act",
+                "status": "succeeded",
+                "summary": null,
+                "result_kind": "project_read"
+            },
+            {
+                "seq": 5,
+                "action": "verify",
+                "status": "succeeded",
+                "summary": null,
+                "result_kind": "project_read"
+            },
+            {
+                "seq": 6,
+                "action": "wait",
+                "status": "succeeded",
+                "summary": "check validacao-plano conclu\u00eddo com sucesso em abc123def",
+                "result_kind": "event_resume"
+            },
+            {
+                "seq": 7,
+                "action": "verify",
+                "status": "succeeded",
+                "summary": null,
+                "result_kind": "project_read"
+            }
+        ],
+        "cursor": {
+            "cycle": "completed",
+            "revision": 2
+        },
+        "status": "completed",
+        "plan_id": "2a071cc2-40ac-440e-99a7-b3856e646402",
+        "next_step_jobs": 1
+    },
+    "database": "fio_plan_flow_test",
+    "check_events": [
+        {
+            "sha": "999999999",
+            "check_name": "validacao-plano",
+            "conclusion": "success",
+            "delivery_id": "plan-event-check-sha-divergente"
+        },
+        {
+            "sha": "abc123def",
+            "check_name": "outro-check",
+            "conclusion": "success",
+            "delivery_id": "plan-event-check-nome-divergente"
+        },
+        {
+            "sha": "abc123def",
+            "check_name": "validacao-plano",
+            "conclusion": "success",
+            "delivery_id": "plan-event-check-success"
+        },
+        {
+            "sha": "abc123def",
+            "check_name": "validacao-plano",
+            "conclusion": "success",
+            "delivery_id": "plan-event-check-success-entrega-distinta"
+        },
+        {
+            "sha": "def456abc",
+            "check_name": "validacao-plano",
+            "conclusion": "failure",
+            "delivery_id": "plan-event-check-failure"
+        }
+    ],
+    "github_check_events": 5,
+    "github_webhook_jobs": 5
+}

@@ -1,6 +1,6 @@
 # Evidência F17 — plano e próximo passo
 
-Todos os dados são sintéticos. `teste-fluxo.txt` é a saída final de `./scripts/test_goal_plan_flow.sh` na revisão com contexto autorizado de memória/fatos, ciclo multietapas e cursor por ação.
+Todos os dados são sintéticos. `teste-fluxo.txt` é a saída final de `./scripts/test_goal_plan_flow.sh` na revisão com retomada automática por check nomeado, contexto autorizado de memória/fatos, ciclo multietapas e cursor por ação.
 
 - `fio-plan-created.json`: rascunho com extração, ambiguidade, critérios, projetos e seis passos `observe/propose/validate/act/verify/wait`.
 - `fio-plan-patched.json` e `fio-plan-active.json`: edição para revisão 2 e ativação com cursor inicial `observe`.
@@ -12,10 +12,15 @@ Todos os dados são sintéticos. `teste-fluxo.txt` é a saída final de `./scrip
 - `navegador-cursor-propose.png`, `navegador-cursor-wait.png` e `navegador-cursor-completed.png`: cursor intermediário, espera sem inferência e conclusão na interface.
 - `navegador-cursor-final-db.txt`: prova SQL sanitizada da espera sem inferência ociosa, seis passos concluídos e auditoria somente de `project.read` no caminho positivo.
 - `navegador-contexto-evidence.json`, `navegador-contexto-*.png` e `navegador-contexto-final-db.txt`: contexto minimizado de memória/fatos aparecendo como texto no primeiro passo, memória privada fora do plano, instrução sintética tratada como dado e primeiro worker concluindo somente `project.read`.
+- `evento-check-db.json`: prova SQL sanitizada da continuação automática: checks com SHA/nome divergentes foram persistidos sem retomar; sucesso exato marcou `event_resume`, criou exatamente um job para o passo seguinte mesmo com entrega repetida e redelivery distinto, e concluiu; falha bloqueou o passo, pausou o plano e deixou zero jobs pendentes.
+- `navegador-evento-evidence.json`, `navegador-evento-api-final.json` e `navegador-evento-final-db.txt`: reteste focado em navegador real da mesma continuação.
+- `navegador-evento-espera.png`, `navegador-evento-cursor.png` e `navegador-evento-sucesso.png`: espera antes do webhook, cursor avançando sem clique manual e plano concluído com `event_resume` visível como texto.
+- `navegador-evento-falha.png`: plano pausado com motivo humano após check falho.
+- `navegador-evento-check.mp4`: vídeo comprimido e sintético do percurso em navegador real.
 - `navegador-inicial.json`: primeira exploração adversarial da interface, com falhas encontradas e posteriormente corrigidas.
 - `navegador-fluxo-passos.png` e `navegador-responsivo-temas.png`: fluxo visual principal e responsividade/temas da primeira fatia.
 - `navegador-reteste.json`, `navegador-erro-contraste.png` e `navegador-novo-rascunho.png`: reteste após correções de custo, erro contextual, contraste e novo rascunho.
 - `navegador-reteste-db.json`: prova SQL sanitizada de que o segundo rascunho usou a nova inferência.
 - `navegador-interrompido-job-cancelado.png`, `navegador-project-read-concluido.png` e `navegador-novo-rascunho-cancelado.png`: interrupção com cancelamento imediato do trabalho pendente, retomada por novo job e cancelamento terminal.
 
-A inferência usou microVM Firecracker/KVM real e adaptador determinístico. A navegação usou Chrome real, PostgreSQL real, API Rust em 4100 e interface Vite em 4300 com proxy, arquitetura documentada de desenvolvimento. O reteste do cursor usou banco novo `fio_plan_cursor_ui` e artefatos novos. Não há provedor externo, credenciais, cookies, dados pessoais nem homologação comercial nesta evidência. Os vídeos brutos permanecem fora do repositório.
+A inferência usou microVM Firecracker/KVM real e adaptador determinístico. A navegação usou Chrome real, PostgreSQL real, API Rust em 4100 e interface Vite em 4300 com proxy, arquitetura documentada de desenvolvimento. O reteste do cursor usou banco novo `fio_plan_cursor_ui` e artefatos novos. Não há provedor externo, credenciais, cookies, dados pessoais nem homologação comercial nesta evidência. O vídeo bruto permanece fora do repositório; `navegador-evento-check.mp4` é uma versão comprimida sem áudio e com dados sintéticos.

@@ -240,7 +240,7 @@ async fn openapi() -> Json<serde_json::Value> {
                 "get": { "summary": "Lista planos, extração, perguntas, cursor e passos", "responses": { "200": { "description": "Planos" } } }
             },
             "/v1/goal-plans/{plan_id}": {
-                "patch": { "summary": "Edita rascunho de plano com revisão esperada e validação tipada", "responses": { "200": { "description": "Plano editado" }, "409": { "description": "Conflito de revisão ou estado" } } }
+                "patch": { "summary": "Edita rascunho de plano com revisão esperada e validação tipada; espera pode nomear um check GitHub exato", "responses": { "200": { "description": "Plano editado" }, "409": { "description": "Conflito de revisão ou estado" } } }
             },
             "/v1/goal-plans/{plan_id}/interrupt": {
                 "post": { "summary": "Interrompe plano ativo com motivo explícito e impede trabalho adicional após a pausa", "responses": { "200": { "description": "Plano pausado" }, "409": { "description": "Revisão ou estado não interrompível" } } }
@@ -249,7 +249,7 @@ async fn openapi() -> Json<serde_json::Value> {
                 "post": { "summary": "Cancela plano ativo/pausado com motivo e descarta trabalho atrasado", "responses": { "200": { "description": "Plano cancelado" }, "409": { "description": "Revisão ou estado não cancelável" } } }
             },
             "/v1/goal-plans/{plan_id}/resume": {
-                "post": { "summary": "Retoma espera autorizada ou interrupção manual sem inferência ociosa", "responses": { "200": { "description": "Plano retomado" }, "409": { "description": "Cursor ou revisão não retomável" } } }
+                "post": { "summary": "Retoma espera autorizada ou interrupção manual sem inferência ociosa; checks nomeados também retomam pelo webhook durável", "responses": { "200": { "description": "Plano retomado" }, "409": { "description": "Cursor ou revisão não retomável" } } }
             },
             "/v1/goal-plans/{plan_id}/revisions": {
                 "get": { "summary": "Lista revisões imutáveis do plano", "responses": { "200": { "description": "Revisões" } } }

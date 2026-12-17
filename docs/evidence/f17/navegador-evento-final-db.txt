@@ -1,0 +1,13 @@
+973e5f1b-8f9b-4ce3-a707-e1598c6a5109
+success_plan=completed cursor={"cycle": "completed", "revision": 2}
+success_step=1:wait:succeeded:event_resume::attempts=1
+success_step=2:verify:succeeded:project_read:project.read:attempts=1
+success_next_jobs=1
+failure_plan=paused interruption=event_check_failed reason=check validacao-plano concluído como failure; decisão humana necessária
+failure_step=blocked:event_check_failed:attempts=1
+failure_pending_jobs=0
+queue_pending_total=0
+worker-success-wait.json={"outcome":"waiting","plan_id":"8cdd0a77-75fc-4be0-966e-b1743c972c5f","processed":true,"reason":"","step_id":"d455701b-a84e-4055-9f6b-920e41ea9e55","step_status":"waiting"}
+worker-success-final.json={"outcome":"completed","plan_id":"8cdd0a77-75fc-4be0-966e-b1743c972c5f","processed":true,"reason":"","step_id":"3a03f4df-ed45-4bcd-bd31-74f8181102e1","step_status":"succeeded"}
+worker-failure-wait.json={"outcome":"waiting","plan_id":"eae96e12-cc3c-4fbc-ad8b-f4bff2766dd3","processed":true,"reason":"","step_id":"91fa66f0-3c6f-479a-9aa5-448eb6ce9b4a","step_status":"waiting"}
+worker-after-failure-noop.json={"processed":false}

@@ -89,6 +89,16 @@ pub async fn apply_check_signal_in_tx(
         )
         .await?;
     }
+    crate::plans::apply_check_signal_to_plan_waits_tx(
+        tx,
+        workspace_id,
+        input.project_id,
+        input.check_name,
+        input.sha,
+        input.conclusion,
+        input.url,
+    )
+    .await?;
     Ok(())
 }
 

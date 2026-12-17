@@ -31,6 +31,7 @@ DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_plan_flow_test \
 MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_plan_flow_test \
 FIO_BIND="$bind" \
 FIO_AUTH_TEST_MODE=true \
+FIO_GITHUB_TEST_MODE=true \
 target/debug/fio-server >/tmp/fio-plan-flow-server.log 2>&1 &
 server_pid=$!
 cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; sudo rm -rf ops/jailer-plan-flow 2>/dev/null || true; }
@@ -67,9 +68,13 @@ PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_plan_flow_test -v 
 BEGIN;
 SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
 INSERT INTO installations (workspace_id, id, provider, external_id, status)
-VALUES ('$workspace', '$installation', 'github', 'instalacao-plano', 'active');
+VALUES ('$workspace', '$installation', 'github', '987015', 'active');
+INSERT INTO installation_provider_index (provider, external_id, workspace_id, installation_id)
+VALUES ('github', '987015', '$workspace', '$installation');
+INSERT INTO installation_repositories (workspace_id, installation_id, external_id, owner_login, name, full_name, default_branch)
+VALUES ('$workspace', '$installation', '11017', 'octo-org', 'plano', 'octo-org/plano', 'main');
 INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
-VALUES ('$workspace', '$project', '$installation', 'repo-plano', 'octo-org/plano', 'ready', 'active');
+VALUES ('$workspace', '$project', '$installation', '11017', 'octo-org/plano', 'ready', 'active');
 INSERT INTO project_facts (workspace_id, id, project_id, fact_type, fact_key, state, sha, event_time_unix, observed_at_unix, payload)
 VALUES ('$workspace', 'efefefef-efef-efef-efef-efefefefefef', '$project', 'pull_request', 'PR_CONTEXTO:17', 'open', 'abc123def', 100, 100, '{"origem":"sintética"}');
 COMMIT;
@@ -124,6 +129,18 @@ run_worker() {
 db_at_workspace() {
   PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_plan_flow_test -Atc \
     "SELECT set_config('app.workspace_id', '$workspace', false); $1" | tail -1
+}
+
+post_webhook() {
+  local delivery="$1" event="$2" payload="$3"
+  local status
+  status=$(curl -sS -o /tmp/fio-plan-webhook-response -w '%{http_code}' -X POST \
+    -H 'content-type: application/json' \
+    -H "x-github-delivery: $delivery" \
+    -H "x-github-event: $event" \
+    --data "$payload" \
+    "$base/v1/webhooks/github")
+  [[ "$status" == "202" ]]
 }
 
 memory_payload=$(python3 - <<PY
@@ -437,6 +454,103 @@ assert run['processed'] is True and run['outcome']=='succeeded', run
 PY
 repeat_digest=$(db_at_workspace "SELECT input_digest FROM model_invocations WHERE id='$invocation_repeat'")
 [[ -n "$repeat_digest" && "$repeat_digest" != "$first_digest" ]]
+
+payload_event=$(printf '{"idempotency_key":"plano-evento-check","model_invocation_id":"%s"}' "$invocation_repeat")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_event" /tmp/fio-plan-event-created.json)
+[[ "$status" == "201" ]]
+plan_event=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-event-created.json"))["id"])')
+PROJECT="$project" python3 - <<'PY'
+import json,os
+plan=json.load(open('/tmp/fio-plan-event-created.json'))
+steps=plan['plan']['steps']
+wait=steps[-1]
+wait['wait_condition']=json.dumps({
+ 'type':'event','event':'github.check_run','project_id':os.environ['PROJECT'],
+ 'check_name':'validacao-plano','sha':'abc123def'
+},separators=(',',':'))
+steps.append({
+ 'id':'depois-evento','action':'verify','tool':'project.read','target':'estado posterior ao evento autorizado',
+ 'expected_revision':None,'max_units':0,'required_evidence':['evento e leitura posterior persistidos'],'wait_condition':None
+})
+patch={'expected_revision':1,'intent':'retomar por check nomeado e verificar o passo seguinte','steps':steps}
+open('/tmp/fio-plan-event-patch.json','w').write(json.dumps(patch))
+PY
+status=$(api_patch "/v1/goal-plans/$plan_event" "$(cat /tmp/fio-plan-event-patch.json)" /tmp/fio-plan-event-patched.json)
+[[ "$status" == "200" ]]
+status=$(api_post "/v1/goal-plans/$plan_event/activate" '{"expected_revision":2,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-event-active.json)
+[[ "$status" == "200" ]]
+for event_step in 1 2 3 4 5 6; do
+  run_worker "/tmp/fio-plan-worker-event-step${event_step}.json"
+  EVENT_STEP="$event_step" python3 - <<'PY'
+import json,os
+step=os.environ['EVENT_STEP']
+run=json.load(open(f'/tmp/fio-plan-worker-event-step{step}.json'))
+expected='waiting' if step=='6' else 'succeeded'
+assert run['processed'] is True and run['outcome']==expected, run
+PY
+done
+post_webhook plan-event-check-sha-divergente check_run '{"action":"completed","installation":{"id":987015},"repository":{"id":11017,"name":"plano","full_name":"octo-org/plano","default_branch":"main"},"check_run":{"name":"validacao-plano","status":"completed","conclusion":"success","head_sha":"999999999","updated_at":"2026-01-02T00:09:00Z","details_url":"https://example.test/checks/sha-divergente"}}'
+sleep 1
+post_webhook plan-event-check-nome-divergente check_run '{"action":"completed","installation":{"id":987015},"repository":{"id":11017,"name":"plano","full_name":"octo-org/plano","default_branch":"main"},"check_run":{"name":"outro-check","status":"completed","conclusion":"success","head_sha":"abc123def","updated_at":"2026-01-02T00:09:30Z","details_url":"https://example.test/checks/nome-divergente"}}'
+sleep 1
+event_step7=$(db_at_workspace "SELECT id FROM goal_plan_steps WHERE plan_id='$plan_event' AND seq=7")
+mismatch_state=$(db_at_workspace "SELECT status FROM goal_plan_steps WHERE plan_id='$plan_event' AND seq=6")
+[[ "$mismatch_state" == "waiting" ]]
+mismatch_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent.plan_step' AND payload->>'plan_id'='$plan_event' AND payload->>'step_id'='$event_step7'")
+[[ "$mismatch_jobs" == "0" ]]
+post_webhook plan-event-check-success check_run '{"action":"completed","installation":{"id":987015},"repository":{"id":11017,"name":"plano","full_name":"octo-org/plano","default_branch":"main"},"check_run":{"name":"validacao-plano","status":"completed","conclusion":"success","head_sha":"abc123def","updated_at":"2026-01-02T00:10:00Z","details_url":"https://example.test/checks/plano"}}'
+post_webhook plan-event-check-success check_run '{"action":"completed","installation":{"id":987015},"repository":{"id":11017,"name":"plano","full_name":"octo-org/plano","default_branch":"main"},"check_run":{"name":"validacao-plano","status":"completed","conclusion":"success","head_sha":"abc123def","updated_at":"2026-01-02T00:10:00Z","details_url":"https://example.test/checks/plano"}}'
+post_webhook plan-event-check-success-entrega-distinta check_run '{"action":"completed","installation":{"id":987015},"repository":{"id":11017,"name":"plano","full_name":"octo-org/plano","default_branch":"main"},"check_run":{"name":"validacao-plano","status":"completed","conclusion":"success","head_sha":"abc123def","updated_at":"2026-01-02T00:10:00Z","details_url":"https://example.test/checks/plano"}}'
+event_step6=''
+for event_wait in 1 2 3 4 5 6 7 8; do
+  event_step6=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_event' AND seq=6")
+  [[ "$event_step6" == "succeeded:event_resume" ]] && break
+  sleep 1
+done
+[[ "$event_step6" == "succeeded:event_resume" ]]
+event_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent.plan_step' AND payload->>'plan_id'='$plan_event' AND payload->>'step_id'='$event_step7'")
+[[ "$event_jobs" == "1" ]]
+run_worker /tmp/fio-plan-worker-event-step7.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-event-step7.json'))
+assert run['processed'] is True and run['outcome']=='completed', run
+PY
+event_final=$(db_at_workspace "SELECT status || ':' || (cursor->>'cycle') || ':' || (SELECT status FROM goal_plan_steps WHERE plan_id='$plan_event' AND seq=7) FROM goal_plans WHERE id='$plan_event'")
+[[ "$event_final" == "completed:completed:succeeded" ]]
+
+payload_event_failure=$(printf '{"idempotency_key":"plano-evento-check-falha","model_invocation_id":"%s"}' "$invocation_repeat")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_event_failure" /tmp/fio-plan-event-failure-created.json)
+[[ "$status" == "201" ]]
+plan_event_failure=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-event-failure-created.json"))["id"])')
+PROJECT="$project" python3 - <<'PY'
+import json,os
+plan=json.load(open('/tmp/fio-plan-event-failure-created.json'))
+wait=dict(plan['plan']['steps'][-1])
+wait['id']='esperar-falha'
+wait['wait_condition']=json.dumps({
+ 'type':'event','event':'github.check_run','project_id':os.environ['PROJECT'],
+ 'check_name':'validacao-plano','sha':'def456abc'
+},separators=(',',':'))
+patch={'expected_revision':1,'intent':'aguardar check que falha e pausar para decisão','steps':[wait]}
+open('/tmp/fio-plan-event-failure-patch.json','w').write(json.dumps(patch))
+PY
+status=$(api_patch "/v1/goal-plans/$plan_event_failure" "$(cat /tmp/fio-plan-event-failure-patch.json)" /tmp/fio-plan-event-failure-patched.json)
+[[ "$status" == "200" ]]
+status=$(api_post "/v1/goal-plans/$plan_event_failure/activate" '{"expected_revision":2,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-event-failure-active.json)
+[[ "$status" == "200" ]]
+run_worker /tmp/fio-plan-worker-event-failure-wait.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-event-failure-wait.json'))
+assert run['processed'] is True and run['outcome']=='waiting', run
+PY
+post_webhook plan-event-check-failure check_run '{"action":"completed","installation":{"id":987015},"repository":{"id":11017,"name":"plano","full_name":"octo-org/plano","default_branch":"main"},"check_run":{"name":"validacao-plano","status":"completed","conclusion":"failure","head_sha":"def456abc","updated_at":"2026-01-02T00:11:00Z","details_url":"https://example.test/checks/plano-falha"}}'
+sleep 1
+failure_state=$(db_at_workspace "SELECT (SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_event_failure' AND seq=1) || ':' || status || ':' || (interruption->>'kind') FROM goal_plans WHERE id='$plan_event_failure'")
+[[ "$failure_state" == "blocked:event_check_failed:paused:event_check_failed" ]]
+failure_jobs=$(db_at_workspace "SELECT count(*) FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_event_failure' AND queue.state='pending'")
+[[ "$failure_jobs" == "0" ]]
 payload_policy=$(printf '{"idempotency_key":"plano-politica-revogada","model_invocation_id":"%s"}' "$invocation_repeat")
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_policy" /tmp/fio-plan-policy-created.json)
 [[ "$status" == "201" ]]
@@ -538,4 +652,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"
+echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"

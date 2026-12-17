@@ -162,7 +162,7 @@ Limitações: corrida visual exata em duas abas não foi comprovada porque a sin
 
 ## CI da pilha
 
-No último estado observado, os PRs #66–#90 estavam abertos na pilha; o PR #90 foi aberto em `c627be4` com CI pendente no momento deste checkpoint; o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#90 estavam abertos na pilha; o PR #90 passou no CI em `c627be4` (`verify`, job 154587847546); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 

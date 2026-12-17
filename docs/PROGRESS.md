@@ -140,14 +140,22 @@ Evidência: `just check`, `just test`, `just e2e` e `./scripts/test_model_invoca
 
 Pendente: provedor real homologado, reconciliação externa de incerteza, cancelamento imediato de microVM em execução, contexto completo/F17 e separação física/capacidade do nó executor. A issue #16 deve permanecer aberta.
 
+### F17 · [#18](https://github.com/Personed/Fio/issues/18) · PR [#89](https://github.com/Personed/Fio/pull/89)
+
+Implementado: primeira fatia backend do plano editável e próximo passo. A inferência validada de F15 passa a gerar plano tipado persistido sem prompt/raciocínio bruto. A API cria rascunho com extração determinística, ambiguidades para decisão humana, edição por revisão, histórico imutável, ativação limitada por duração/repetições, cursor persistente e fila `agent.plan_step`. O worker executa um passo por vez sem nova inferência, permite somente leitura `project.read` nesta fatia, grava espera durável, retoma por decisão humana e bloqueia/pausa quando autorização, plano ou objetivo expira.
+
+Evidência: `just check`, `just test`, `just e2e` e `just test-kvm` passaram no commit `64c819d`. O fluxo F17 passou em PostgreSQL e KVM reais com ambiguidade resolvida, edição versionada, primeiro passo autorizado, reinício do worker, espera sem inferência, retomada humana, recusa de plano vencido, expiração por versão do objetivo e isolamento entre espaços. Evidência saneada em `docs/evidence/f17/`.
+
+Pendente: interface visual editável, perguntas interativas essenciais, retomada automática por evento nomeado, cobertura completa de repetição sem avanço, ações de escrita com políticas, integração à memória/fatos e homologação externa. A issue #18 deve permanecer aberta.
+
 ## CI da pilha
 
-No último estado observado, os PRs #66–#88 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#89 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#88.
-2. Executar F17/próximo passo autorizado a partir do plano validado, sem ação automática insegura, e homologar provedor real quando houver credencial.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#89.
+2. Continuar F17 com interface editável, retomada por evento e integração das ações sob política; homologar provedor real quando houver credencial.
 3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
@@ -165,7 +173,7 @@ No último estado observado, os PRs #66–#88 estavam abertos na pilha; o PR #85
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

@@ -18,6 +18,7 @@ Todos os dados são sintéticos. `teste-fluxo.txt` é a saída final de `./scrip
 - `navegador-evento-falha.png`: plano pausado com motivo humano após check falho.
 - `navegador-evento-check.mp4`: vídeo comprimido e sintético do percurso em navegador real.
 - `perguntas-amb-active.json`, `perguntas-faltantes-created.json`, `perguntas-faltantes-active.json` e `perguntas-erro-*.json`: prova backend das respostas tipadas, `resolved_extraction`, usuário respondedor, perguntas somente para critério/prazo ausentes e recusa de resposta ausente, parcial ou de chave desconhecida.
+- `repeticao-organica.json`, `repeticao-organica-worker.json`, `repeticao-organica-lock.txt` e `repeticao-organica-crash.*`: worker real travado após reivindicar, morto com SIGKILL sem saída/progresso, lease real expirado, mesmo job reivindicado com `attempts=2`, bloqueio antes de leitura e zero auditoria de ferramenta.
 - `navegador-perguntas-evidence.json`, `navegador-perguntas-final-db.txt` e `navegador-perguntas-dom-injecao.json`: perguntas essenciais individuais, bloqueio com campo vazio/parcial, respostas persistidas com usuário e HTML digitado permanecendo texto escapado.
 - `navegador-perguntas-vazia.png`, `navegador-perguntas-campos.png`, `navegador-perguntas-injecao.png` e `navegador-perguntas-execucao.png`: erro contextual, campos separados, injeção como texto e respostas tipadas na execução.
 - `navegador-perguntas.mp4`: vídeo comprimido e sintético do fluxo de respostas estruturadas.

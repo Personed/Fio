@@ -126,6 +126,17 @@ run_worker() {
     RUST_LOG=warn \
     target/debug/fio-orchestrator --once >"$output"
 }
+
+run_worker_background() {
+  local output="$1"
+  sudo rm -rf ops/jailer-plan-flow 2>/dev/null || rm -rf ops/jailer-plan-flow
+  sudo env \
+    DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_plan_flow_test \
+    FIO_CONTROL_SECRET=segredo-de-controle-sintetico-com-32bytes \
+    FIO_FC_WORKDIR=ops/jailer-plan-flow \
+    RUST_LOG=warn \
+    target/debug/fio-orchestrator --once >"$output" 2>"$output.err" &
+}
 db_at_workspace() {
   PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_plan_flow_test -Atc \
     "SELECT set_config('app.workspace_id', '$workspace', false); $1" | tail -1
@@ -640,9 +651,46 @@ payload_repeat=$(printf '{"idempotency_key":"plano-repeticao","model_invocation_
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_repeat" /tmp/fio-plan-repeat-created.json)
 [[ "$status" == "201" ]]
 plan_repeat=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-repeat-created.json"))["id"])')
-status=$(api_post "/v1/goal-plans/$plan_repeat/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste","max_repetitions":3}' /tmp/fio-plan-repeat-active.json)
+status=$(api_post "/v1/goal-plans/$plan_repeat/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste","max_repetitions":1}' /tmp/fio-plan-repeat-active.json)
 [[ "$status" == "200" ]]
-db_at_workspace "UPDATE job_queue_index queue SET attempts = 4 FROM jobs job WHERE queue.workspace_id = job.workspace_id AND queue.id = job.id AND job.kind = 'agent.plan_step' AND job.payload->>'plan_id' = '$plan_repeat'" >/dev/null
+repeat_job=$(db_at_workspace "SELECT job.id FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_repeat'")
+[[ -n "$repeat_job" ]]
+(
+  PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_plan_flow_test -v ON_ERROR_STOP=1 >/tmp/fio-plan-repeat-lock.log 2>&1 <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true);
+SELECT 1 AS locked FROM goal_plans WHERE id='$plan_repeat' FOR UPDATE;
+SELECT pg_sleep(8);
+COMMIT;
+SQL
+) &
+repeat_lock_pid=$!
+sleep 1
+run_worker_background /tmp/fio-plan-worker-organic-crash.json
+repeat_worker_sudo=$!
+repeat_claim=''
+for repeat_wait in 1 2 3 4 5 6 7 8 9 10; do
+  repeat_claim=$(db_at_workspace "SELECT queue.state || ':' || queue.attempts FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_repeat'")
+  [[ "$repeat_claim" == "running:1" ]] && break
+  sleep 0.5
+done
+[[ "$repeat_claim" == "running:1" ]]
+repeat_worker_child=$(ps -o pid= --ppid "$repeat_worker_sudo" 2>/dev/null | awk 'NR==1 {print $1}')
+if [[ -n "$repeat_worker_child" ]]; then
+  sudo kill -9 "$repeat_worker_child" 2>/dev/null || true
+else
+  sudo kill -9 "$repeat_worker_sudo" 2>/dev/null || true
+fi
+wait "$repeat_worker_sudo" 2>/dev/null || true
+wait "$repeat_lock_pid" 2>/dev/null || true
+repeat_after_crash=$(db_at_workspace "SELECT queue.state || ':' || queue.attempts FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_repeat'")
+[[ "$repeat_after_crash" == "running:1" ]]
+repeat_lease=$(db_at_workspace "SELECT queue.lease_expires_at_unix FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_repeat'")
+repeat_now=$(date +%s)
+repeat_sleep=$((repeat_lease - repeat_now + 1))
+if [[ "$repeat_sleep" -gt 0 ]]; then
+  sleep "$repeat_sleep"
+fi
 run_worker /tmp/fio-plan-worker-repetition.json
 python3 - <<'PY'
 import json
@@ -654,6 +702,12 @@ repeat_state=$(db_at_workspace "SELECT status || ':' || (SELECT status FROM goal
 [[ "$repeat_state" == "paused:blocked" ]]
 repeat_result=$(db_at_workspace "SELECT COALESCE((SELECT result->>'kind' FROM goal_plan_steps WHERE plan_id='$plan_repeat' AND seq=1),'') ")
 [[ "$repeat_result" != "project_read" ]]
+repeat_queue=$(db_at_workspace "SELECT queue.state || ':' || queue.attempts FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_repeat'")
+[[ "$repeat_queue" == "done:2" ]]
+repeat_same_job=$(db_at_workspace "SELECT job.id FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_repeat'")
+[[ "$repeat_same_job" == "$repeat_job" ]]
+repeat_audit=$(db_at_workspace "SELECT count(*) FROM tool_policy_audit WHERE goal_id='$goal_id' AND context->>'plan_id'='$plan_repeat'")
+[[ "$repeat_audit" == "0" ]]
 
 OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" python3 - <<'PY' >/tmp/fio-plan-goal-missing.json
 import http.client,json,os
@@ -713,4 +767,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"
+echo "fluxo F17 validado: extração, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte orgânico por crash/reivindicações repetidas sem avanço e isolamento"

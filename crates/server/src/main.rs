@@ -18,6 +18,7 @@ mod auth;
 mod clients;
 mod conversation;
 mod costs;
+mod delivery_projection;
 mod goal_signals;
 mod goals;
 mod integrations;
@@ -355,6 +356,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/goals/{goal_id}",
             get(goals::get_goal).patch(goals::patch_goal),
+        )
+        .route(
+            "/v1/goals/{goal_id}/delivery-projection",
+            get(delivery_projection::delivery_projection),
         )
         .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))

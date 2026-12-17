@@ -25,6 +25,7 @@ test:
     ./scripts/test_memory_flow.sh
     ./scripts/test_tool_policy_flow.sh
     ./scripts/test_delivery_links.sh
+    ./scripts/test_delivery_projection.sh
     cd web && npm run build
 
 e2e:
@@ -44,6 +45,9 @@ bench-capacity:
 
 test-delivery-links:
     ./scripts/test_delivery_links.sh
+
+test-delivery-projection:
+    ./scripts/test_delivery_projection.sh
 
 test-kvm:
     ./scripts/test_kvm_agent.sh

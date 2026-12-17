@@ -1,0 +1,68 @@
+{
+  "database": "fio_projection_test",
+  "goal_id": "711154ca-d17d-44cd-89a8-f0d7c11c32f6",
+  "runtime_checks": {
+    "projection_blocks_after_multiple_polls_initial_single_goal": 1,
+    "projection_blocks_after_adding_second_goal_and_polling": 2,
+    "projection_titles_after_second_goal": [
+      "Entrega · Validar correção offline",
+      "Entrega · Objetivo auxiliar de contagem"
+    ],
+    "composer_draft_preserved": "Rascunho que não deve sumir durante a reconciliação",
+    "composer_focus_preserved": true,
+    "injection": {
+      "script_elements_in_block": 0,
+      "injected_buttons_named_invadir": 0,
+      "literal_tags_visible": true
+    },
+    "commands": {
+      "waiting_or_event_state": ["Pausar entrega", "Cancelar entrega"],
+      "paused_state": ["Retomar entrega", "Cancelar entrega"],
+      "cancelled_state": []
+    },
+    "details": {
+      "tag": "DETAILS/SUMMARY",
+      "opened_by_enter": true,
+      "source_visible": "pedido · conversation · versão v1 · origem manual_paste · digest registrado",
+      "text_fallback_visible": true
+    },
+    "signal_update_without_reload": {
+      "before_cursor": "cursor v5.r1.sfe6ce153588…",
+      "after_cursor": "cursor v5.r1.s7c321df4246…",
+      "before_criterion": "desatualizado",
+      "after_criterion": "bloqueado",
+      "blocks_after_update": 1
+    },
+    "authentication": {
+      "unauthenticated_projection_status": 401,
+      "after_logout_blocks": 0,
+      "after_logout_source_text_visible": false
+    },
+    "zoom_200_percent": {
+      "innerWidth_css_px": 640,
+      "document_scrollWidth": 632,
+      "document_clientWidth": 632,
+      "elements_outside_viewport": 0
+    },
+    "viewport_360": {
+      "innerWidth": 360,
+      "scrollWidth": 360,
+      "overflow": false,
+      "elements_outside_viewport": 0
+    },
+    "themes_and_motion": {
+      "light_body_background": "rgb(245, 247, 251)",
+      "dark_body_background": "rgb(9, 11, 18)",
+      "reduced_motion_transition_duration": "0s",
+      "normal_transition_duration": "0.18s"
+    }
+  },
+  "contrast_measurements_light_theme_on_white": {
+    "cancel_button_fecaca": 1.45,
+    "proof_blocked_fca5a5": 1.9,
+    "proof_outdated_fde68a": 1.25,
+    "proof_proven_86efac": 1.4,
+    "proof_unknown_cbd5e1": 1.48,
+    "private_heading_bfdbfe": 1.42
+  }
+}

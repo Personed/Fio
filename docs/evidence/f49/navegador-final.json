@@ -1,0 +1,41 @@
+{
+  "private_preview_wording": {
+    "visible_text_contains": "a resposta poderá ser revisada antes de qualquer envio",
+    "send_allowed": false,
+    "passed": true
+  },
+  "light_mode_contrast": {
+    "privateStrong": {
+      "computed_color": "rgb(29, 78, 216)",
+      "contrast_vs_white": 6.7,
+      "contrast_vs_near_white_panel": 6.52
+    },
+    "provaOutdated": {
+      "computed_color": "rgb(146, 64, 14)",
+      "contrast_vs_white": 7.09,
+      "contrast_vs_near_white_panel": 6.9
+    },
+    "buttonDanger": {
+      "computed_color": "rgb(153, 27, 27)",
+      "contrast_vs_white": 8.31,
+      "contrast_vs_near_white_panel": 8.09
+    },
+    "passed": true
+  },
+  "backend_schema_negotiation": {
+    "omitted": {"schema_version": 1, "client_outdated": false},
+    "client_schema_version_0": {"schema_version": 1, "client_outdated": true},
+    "client_schema_version_1": {"schema_version": 1, "client_outdated": false},
+    "client_schema_version_2": {"schema_version": 1, "client_outdated": false},
+    "passed": true
+  },
+  "frontend_outdated_fallback_interception_test": {
+    "method": "fetch interception inside the real browser edited delivery-projection JSON to schema_version=2 and client_outdated=true, then waited for normal polling",
+    "warning": "Cliente web desatualizado para este formato. Exibindo somente a alternativa textual segura.",
+    "fallback_pre_present": true,
+    "technical_view_present": false,
+    "private_view_present": false,
+    "command_buttons_present": false,
+    "passed": true
+  }
+}

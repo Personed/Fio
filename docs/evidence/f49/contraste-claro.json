@@ -1,0 +1,46 @@
+{
+  "theme": "light",
+  "method": "computed CSS color in real Chrome; WCAG-like contrast ratio approximated against white and near-white panel background",
+  "results": {
+    "resposta-privada strong": {
+      "computed_color": "rgb(29, 78, 216)",
+      "contrast_vs_white": 6.7,
+      "contrast_vs_near_white_panel": 6.52,
+      "previous_failing_ratio_approx": 1.42,
+      "passed": true
+    },
+    ".prova-blocked": {
+      "computed_color": "rgb(153, 27, 27)",
+      "contrast_vs_white": 8.31,
+      "contrast_vs_near_white_panel": 8.09,
+      "previous_failing_ratio_approx": 1.9,
+      "passed": true
+    },
+    ".prova-outdated": {
+      "computed_color": "rgb(146, 64, 14)",
+      "contrast_vs_white": 7.09,
+      "contrast_vs_near_white_panel": 6.9,
+      "previous_failing_ratio_approx": 1.25,
+      "passed": true
+    },
+    ".prova-unknown": {
+      "computed_color": "rgb(51, 65, 85)",
+      "contrast_vs_white": 10.35,
+      "contrast_vs_near_white_panel": 10.08,
+      "previous_failing_ratio_approx": 1.48,
+      "passed": true
+    },
+    "button.danger": {
+      "computed_color": "rgb(153, 27, 27)",
+      "computed_background": "rgba(14, 165, 183, 0.1)",
+      "contrast_vs_white": 8.31,
+      "contrast_vs_near_white_panel": 8.09,
+      "previous_failing_ratio_approx": 1.45,
+      "passed": true
+    }
+  },
+  "notes": [
+    "The outdated state was reproduced by inserting a newer synthetic outdated signal into the throwaway PostgreSQL test database.",
+    "No real data was used."
+  ]
+}

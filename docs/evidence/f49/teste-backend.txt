@@ -1,0 +1,3 @@
+projeção inicial: proven · verificação específica comprovada; ainda faltam: teste funcional, revisão independente, publicação
+após novo commit: outdated · prova pertence a uma revisão ou vínculo anterior
+projeção de entrega validada: esquema, negociação de cliente desatualizado, cursor, custo, fontes, comandos tipados, prévia privada e isolamento

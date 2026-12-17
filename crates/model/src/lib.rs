@@ -776,7 +776,11 @@ fn structured_reproduction_steps(prompt: &str) -> Vec<String> {
 
 pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
     let lower = prompt.to_lowercase();
-    if lower.contains("memoria_privada_proibida") {
+    if lower.contains("memoria_privada_proibida")
+        || lower.contains("decisao_cliente_proibida")
+        || lower.contains("decisao_revogada_proibida")
+        || lower.contains("decisao_expirada_proibida")
+    {
         return "{not-json".to_string();
     }
     if lower.contains("resposta_repetitiva") {
@@ -827,6 +831,10 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
         }
         if transcription_confirmed {
             first_target.push_str("; transcrição confirmada como relato autorizado");
+        }
+        if let Some(decision) = prompt_context_after(prompt, "[decisão:") {
+            first_target.push_str("; decisão autorizada: ");
+            first_target.push_str(&decision);
         }
         if let Some(memory) = prompt_context_after(prompt, "MEMÓRIA_AUTORIZADA:") {
             first_target.push_str("; memória autorizada: ");
@@ -1132,7 +1140,7 @@ mod tests {
                 behavior: DeterministicBehavior::ValidPlan,
             },
             request_for_test(
-                "Observado: checkout falha. [fato:pull_request:PR_CONTEXTO:17|open|sha abc] [memória:memoria-checkout|MEMÓRIA_AUTORIZADA: preservar intermitência|conversation@v1]",
+                "Observado: checkout falha. [fato:pull_request:PR_CONTEXTO:17|open|sha abc] [decisão:usar somente reprodução controlada|trecho checkout intermitente|rev v2] [memória:memoria-checkout|MEMÓRIA_AUTORIZADA: preservar intermitência|conversation@v1]",
             ),
             CancellationToken::new(),
         )
@@ -1145,6 +1153,10 @@ mod tests {
             "{target}"
         );
         assert!(target.contains("PR_CONTEXTO"), "{target}");
+        assert!(
+            target.contains("decisão autorizada: usar somente reprodução controlada"),
+            "{target}"
+        );
 
         let leaked = invoke_model(
             &DeterministicAdapter {

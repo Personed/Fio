@@ -1,0 +1,4 @@
+usar somente reprodução controlada|client=|revoked=false|until=null
+VAZAMENTO_CLIENTE_PROIBIDO|client=cliente-a|revoked=false|until=null
+VAZAMENTO_REVOGADO_PROIBIDO|client=|revoked=true|until=null
+VAZAMENTO_EXPIRADO_PROIBIDO|client=|revoked=false|until=1970-01-01 00:16:40+00

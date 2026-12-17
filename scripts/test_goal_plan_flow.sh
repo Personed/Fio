@@ -198,6 +198,59 @@ PY
 status=$(api_post "/v1/projects/$project/memory/facts" "$client_memory_payload" /tmp/fio-plan-memory-client.json)
 [[ "$status" == "201" ]]
 
+decision_payload=$(python3 - <<PY
+import json
+print(json.dumps({
+ 'goal_id':'$goal_id',
+ 'approved_excerpt':'checkout falha às vezes após salvar o carrinho',
+ 'decision':'usar somente reprodução controlada',
+ 'source_revision':'revisao-humana-v1'
+}))
+PY
+)
+status=$(api_post "/v1/projects/$project/memory/decisions" "$decision_payload" /tmp/fio-plan-memory-decision.json)
+[[ "$status" == "201" ]]
+client_decision_payload=$(python3 - <<PY
+import json
+print(json.dumps({
+ 'goal_id':'$goal_id','client_key':'cliente-a',
+ 'approved_excerpt':'trecho específico do cliente',
+ 'decision':'DECISAO_CLIENTE_PROIBIDA: não entra no contexto geral',
+ 'source_revision':'revisao-humana-cliente-v1'
+}))
+PY
+)
+status=$(api_post "/v1/projects/$project/memory/decisions" "$client_decision_payload" /tmp/fio-plan-memory-decision-client.json)
+[[ "$status" == "201" ]]
+revoked_decision_payload=$(python3 - <<PY
+import json
+print(json.dumps({
+ 'goal_id':'$goal_id',
+ 'approved_excerpt':'trecho revogado',
+ 'decision':'DECISAO_REVOGADA_PROIBIDA: não entra após revogação',
+ 'source_revision':'revisao-humana-revogada-v1'
+}))
+PY
+)
+status=$(api_post "/v1/projects/$project/memory/decisions" "$revoked_decision_payload" /tmp/fio-plan-memory-decision-revoked.json)
+[[ "$status" == "201" ]]
+revoked_decision_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-memory-decision-revoked.json"))["id"])')
+status=$(api_post "/v1/memory/decisions/$revoked_decision_id/revoke" '{}' /tmp/fio-plan-memory-decision-revoke.json)
+[[ "$status" == "200" ]]
+expired_decision_payload=$(python3 - <<PY
+import json
+print(json.dumps({
+ 'goal_id':'$goal_id',
+ 'approved_excerpt':'trecho expirado',
+ 'decision':'DECISAO_EXPIRADA_PROIBIDA: não entra após vigência',
+ 'source_revision':'revisao-humana-expirada-v1',
+ 'valid_until_unix':1
+}))
+PY
+)
+status=$(api_post "/v1/projects/$project/memory/decisions" "$expired_decision_payload" /tmp/fio-plan-memory-decision-expired.json)
+[[ "$status" == "201" ]]
+
 status=$(api_post "/v1/goals/$goal_id/model-invocations" '{"idempotency_key":"plano-inferencia","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation.json)
 [[ "$status" == "201" ]]
 invocation_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation.json"))["id"])')
@@ -211,6 +264,7 @@ plan_steps=$(db_at_workspace "SELECT jsonb_typeof(plan->'steps') || ':' || jsonb
 [[ "$plan_steps" == "array:6" ]]
 plan_context_target=$(db_at_workspace "SELECT plan->'steps'->0->>'target' FROM model_invocations WHERE id='$invocation_id'")
 [[ "$plan_context_target" == *"memória autorizada: preservar condições intermitentes"* ]]
+[[ "$plan_context_target" == *"decisão autorizada: usar somente reprodução controlada"* ]]
 [[ "$plan_context_target" == *"PR_CONTEXTO"* ]]
 [[ "$plan_context_target" != *"MEMORIA_PRIVADA_PROIBIDA"* ]]
 plan_tools=$(db_at_workspace "SELECT string_agg(COALESCE(plan_steps.value->>'tool',''), ',' ORDER BY plan_steps.value->>'id') FROM model_invocations, jsonb_array_elements(plan->'steps') plan_steps WHERE id='$invocation_id'")
@@ -824,4 +878,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"
+echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de decisões/memória/fatos sem decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"

@@ -142,11 +142,11 @@ Pendente: provedor real homologado, reconciliação externa de incerteza, cancel
 
 ### F17 · [#18](https://github.com/Personed/Fio/issues/18) · PR [#89](https://github.com/Personed/Fio/pull/89)
 
-Implementado: primeira fatia backend do plano editável e próximo passo. A inferência validada de F15 passa a gerar plano tipado persistido sem prompt/raciocínio bruto. A API cria rascunho com extração determinística, ambiguidades para decisão humana, edição por revisão, histórico imutável, ativação limitada por duração/repetições, cursor persistente e fila `agent.plan_step`. O worker executa um passo por vez sem nova inferência, permite somente leitura `project.read` nesta fatia, grava espera durável, retoma por decisão humana e bloqueia/pausa quando autorização, plano ou objetivo expira.
+Implementado: primeira fatia integrada do plano editável e próximo passo. A inferência validada de F15 passa a gerar plano tipado persistido sem prompt/raciocínio bruto. A API cria rascunho com extração determinística, ambiguidades para decisão humana, edição por revisão, histórico imutável, ativação limitada por duração/repetições, cursor persistente e fila `agent.plan_step`. O worker executa um passo por vez sem nova inferência, permite somente leitura `project.read` nesta fatia, grava espera durável, retoma por decisão humana e bloqueia/pausa quando autorização, plano ou objetivo expira. A Conversa expõe seleção explícita de modelo, custo sanitizado, criação/edição/ativação do plano, cursor/passos e retomada da espera.
 
-Evidência: `just check`, `just test`, `just e2e` e `just test-kvm` passaram no commit `64c819d`. O fluxo F17 passou em PostgreSQL e KVM reais com ambiguidade resolvida, edição versionada, primeiro passo autorizado, reinício do worker, espera sem inferência, retomada humana, recusa de plano vencido, expiração por versão do objetivo e isolamento entre espaços. Evidência saneada em `docs/evidence/f17/`.
+Evidência: `just check`, `just test`, `just e2e` e `just test-kvm` passaram no commit `5bd8af5`. O fluxo backend passou em PostgreSQL e KVM reais; navegador real validou polling, custo, edição/reload, erro contextual, ativação, passos, espera sem inferência, retomada, conclusão, injeção como texto, conflito de revisão, 360 px, tema claro/escuro, reduced motion e novo rascunho após plano terminal. O teste adversarial inicial encontrou falhas de custo, contraste, visibilidade de erro e novo rascunho; todas foram corrigidas e retestadas. Evidência saneada em `docs/evidence/f17/`.
 
-Pendente: interface visual editável, perguntas interativas essenciais, retomada automática por evento nomeado, cobertura completa de repetição sem avanço, ações de escrita com políticas, integração à memória/fatos e homologação externa. A issue #18 deve permanecer aberta.
+Pendente: perguntas interativas essenciais mais completas, retomada automática por evento nomeado, cobertura completa de repetição sem avanço/ciclos dinâmicos, ações de escrita com políticas, integração à memória/fatos e homologação externa. A issue #18 deve permanecer aberta.
 
 ## CI da pilha
 
@@ -155,7 +155,7 @@ No último estado observado, os PRs #66–#89 estavam abertos na pilha; o PR #85
 ## Próximas tarefas elegíveis
 
 1. Corrigir qualquer falha de CI ou revisão na pilha #66–#89.
-2. Continuar F17 com interface editável, retomada por evento e integração das ações sob política; homologar provedor real quando houver credencial.
+2. Continuar F17 com retomada por evento, repetição/ciclos dinâmicos e integração das ações sob política; homologar provedor real quando houver credencial.
 3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.

@@ -52,6 +52,7 @@ struct TargetSnapshot {
     last_error: String,
     projects: Vec<serde_json::Value>,
     registry: Vec<serde_json::Value>,
+    grants: Vec<serde_json::Value>,
 }
 
 fn snapshot_digest(snapshot: &TargetSnapshot) -> String {
@@ -75,6 +76,7 @@ fn snapshot_digest(snapshot: &TargetSnapshot) -> String {
         "last_error": snapshot.last_error,
         "projects": snapshot.projects,
         "registry": snapshot.registry,
+        "grants": snapshot.grants,
     });
     hex::encode(sha256_hex(&canonical.to_string()))
 }
@@ -152,18 +154,77 @@ async fn load_step_snapshot(
     let mut registry = Vec::new();
     for key in tool_keys {
         let registry_row = sqlx::query(
-            "SELECT enabled, pilot_allowed, registry_revision FROM tool_registry WHERE key = $1 FOR UPDATE",
+            "SELECT capability, enabled, pilot_allowed, registry_revision FROM tool_registry WHERE key = $1 FOR UPDATE",
         )
         .bind(&key)
         .fetch_optional(&mut **tx)
         .await?;
         registry.push(serde_json::json!({
             "key": key,
+            "capability": registry_row.as_ref().map(|row| row.get::<String, _>("capability")).unwrap_or_default(),
             "enabled": registry_row.as_ref().map(|row| row.get::<bool, _>("enabled")).unwrap_or(false),
             "pilot_allowed": registry_row.as_ref().map(|row| row.get::<bool, _>("pilot_allowed")).unwrap_or(false),
             "registry_revision": registry_row.as_ref().map(|row| row.get::<i32, _>("registry_revision")).unwrap_or_default(),
             "present": registry_row.is_some(),
         }));
+    }
+    let step_tool = row.get::<Option<String>, _>("step_tool");
+    let step_capability = step_tool.as_deref().and_then(|step_tool| {
+        registry.iter().find_map(|tool| {
+            if tool.get("key").and_then(|value| value.as_str()) == Some(step_tool) {
+                tool.get("capability")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        })
+    });
+    let mut grants = Vec::new();
+    if let Some(capability) = step_capability {
+        let project_ids = project_rows
+            .iter()
+            .map(|project| project.get::<Uuid, _>("id"))
+            .collect::<Vec<_>>();
+        let grant_rows = sqlx::query(
+            "SELECT id, revision, uses_consumed, uses_allowed, max_cost_amount, currency,
+                    valid_from, valid_until,
+                    revoked_at IS NULL AS not_revoked,
+                    valid_from <= now() AS validity_started,
+                    (valid_until IS NULL OR valid_until > now()) AS validity_open
+             FROM tool_grants
+             WHERE workspace_id = $1
+               AND capability = $2
+               AND client_key = ''
+               AND (project_id IS NULL OR project_id = ANY($3))
+               AND (goal_id IS NULL OR goal_id = $4)
+             ORDER BY id
+             FOR UPDATE",
+        )
+        .bind(workspace_id)
+        .bind(&capability)
+        .bind(&project_ids)
+        .bind(goal_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        grants = grant_rows
+            .iter()
+            .map(|grant| {
+                serde_json::json!({
+                    "id": grant.get::<Uuid, _>("id"),
+                    "revision": grant.get::<i32, _>("revision"),
+                    "uses_consumed": grant.get::<i32, _>("uses_consumed"),
+                    "uses_allowed": grant.get::<i32, _>("uses_allowed"),
+                    "max_cost_amount": grant.get::<Option<i64>, _>("max_cost_amount"),
+                    "currency": grant.get::<String, _>("currency"),
+                    "valid_from": grant.get::<chrono::DateTime<chrono::Utc>, _>("valid_from").to_rfc3339(),
+                    "valid_until": grant.get::<Option<chrono::DateTime<chrono::Utc>>, _>("valid_until").map(|value| value.to_rfc3339()),
+                    "not_revoked": grant.get::<bool, _>("not_revoked"),
+                    "validity_started": grant.get::<bool, _>("validity_started"),
+                    "validity_open": grant.get::<bool, _>("validity_open"),
+                })
+            })
+            .collect();
     }
     let step_target_digest = row
         .get::<Option<String>, _>("step_target")
@@ -193,6 +254,7 @@ async fn load_step_snapshot(
         last_error: row.get("last_error"),
         projects,
         registry,
+        grants,
     }))
 }
 

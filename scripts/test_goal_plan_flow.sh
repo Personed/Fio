@@ -947,6 +947,10 @@ assert resolved['acceptance_criteria']==['relatório igual ao checkout em homolo
 assert resolved['deadline']=='sem prazo fixo; urgência significa prioridade alta', resolved
 PY
 
+# Concessão F18 individual usada para comprovar invalidação quando a permissão é removida.
+decision_grant=dddddddd-dddd-dddd-dddd-dddddddddddd
+db_at_workspace "INSERT INTO tool_grants (workspace_id, id, capability, project_id, goal_id, max_cost_amount, currency, uses_allowed, valid_until, revision, created_by_user_id) VALUES ('$workspace', '$decision_grant', 'read', '$project', '$goal_id', 1, 'USD', 5, now() + interval '1 day', 1, '$user')" >/dev/null
+
 # F19: transformar o primeiro passo do plano recém-ativado em uma decisão real de escopo.
 # A alteração direta é apenas o estado inicial controlado; a materialização, validação,
 # concorrência, aplicação única e retomada acontecem pelos contratos do servidor/fila.
@@ -1127,12 +1131,12 @@ head_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$head
 
 parts=$(decision_lookup "$plan_policy")
 permission_decision=${parts%% *}; permission_version=${parts##* }
-db_at_workspace "UPDATE tool_registry SET enabled=false WHERE key='project.read'" >/dev/null
+status=$(api_post "/v1/tool-grants/$decision_grant/revoke" '{"reason":"permissão removida para prova de invalidação"}' /tmp/fio-grant-revoke.json)
+[[ "$status" == "200" ]]
 permission_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após permissão removida"}' "$permission_version")
 status=$(respond_simple "$permission_decision" "$permission_version" "$permission_payload" /tmp/fio-decision-permission-stale.json)
 [[ "$status" == "409" ]]
 grep -q decision_stale /tmp/fio-decision-permission-stale.json
-db_at_workspace "UPDATE tool_registry SET enabled=true WHERE key='project.read'" >/dev/null
 permission_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$permission_decision'")
 [[ "$permission_state" == "superseded" ]]
 
@@ -1168,6 +1172,23 @@ duplicates={step:ids for step,ids in by_step.items() if len(ids)>1}
 assert not duplicates, duplicates
 PY
 
+parts=$(python3 - "$plan_policy" <<'PY'
+import json,sys
+rows=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
+row=next(item for item in rows if item['evidence'].get('plan_id')==sys.argv[1] and item['status']=='pending')
+print(row['id']+' '+str(row['version']))
+PY
+)
+registry_decision=${parts%% *}; registry_version=${parts##* }
+db_at_workspace "UPDATE tool_registry SET enabled=false WHERE key='project.read'" >/dev/null
+registry_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após desabilitar ferramenta"}' "$registry_version")
+status=$(api_post "/v1/decisions/$registry_decision/resolve" "$registry_payload" /tmp/fio-decision-registry-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-registry-stale.json
+db_at_workspace "UPDATE tool_registry SET enabled=true WHERE key='project.read'" >/dev/null
+registry_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$registry_decision'")
+[[ "$registry_state" == "superseded" ]]
+
 parts=$(python3 - "$plan_event_failure" <<'PY'
 import json,sys
 rows=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
@@ -1196,4 +1217,4 @@ other_decisions=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/de
 [[ "$other_decisions" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada e invalidação por HEAD/permissão/orçamento, e isolamento"
+echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada e invalidação por HEAD/concessão individual/ferramenta/orçamento, e isolamento"

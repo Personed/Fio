@@ -5,7 +5,7 @@ A área **Decisões** mostra escolhas operacionais pendentes com alternativas, r
 ## Invariantes
 
 - Toda resposta exige sessão, CSRF, versão esperada, validade vigente e digest atual do alvo.
-- O digest é recalculado imediatamente antes do efeito. Novo HEAD, orçamento reduzido, ferramenta/permissão alterada, plano/objetivo/passo alterado ou validade vencida impedem aplicação.
+- O digest é recalculado imediatamente antes do efeito. Novo HEAD, orçamento reduzido, ferramenta/permissão alterada, concessão F18 compatível revogada/expirada/consumida, plano/objetivo/passo alterado ou validade vencida impedem aplicação.
 - Duas abas concorrentes não aplicam duas respostas: a linha é bloqueada na transação e somente uma transição `pending` é aceita.
 - Se o alvo mudar, a substituta materializada substitui atomicamente pendências/adiamentos antigos do mesmo passo; nunca há duas decisões ativas para o mesmo passo.
 - Aprovação não é texto livre nem comando do modelo. O servidor só aceita uma chave presente nas alternativas persistidas.
@@ -16,4 +16,4 @@ A área **Decisões** mostra escolhas operacionais pendentes com alternativas, r
 
 ## Limitação desta fatia
 
-Ainda não existem decisões de envio com destinatário, texto exato, mídia, ambiente e custo externo; regras delimitadas salvas separadamente; invalidação por concessão individual de F18; nem aplicação a outro tipo de destino. Esses pontos continuam na issue F19.
+Ainda não existem decisões de envio com destinatário, texto exato, mídia, ambiente e custo externo; regras delimitadas salvas separadamente; nem aplicação a outro tipo de destino. Esses pontos continuam na issue F19.

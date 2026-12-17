@@ -116,13 +116,21 @@ Evidência: `just test-kvm` passou em KVM real. Agente e projeto executaram conc
 
 Pendente: pacotes/dependências completos, comandos/argumentos do contrato, importação real de repositório, código real de cliente, integração com fila/objetivos/políticas/reservas/custos e nó executor separado.
 
+### F48 · [#49](https://github.com/Personed/Fio/issues/49) · PR [#86](https://github.com/Personed/Fio/pull/86)
+
+Implementado: primeira fatia de vínculos versionados da entrega. `goal_revisions` agora guarda pedido colado, resultado esperado e origem; novas tabelas ligam clientes/contatos, fontes versionadas e critérios a múltiplas issues/PRs com SHA opcional. A API valida relacionamentos no espaço, exige pedido/resultado para entrega manual/vinculada, herda campos omitidos no PATCH e invalida provas afetadas como `outdated` sem apagar a revisão anterior. A Conversa permite colar pedido/resultado, criar ou selecionar cliente e ligar PRs.
+
+Evidência: `just test-delivery-links` passou em PostgreSQL real com clientes idempotentes, contato opcional, entrega interna, títulos homônimos em clientes/espaços distintos, contato cruzado rejeitado, referência cruzada rejeitada, dois PRs no mesmo critério, correção de vínculo, invalidação de prova e preservação da revisão anterior. `just check`, `just test` e `just e2e` passaram antes do commit `bcfde4d`. O agente de testes validou em navegador real login sintético, obrigatoriedade, cliente novo com contato, PRs 11/12, reload, três áreas, teclado, viewport 360 px, contraste do seletor, causa exata do erro e banner sem sobreposição. Capturas sanitizadas em `docs/evidence/f48/`.
+
+Pendente: superfície visual completa para correção posterior de vínculos, projeção privada F49, integração ao fluxo de prova F13 e homologação com dados/critérios reais. A issue #49 deve permanecer aberta.
+
 ## CI da pilha
 
-No último estado observado, os PRs #66–#85 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#86 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 ainda precisa ser observado. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#85.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#86.
 2. Persistir invocações de modelo, integrar fila/objetivos e ligar reservas F14 sem homologação externa simulada.
 3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
@@ -141,7 +149,7 @@ No último estado observado, os PRs #66–#85 estavam abertos na pilha; o PR #85
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

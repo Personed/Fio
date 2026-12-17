@@ -128,18 +128,26 @@ Pendente: superfície visual completa para correção posterior de vínculos, pr
 
 Implementado: primeira projeção tipada e versionada da entrega na Conversa. O endpoint `/v1/goals/{goal_id}/delivery-projection` retorna schema versionado com critérios, provas, custo agregado, bloqueio, próxima ação, comandos somente de transição, fontes versionadas, resumo técnico, prévia privada determinística sem envio e alternativa textual. Sinais receberam `seq` monotônico; o cursor combina versão/revisão/fingerprints e `since_cursor` evita atualização repetida. A interface negocia `client_schema_version`, preserva um bloco por objetivo e cai para texto seguro quando o cliente está desatualizado.
 
-Evidência: `just test-delivery-projection` passou em PostgreSQL real com falha de check, CI aprovado sem prova completa, novo commit tornando prova desatualizada, cursor igual/diferente, custos, fontes, negociação de schema e isolamento. `just check`, `just test` e `just e2e` passaram no commit `44c124b`. Navegador real validou bloco único após reconciliação, atualização sem reload, foco/rascunho preservados, injeção como texto, comandos por estado, fontes/details por teclado, zoom 200%, viewport 360 px, reduced motion, tema claro/escuro e fallback sem botões. Capturas e medições em `docs/evidence/f49/`.
+Evidência: `just test-delivery-projection` passou em PostgreSQL real com falha de check, CI aprovado sem prova completa, novo commit tornando prova desatualizada, cursor igual/diferente, custos, fontes, negociação de schema e isolamento. `just check`, `just test` e `just e2e` passaram no commit final `84ff624`; CI `verify` passou no job `154024960606`. Navegador real validou bloco único após reconciliação, atualização sem reload, foco/rascunho preservados, injeção como texto, comandos por estado, fontes/details por teclado, zoom 200%, viewport 360 px, reduced motion, tema claro/escuro e fallback sem botões. Orca real/speech-dispatcher validou critério e prévia com separação, abas acessíveis e ausência de reanúncio herdado. Capturas, fala sanitizada e medições em `docs/evidence/f49/`.
 
-Pendente: leitor de tela real, projeção transacional única orientada por eventos, projeção pública externa, envio ao cliente e integração real F13. A issue #50 deve permanecer aberta.
+Pendente: voz pt-BR real no speech-dispatcher da VM, projeção transacional única orientada por eventos, projeção pública externa, envio ao cliente e integração real F13. A issue #50 deve permanecer aberta.
+
+### F15 · [#16](https://github.com/Personed/Fio/issues/16) · PR [#88](https://github.com/Personed/Fio/pull/88)
+
+Implementado: operação durável de inferência com API autorizada, reserva `model`, trabalho `agent.model_inference`, fila PostgreSQL, worker `fio-orchestrator` em microVM Firecracker/KVM e reconciliação transacional no ledger. O payload da fila não duplica prompt; o worker revalida modelo/provedor/preço/versão antes do efeito, grava recibo sanitizado com uso/latência/custo/digests/microVM e protege reservas operacionais contra manipulação manual genérica. ADR 0003 registrado.
+
+Evidência: `just check`, `just test`, `just e2e` e `./scripts/test_model_invocation_kvm.sh` passaram no commit `661c970`. Em KVM real, sucesso liquidou custo 1 uma vez; resposta inválida ficou `uncertain` sem débito; retry explícito executou `attempt=2` em microVM distinta; mudança de configuração/objetivo expirou antes do efeito; `FIO_KVM_PATH=/dev/null` falhou sem fallback/microVM/débito. Evidência saneada em `docs/evidence/f15/`.
+
+Pendente: provedor real homologado, reconciliação externa de incerteza, cancelamento imediato de microVM em execução, contexto completo/F17 e separação física/capacidade do nó executor. A issue #16 deve permanecer aberta.
 
 ## CI da pilha
 
-No último estado observado, os PRs #66–#87 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#88 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#87.
-2. Persistir invocações de modelo, integrar fila/objetivos e ligar reservas F14 sem homologação externa simulada.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#88.
+2. Executar F17/próximo passo autorizado a partir do plano validado, sem ação automática insegura, e homologar provedor real quando houver credencial.
 3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
@@ -157,7 +165,7 @@ No último estado observado, os PRs #66–#87 estavam abertos na pilha; o PR #85
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

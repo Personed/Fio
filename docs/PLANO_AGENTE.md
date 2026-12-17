@@ -18,8 +18,8 @@ O orquestrador executa `agent.plan_step` sem chamar modelo. Nesta fatia, `projec
 
 ## Limitações conhecidas
 
-Esta é uma primeira fatia de F17. Ainda faltam a superfície visual editável, extração assistida mais completa, perguntas interativas essenciais, espera ligada automaticamente a eventos, políticas para ações de escrita, medição de repetição sem avanço em todos os ciclos e homologação com provedor/GitHub real. O adaptador dos testes é determinístico; não há homologação externa.
+Esta é uma fatia inicial de F17. A Conversa já permite gerar inferência com modelo explícito, criar rascunho, revisar extração/ambiguidades, editar intenção e passos, salvar revisão, ativar com limites e retomar espera. Ainda faltam extração assistida mais completa, perguntas interativas essenciais, espera ligada automaticamente a eventos, políticas para ações de escrita, medição de repetição sem avanço em todos os ciclos e homologação com provedor/GitHub real. O adaptador dos testes é determinístico; não há homologação externa. Durante desenvolvimento, a API segue em 4100 e a interface Vite em 4300 com proxy, conforme README; empacotamento de implantação é decisão posterior.
 
 ## Evidência
 
-`./scripts/test_goal_plan_flow.sh` cria banco e objetivo sintéticos, executa inferência real em microVM Firecracker/KVM, cria/edita/ativa plano, processa passos em workers separados, comprova espera sem nova inferência, retomada explícita, expiração por mudança do objetivo e isolamento de outro espaço. Artefatos sanitizados ficam em `docs/evidence/f17/`.
+`./scripts/test_goal_plan_flow.sh` cria banco e objetivo sintéticos, executa inferência real em microVM Firecracker/KVM, cria/edita/ativa plano, processa passos em workers separados, comprova espera sem nova inferência, retomada explícita, expiração por mudança do objetivo e isolamento de outro espaço. A navegação real complementar cobriu polling, edição/reload, erro contextual, conflito de revisão, injeção como texto, 360 px, tema claro/escuro, reduced motion e criação de novo rascunho após plano concluído. Artefatos sanitizados ficam em `docs/evidence/f17/`; os vídeos brutos permanecem fora do repositório.

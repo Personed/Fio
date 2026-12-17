@@ -1,0 +1,47 @@
+{
+  "goal_id": "7f98c1cf-02c3-4c15-8281-16560daeb674",
+  "plans": [
+    {
+      "id": "afdd00d2-4dcd-4ac5-98e4-a995ab2fe1b3",
+      "status": "completed",
+      "revision": 2,
+      "model_invocation_id": "d946f026-c1a9-42d8-8735-ce95efbe0ca8",
+      "created_at": "2026-12-17T05:03:35.871011+00:00"
+    },
+    {
+      "id": "48f4a64c-40bc-4f75-bb0e-839fe23f35c2",
+      "status": "completed",
+      "revision": 2,
+      "model_invocation_id": "ff31395a-ae97-405b-b30c-20214901cb2b",
+      "created_at": "2026-12-17T05:12:31.244056+00:00"
+    },
+    {
+      "id": "47bb38c7-ee03-4610-8369-6157ebe53056",
+      "status": "draft",
+      "revision": 1,
+      "model_invocation_id": "74241101-cfc8-46f6-b320-4e0fad0a28c4",
+      "created_at": "2026-12-17T05:30:20.317141+00:00"
+    }
+  ],
+  "model_invocations": [
+    {
+      "id": "d946f026-c1a9-42d8-8735-ce95efbe0ca8",
+      "status": "succeeded",
+      "estimated_cost_amount": 1,
+      "created_at": "2026-12-17T05:02:17.033737+00:00"
+    },
+    {
+      "id": "ff31395a-ae97-405b-b30c-20214901cb2b",
+      "status": "succeeded",
+      "estimated_cost_amount": 1,
+      "created_at": "2026-12-17T05:11:24.391515+00:00"
+    },
+    {
+      "id": "74241101-cfc8-46f6-b320-4e0fad0a28c4",
+      "status": "succeeded",
+      "estimated_cost_amount": 1,
+      "created_at": "2026-12-17T05:29:46.045217+00:00"
+    }
+  ],
+  "assertion": "o rascunho 47bb38c7-ee03-4610-8369-6157ebe53056 usa a nova inferência 74241101-cfc8-46f6-b320-4e0fad0a28c4, não as inferências dos planos concluídos"
+}

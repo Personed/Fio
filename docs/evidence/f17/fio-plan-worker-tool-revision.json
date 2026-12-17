@@ -1,0 +1,8 @@
+{
+  "outcome": "blocked",
+  "plan_id": "d75f27e8-5cf0-46ba-ac0d-dbfbad06e2ec",
+  "processed": true,
+  "reason": "revisão da ferramenta mudou; a autorização do plano expirou",
+  "step_id": "616f2dd6-6863-49c1-9a4b-d89f9cb92235",
+  "step_status": "blocked"
+}

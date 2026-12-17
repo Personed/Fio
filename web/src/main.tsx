@@ -175,6 +175,7 @@ type Plano = {
   questions: PlanoPergunta[];
   cursor: Record<string, unknown>;
   activation_notes: Record<string, unknown>;
+  tool_revisions: Record<string, number>;
   max_duration_ms: number;
   max_repetitions: number;
   created_at: string;

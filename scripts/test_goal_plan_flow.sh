@@ -297,6 +297,10 @@ status=$(api_post "/v1/goals/$goal_id/plans" "$payload_policy" /tmp/fio-plan-pol
 plan_policy=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-policy-created.json"))["id"])')
 status=$(api_post "/v1/goal-plans/$plan_policy/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-policy-active.json)
 [[ "$status" == "200" ]]
+payload_activation_disabled=$(printf '{"idempotency_key":"plano-ativacao-ferramenta-desabilitada","model_invocation_id":"%s"}' "$invocation_repeat")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_activation_disabled" /tmp/fio-plan-activation-disabled-created.json)
+[[ "$status" == "201" ]]
+plan_activation_disabled=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-activation-disabled-created.json"))["id"])')
 db_at_workspace "UPDATE tool_registry SET enabled = false WHERE key = 'project.read'" >/dev/null
 run_worker /tmp/fio-plan-worker-policy-denied.json
 python3 - <<'PY'
@@ -307,7 +311,33 @@ assert 'project.read desabilitada' in run['reason'], run
 PY
 policy_audit=$(db_at_workspace "SELECT decision || ':' || deny_reason FROM tool_policy_audit WHERE goal_id='$goal_id' AND tool_key='project.read' ORDER BY created_at DESC LIMIT 1")
 [[ "$policy_audit" == "denied:tool_disabled" ]]
+status=$(api_post "/v1/goal-plans/$plan_activation_disabled/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-activation-disabled.json)
+[[ "$status" == "409" ]]
+grep -q tool_unavailable /tmp/fio-plan-activation-disabled.json
 db_at_workspace "UPDATE tool_registry SET enabled = true WHERE key = 'project.read'" >/dev/null
+
+payload_revision=$(printf '{"idempotency_key":"plano-revisao-ferramenta","model_invocation_id":"%s"}' "$invocation_repeat")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_revision" /tmp/fio-plan-tool-revision-created.json)
+[[ "$status" == "201" ]]
+plan_tool_revision=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-tool-revision-created.json"))["id"])')
+status=$(api_post "/v1/goal-plans/$plan_tool_revision/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-tool-revision-active.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-plan-tool-revision-active.json'))
+assert plan['tool_revisions']=={'project.read': 1}, plan['tool_revisions']
+PY
+db_at_workspace "UPDATE tool_registry SET registry_revision = registry_revision + 1 WHERE key = 'project.read'" >/dev/null
+run_worker /tmp/fio-plan-worker-tool-revision.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-tool-revision.json'))
+assert run['processed'] is True and run['outcome']=='blocked', run
+assert 'autorização do plano expirou' in run['reason'], run
+PY
+revision_audit=$(db_at_workspace "SELECT decision || ':' || deny_reason || ':' || COALESCE(context->>'authorized_policy_revision','') FROM tool_policy_audit WHERE goal_id='$goal_id' AND tool_key='project.read' ORDER BY created_at DESC LIMIT 1")
+[[ "$revision_audit" == "denied:tool_revision_expired:1" ]]
+db_at_workspace "UPDATE tool_registry SET registry_revision = 1 WHERE key = 'project.read'" >/dev/null
 
 payload_repeat=$(printf '{"idempotency_key":"plano-repeticao","model_invocation_id":"%s"}' "$invocation_repeat")
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_repeat" /tmp/fio-plan-repeat-created.json)
@@ -333,4 +363,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · primeiro passo leu projeto · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, corte por contador de repetições sem avanço e isolamento"
+echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"

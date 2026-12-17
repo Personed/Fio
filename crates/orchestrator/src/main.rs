@@ -975,6 +975,7 @@ struct PlanReadAudit<'a> {
     decision: &'a str,
     deny_reason: &'a str,
     policy_revision: i32,
+    authorized_policy_revision: Option<i32>,
     result: &'a str,
     created_by_user_id: Uuid,
 }
@@ -1007,6 +1008,7 @@ async fn insert_plan_read_audit_tx(
         "reservation_present": false,
         "estimated_cost_amount": 0,
         "operation_kind": "other",
+        "authorized_policy_revision": audit.authorized_policy_revision,
     }))
     .bind(audit.created_by_user_id)
     .execute(&mut **tx)
@@ -1205,6 +1207,11 @@ async fn process_plan_claim(
                 let registry_allowed = registry.as_ref().is_some_and(|row| {
                     row.get::<bool, _>("enabled") && row.get::<bool, _>("pilot_allowed")
                 });
+                let authorized_policy_revision = plan
+                    .get::<serde_json::Value, _>("tool_revisions")
+                    .get("project.read")
+                    .and_then(|value| value.as_i64())
+                    .and_then(|value| i32::try_from(value).ok());
                 let mut audit_project_id = None;
                 let mut audit_decision = "denied";
                 let mut audit_deny = String::new();
@@ -1213,6 +1220,10 @@ async fn process_plan_claim(
                     audit_deny = "tool_disabled".into();
                     block_reason =
                         Some("ferramenta project.read desabilitada ou fora do piloto".into());
+                } else if authorized_policy_revision != Some(policy_revision) {
+                    audit_deny = "tool_revision_expired".into();
+                    block_reason =
+                        Some("revisão da ferramenta mudou; a autorização do plano expirou".into());
                 } else {
                     let project = sqlx::query(
                         "SELECT p.id, p.name, p.status AS project_status, p.sync_state, i.status AS installation_status
@@ -1268,6 +1279,7 @@ async fn process_plan_claim(
                         decision: audit_decision,
                         deny_reason: &audit_deny,
                         policy_revision,
+                        authorized_policy_revision,
                         result: audit_result,
                         created_by_user_id: plan.get::<Uuid, _>("created_by_user_id"),
                     },

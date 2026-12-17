@@ -144,9 +144,10 @@ fn extraction_json(
 async fn known_tools(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<BTreeSet<String>, StatusCode> {
-    let rows = sqlx::query("SELECT key FROM tool_registry WHERE enabled = true")
-        .fetch_all(&mut **tx)
-        .await;
+    let rows =
+        sqlx::query("SELECT key FROM tool_registry WHERE enabled = true AND pilot_allowed = true")
+            .fetch_all(&mut **tx)
+            .await;
     match rows {
         Ok(rows) => Ok(rows.iter().map(|row| row.get::<String, _>("key")).collect()),
         Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
@@ -286,6 +287,7 @@ fn plan_json(row: &sqlx::postgres::PgRow, steps: Vec<serde_json::Value>) -> serd
         "plan": row.get::<serde_json::Value, _>("plan"),
         "cursor": row.get::<serde_json::Value, _>("cursor"),
         "activation_notes": row.get::<serde_json::Value, _>("activation_notes"),
+        "tool_revisions": row.get::<serde_json::Value, _>("tool_revisions"),
         "max_duration_ms": row.get::<i64, _>("max_duration_ms"),
         "max_repetitions": row.get::<i32, _>("max_repetitions"),
         "steps": steps,
@@ -843,6 +845,53 @@ pub async fn activate_goal_plan(
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
+    let tool_keys: Vec<String> = match sqlx::query_scalar(
+        "SELECT DISTINCT tool FROM goal_plan_steps
+         WHERE workspace_id = $1 AND plan_id = $2 AND tool IS NOT NULL
+         ORDER BY tool",
+    )
+    .bind(auth.workspace_id)
+    .bind(plan_id)
+    .fetch_all(&mut *tx)
+    .await
+    {
+        Ok(keys) => keys,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let mut tool_revisions = serde_json::Map::new();
+    if !tool_keys.is_empty() {
+        let registry_rows = match sqlx::query(
+            "SELECT key, enabled, pilot_allowed, registry_revision
+             FROM tool_registry WHERE key = ANY($1)
+             ORDER BY key
+             FOR UPDATE",
+        )
+        .bind(&tool_keys)
+        .fetch_all(&mut *tx)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if registry_rows.len() != tool_keys.len()
+            || registry_rows.iter().any(|registry| {
+                !registry.get::<bool, _>("enabled") || !registry.get::<bool, _>("pilot_allowed")
+            })
+        {
+            return error(
+                StatusCode::CONFLICT,
+                "tool_unavailable",
+                "uma ferramenta do plano está ausente, desabilitada ou fora do piloto",
+            );
+        }
+        for registry in registry_rows {
+            tool_revisions.insert(
+                registry.get::<String, _>("key"),
+                serde_json::json!(registry.get::<i32, _>("registry_revision")),
+            );
+        }
+    }
+    let tool_revisions = serde_json::Value::Object(tool_revisions);
     let cursor = serde_json::json!({
         "seq": first_step.get::<i32, _>("seq"),
         "step_id": first_step.get::<Uuid, _>("id"),
@@ -853,7 +902,7 @@ pub async fn activate_goal_plan(
     let updated = sqlx::query(
         "UPDATE goal_plans
          SET status = 'active', cursor = $3, max_duration_ms = $4, max_repetitions = $5,
-             activation_notes = $7, activated_at = now(), updated_at = now()
+             activation_notes = $7, tool_revisions = $8, activated_at = now(), updated_at = now()
          WHERE workspace_id = $1 AND id = $2 AND revision = $6 AND status = 'draft'
          RETURNING *",
     )
@@ -864,6 +913,7 @@ pub async fn activate_goal_plan(
     .bind(max_repetitions)
     .bind(request.expected_revision)
     .bind(serde_json::json!({"resolution_note": resolution_note}))
+    .bind(&tool_revisions)
     .fetch_optional(&mut *tx)
     .await;
     let row = match updated {

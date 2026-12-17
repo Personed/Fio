@@ -1,3 +1,2 @@
-./scripts/test_goal_plan_flow.sh
-plano criado: 2b2b9e8f-5447-4a22-ad7f-f7e95245044a · revisão editada 2 · primeiro passo leu projeto · espera persistida sem nova inferência
-fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, corte por contador de repetições sem avanço e isolamento
+plano criado: 73955049-baf8-44e8-8fad-767b65d3692a · revisão editada 2 · primeiro passo leu projeto · espera persistida sem nova inferência
+fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento

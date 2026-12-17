@@ -120,13 +120,13 @@ Pendente: pacotes/dependências completos, comandos/argumentos do contrato, impo
 
 Implementado: primeira fatia de vínculos versionados da entrega. `goal_revisions` agora guarda pedido colado, resultado esperado e origem; novas tabelas ligam clientes/contatos, fontes versionadas e critérios a múltiplas issues/PRs com SHA opcional. A API valida relacionamentos no espaço, exige pedido/resultado para entrega manual/vinculada, herda campos omitidos no PATCH e invalida provas afetadas como `outdated` sem apagar a revisão anterior. A Conversa permite colar pedido/resultado, criar ou selecionar cliente e ligar PRs.
 
-Evidência: `just test-delivery-links` passou em PostgreSQL real com clientes idempotentes, contato opcional, entrega interna, títulos homônimos em clientes/espaços distintos, contato cruzado rejeitado, referência cruzada rejeitada, dois PRs no mesmo critério, correção de vínculo, invalidação de prova e preservação da revisão anterior. `just check`, `just test` e `just e2e` passaram antes do commit `bcfde4d`. O agente de testes validou em navegador real login sintético, obrigatoriedade, cliente novo com contato, PRs 11/12, reload, três áreas, teclado, viewport 360 px, contraste do seletor, causa exata do erro e banner sem sobreposição. Capturas sanitizadas em `docs/evidence/f48/`.
+Evidência: `just test-delivery-links` passou em PostgreSQL real com clientes idempotentes, contato opcional, entrega interna, títulos homônimos em clientes/espaços distintos, contato cruzado rejeitado, referência cruzada rejeitada, dois PRs no mesmo critério, correção de vínculo, invalidação de prova e preservação da revisão anterior. `just check`, `just test` e `just e2e` passaram no commit `da02aee`; CI do PR #86 passou (`verify`, job 153967565893). O agente de testes validou em navegador real login sintético, obrigatoriedade, cliente novo com contato, PRs 11/12, reload, três áreas, teclado, viewport 360 px, contraste do seletor, causa exata do erro e banner sem sobreposição. Capturas sanitizadas em `docs/evidence/f48/`.
 
 Pendente: superfície visual completa para correção posterior de vínculos, projeção privada F49, integração ao fluxo de prova F13 e homologação com dados/critérios reais. A issue #49 deve permanecer aberta.
 
 ## CI da pilha
 
-No último estado observado, os PRs #66–#86 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 ainda precisa ser observado. Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#86 estavam abertos na pilha; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 

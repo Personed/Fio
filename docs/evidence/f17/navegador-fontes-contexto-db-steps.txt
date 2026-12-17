@@ -1,0 +1,6 @@
+ler:observe:project.read
+propor:propose:
+validar:validate:project.read
+agir:act:project.read
+verificar:verify:project.read
+esperar:wait:

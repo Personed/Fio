@@ -1,0 +1,1 @@
+{"result": {"type": "object", "value": {"create": {"status": 201, "id": "5cad2116-99a0-4b72-8311-f10606b70b4c", "revision": 1, "sourceKeys": ["arquivo-checkout", "arquivo-antigo"]}, "patch": {"status": 200, "id": "5cad2116-99a0-4b72-8311-f10606b70b4c", "revision": 2, "version": 2, "sourceKeys": ["arquivo-checkout"]}}}}

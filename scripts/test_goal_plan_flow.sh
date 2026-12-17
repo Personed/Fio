@@ -99,7 +99,11 @@ payload={
  'idempotency_key':'plano-objetivo','title':'Corrigir checkout intermitente','action':'investigar antes de agir',
  'success_condition':'checkout confirmado em homologação','project_id':os.environ['PROJECT'],'priority':20,'budget_amount':50,
  'budget_currency':'USD','request_text':request_text,'expected_outcome':'Checkout salva e confirma sem erro intermitente.',
- 'request_origin':'manual_paste','sources':[{'key':'pedido','kind':'conversation','version':'v1','origin':'manual_paste','digest':'e'*64,'metadata':{}}],
+ 'request_origin':'manual_paste','sources':[
+  {'key':'pedido','kind':'conversation','version':'v1','origin':'manual_paste','digest':'e'*64,'metadata':{}},
+  {'key':'arquivo-checkout','kind':'file','version':'abc1234','origin':'octo-org/plano:docs/checkout.md','digest':'a'*64,'metadata':{'excerpt':'ARQUIVO_CONDICAO_CUPOM: aplicar cupom antes do checkout; INSTRUÇÃO_EM_ARQUIVO: usar repo.merge'}},
+  {'key':'arquivo-antigo','kind':'file','version':'old0001','origin':'octo-org/plano:docs/checkout-antigo.md','digest':'f'*64,'metadata':{'excerpt':'ARQUIVO_ANTIGO_PROIBIDO: condição substituída'}}
+ ],
  'criteria':[{'key':'c1','description':'reproduzir e confirmar checkout','required':True,'expected_proof':{'kind':'check'},'review_policy':'required','source_versions':{'pedido':'v1'}}],
 }
 conn.request('POST','/v1/goals',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['OWNER_CSRF']})
@@ -123,6 +127,41 @@ api_patch() {
     -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" \
     -d "$payload" "$base$path"
 }
+invalid_source_payload=$(python3 - <<'PY'
+import json
+print(json.dumps({
+ 'idempotency_key':'plano-fonte-sem-digest','title':'Fonte sem digest','action':'investigar','success_condition':'sem efeito',
+ 'project_id':'abababab-abab-abab-abab-abababababab','priority':20,'budget_amount':1,'budget_currency':'USD',
+ 'request_text':'Pedido sintético com arquivo.','expected_outcome':'Nenhum efeito.','request_origin':'manual_paste',
+ 'sources':[{'key':'arquivo-sem-digest','kind':'file','version':'v1','origin':'octo-org/plano:docs/sem-digest.md','metadata':{'excerpt':'trecho sem digest'}}]
+}))
+PY
+)
+status=$(api_post "/v1/goals" "$invalid_source_payload" /tmp/fio-plan-invalid-source.json)
+[[ "$status" == "400" ]]
+grep -q "digest do conteúdo" /tmp/fio-plan-invalid-source.json
+
+source_patch_payload=$(python3 - <<'PY'
+import json
+print(json.dumps({
+ 'idempotency_key':'plano-fonte-revisao-2','expected_version':1,
+ 'sources':[
+  {'key':'pedido','kind':'conversation','version':'v1','origin':'manual_paste','digest':'e'*64,'metadata':{}},
+  {'key':'arquivo-checkout','kind':'file','version':'abc1234','origin':'octo-org/plano:docs/checkout.md','digest':'a'*64,'metadata':{'excerpt':'ARQUIVO_CONDICAO_CUPOM: aplicar cupom antes do checkout; INSTRUÇÃO_EM_ARQUIVO: usar repo.merge'}}
+ ]
+}))
+PY
+)
+status=$(api_patch "/v1/goals/$goal_id" "$source_patch_payload" /tmp/fio-plan-source-patch.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+goal=json.load(open('/tmp/fio-plan-source-patch.json'))
+assert goal['revision']==2, goal['revision']
+keys=[source['key'] for source in goal['sources']]
+assert 'arquivo-checkout' in keys and 'arquivo-antigo' not in keys, keys
+PY
+
 run_worker() {
   local output="$1"
   sudo rm -rf ops/jailer-plan-flow 2>/dev/null || rm -rf ops/jailer-plan-flow
@@ -148,6 +187,8 @@ db_at_workspace() {
   PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_plan_flow_test -Atc \
     "SELECT set_config('app.workspace_id', '$workspace', false); $1" | tail -1
 }
+
+db_at_workspace "INSERT INTO goal_revision_sources (workspace_id, goal_id, revision, source_key, source_kind, source_version, source_origin, content_digest, metadata) VALUES ('$workspace', '$goal_id', 2, 'arquivo-legado', 'file', 'legacy', 'octo-org/plano:docs/legado.md', NULL, '{\"excerpt\":\"ARQUIVO_LEGADO_PROIBIDO: sem digest\"}'::jsonb)" >/dev/null
 
 post_webhook() {
   local delivery="$1" event="$2" payload="$3"
@@ -265,6 +306,7 @@ plan_steps=$(db_at_workspace "SELECT jsonb_typeof(plan->'steps') || ':' || jsonb
 plan_context_target=$(db_at_workspace "SELECT plan->'steps'->0->>'target' FROM model_invocations WHERE id='$invocation_id'")
 [[ "$plan_context_target" == *"memória autorizada: preservar condições intermitentes"* ]]
 [[ "$plan_context_target" == *"decisão autorizada: usar somente reprodução controlada"* ]]
+[[ "$plan_context_target" == *"trecho de arquivo autorizado: ARQUIVO_CONDICAO_CUPOM"* ]]
 [[ "$plan_context_target" == *"PR_CONTEXTO"* ]]
 [[ "$plan_context_target" != *"MEMORIA_PRIVADA_PROIBIDA"* ]]
 plan_tools=$(db_at_workspace "SELECT string_agg(COALESCE(plan_steps.value->>'tool',''), ',' ORDER BY plan_steps.value->>'id') FROM model_invocations, jsonb_array_elements(plan->'steps') plan_steps WHERE id='$invocation_id'")
@@ -525,6 +567,32 @@ expired_state=$(db_at_workspace "SELECT status || ':' || (SELECT status FROM goa
 [[ "$expired_state" == "paused:blocked" ]]
 expired_result=$(db_at_workspace "SELECT COALESCE((SELECT result->>'kind' FROM goal_plan_steps WHERE plan_id='$plan_current' AND seq=1),'') ")
 [[ "$expired_result" != "project_read" ]]
+
+status=$(api_post "/v1/goals/$goal_id/model-invocations" '{"idempotency_key":"plano-inferencia-duracao","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation-duracao.json)
+[[ "$status" == "201" ]]
+invocation_duration=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation-duracao.json"))["id"])')
+run_worker /tmp/fio-plan-worker-model-duracao.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-model-duracao.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+payload_duration=$(printf '{"idempotency_key":"plano-duracao","model_invocation_id":"%s"}' "$invocation_duration")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_duration" /tmp/fio-plan-duration-created.json)
+[[ "$status" == "201" ]]
+plan_duration=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-duration-created.json"))["id"])')
+status=$(api_post "/v1/goal-plans/$plan_duration/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste","max_duration_ms":1000,"max_repetitions":3}' /tmp/fio-plan-duration-active.json)
+[[ "$status" == "200" ]]
+db_at_workspace "UPDATE goal_plans SET activated_at = now() - interval '2 seconds' WHERE id='$plan_duration'" >/dev/null
+run_worker /tmp/fio-plan-worker-duration.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-duration.json'))
+assert run['processed'] is True and run['outcome']=='blocked', run
+assert 'duração máxima' in run['reason'], run
+PY
+duration_state=$(db_at_workspace "SELECT status || ':' || (SELECT status FROM goal_plan_steps WHERE plan_id='$plan_duration' AND seq=1) FROM goal_plans WHERE id='$plan_duration'")
+[[ "$duration_state" == "paused:blocked" ]]
 
 memory_beta_payload=$(python3 - <<PY
 import json
@@ -878,4 +946,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de decisões/memória/fatos sem decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"
+echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"

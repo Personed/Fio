@@ -742,6 +742,22 @@ fn prompt_context_after(prompt: &str, marker: &str) -> Option<String> {
     }
 }
 
+fn prompt_pipe_field(prompt: &str, section_marker: &str, field_prefix: &str) -> Option<String> {
+    let start = prompt.find(section_marker)? + section_marker.len();
+    let tail = &prompt[start..];
+    let end = tail.find(']').unwrap_or(tail.len());
+    for segment in tail[..end].split('|') {
+        let segment = segment.trim();
+        if let Some(value) = segment.strip_prefix(field_prefix) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.chars().take(120).collect());
+            }
+        }
+    }
+    None
+}
+
 fn structured_prompt_field(prompt: &str, label: &str) -> Option<String> {
     let marker = format!("{label} [");
     let start = prompt.find(&marker)? + marker.len();
@@ -780,6 +796,8 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
         || lower.contains("decisao_cliente_proibida")
         || lower.contains("decisao_revogada_proibida")
         || lower.contains("decisao_expirada_proibida")
+        || lower.contains("arquivo_antigo_proibido")
+        || lower.contains("arquivo_legado_proibido")
     {
         return "{not-json".to_string();
     }
@@ -831,6 +849,10 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
         }
         if transcription_confirmed {
             first_target.push_str("; transcrição confirmada como relato autorizado");
+        }
+        if let Some(file_excerpt) = prompt_pipe_field(prompt, "[arquivo:", "trecho ") {
+            first_target.push_str("; trecho de arquivo autorizado: ");
+            first_target.push_str(&file_excerpt);
         }
         if let Some(decision) = prompt_context_after(prompt, "[decisão:") {
             first_target.push_str("; decisão autorizada: ");
@@ -1034,6 +1056,19 @@ mod tests {
         assert!(receipt.contains("input_digest"));
     }
 
+    #[test]
+    fn plano_com_passos_acima_do_limite_e_recusado() {
+        let mut plan: ModelPlan =
+            serde_json::from_str(&valid_plan_json_for_prompt("pedido sintético")).unwrap();
+        while plan.steps.len() <= MAX_PLAN_STEPS {
+            let mut step = plan.steps[0].clone();
+            step.id = format!("passo-extra-{}", plan.steps.len());
+            plan.steps.push(step);
+        }
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        assert!(validate_plan_json(&bytes, &tools()).is_err());
+    }
+
     #[tokio::test]
     async fn relato_observado_gera_ciclo_multietapas_dependente_do_prompt() {
         let invocation = invoke_model(
@@ -1140,7 +1175,7 @@ mod tests {
                 behavior: DeterministicBehavior::ValidPlan,
             },
             request_for_test(
-                "Observado: checkout falha. [fato:pull_request:PR_CONTEXTO:17|open|sha abc] [decisão:usar somente reprodução controlada|trecho checkout intermitente|rev v2] [memória:memoria-checkout|MEMÓRIA_AUTORIZADA: preservar intermitência|conversation@v1]",
+                "Observado: checkout falha. [fato:pull_request:PR_CONTEXTO:17|open|sha abc] [arquivo:checkout-doc|origem docs/checkout.md|versão abc123|digest aabbccddeeff|trecho ARQUIVO_CONDICAO_CUPOM: aplicar cupom antes do checkout] [decisão:usar somente reprodução controlada|trecho checkout intermitente|rev v2] [memória:memoria-checkout|MEMÓRIA_AUTORIZADA: preservar intermitência|conversation@v1]",
             ),
             CancellationToken::new(),
         )
@@ -1157,6 +1192,10 @@ mod tests {
             target.contains("decisão autorizada: usar somente reprodução controlada"),
             "{target}"
         );
+        assert!(
+            target.contains("trecho de arquivo autorizado: ARQUIVO_CONDICAO_CUPOM"),
+            "{target}"
+        );
 
         let leaked = invoke_model(
             &DeterministicAdapter {
@@ -1168,6 +1207,17 @@ mod tests {
         .await
         .unwrap();
         assert!(validate_plan_json(leaked.content.as_bytes(), &tools()).is_err());
+
+        let stale_file = invoke_model(
+            &DeterministicAdapter {
+                behavior: DeterministicBehavior::ValidPlan,
+            },
+            request_for_test("Observado: checkout falha. ARQUIVO_ANTIGO_PROIBIDO"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(validate_plan_json(stale_file.content.as_bytes(), &tools()).is_err());
     }
 
     #[tokio::test]

@@ -1200,6 +1200,20 @@ fn validate_delivery_shape(
                 return Err("digest da fonte precisa ser hexadecimal de 64 caracteres".into());
             }
         }
+        if !source.metadata.is_object() || source.metadata.to_string().len() > 4_000 {
+            return Err("metadados da fonte precisam ser um objeto limitado".into());
+        }
+        if let Some(excerpt) = source.metadata.get("excerpt") {
+            let Some(excerpt) = excerpt.as_str() else {
+                return Err("trecho da fonte precisa ser texto".into());
+            };
+            if excerpt.trim().is_empty() || excerpt.chars().count() > 600 {
+                return Err("trecho da fonte precisa ter entre 1 e 600 caracteres".into());
+            }
+            if source.digest.is_none() {
+                return Err("fonte com trecho precisa de digest do conteúdo".into());
+            }
+        }
         if !source_keys.insert(source.key.clone()) {
             return Err("fonte duplicada na mesma revisão".into());
         }

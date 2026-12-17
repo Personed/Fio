@@ -1,0 +1,16 @@
+sources
+1:arquivo-antigo:old0001:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff:ARQUIVO_ANTIGO_PROIBIDO: condição substi
+1:arquivo-checkout:abc1234:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:ARQUIVO_CONDICAO_CUPOM: aplicar cupom an
+2:arquivo-checkout:abc1234:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:ARQUIVO_CONDICAO_CUPOM: aplicar cupom an
+invocation
+3d1cab60-8768-4499-be49-ab7d07a7e9ee:succeeded:attempt1
+plan
+275d3870-819f-430b-8660-891878bb5315:draft:rev1
+steps
+steps
+ler:observe:project.read
+propor:propose:
+validar:validate:project.read
+agir:act:project.read
+verificar:verify:project.read
+esperar:wait:

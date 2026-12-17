@@ -137,6 +137,7 @@ print(json.dumps({'goal_id':goal_id,'client_a':a_id,'client_b':b_id,'contact_a':
 PY
 
 goal_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-delivery-result.json"))["goal_id"])')
+echo "clientes, contatos, caso interno, títulos homônimos, fontes e dois PRs validados"
 
 # Insere prova ligada ao critério antes da correção de vínculo.
 PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_delivery_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
@@ -193,6 +194,7 @@ old_links=$(printf '%s' "$proof_row" | awk '{print $1}')
 proof_state=$(printf '%s' "$proof_row" | awk '{print $2}')
 [[ "$old_links" == "2" ]]
 [[ "$proof_state" == "outdated" ]]
+echo "correção de critério/vínculo preservou revisão anterior e invalidou prova afetada"
 
 # Segundo espaço: mesmo título permitido, mas vínculo cruzado é recusado pela API e pelo RLS.
 login test-github-user-other
@@ -233,6 +235,22 @@ PYPAYLOAD
 )
 # O projeto alvo precisa pertencer ao próprio espaço antes mesmo de avaliar o vínculo.
 [[ "$cross_status" == "400" ]]
+
+# O banco também recusa o vínculo cruzado pela chave composta/RLS, sem depender apenas da validação da API.
+if PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_delivery_test -v ON_ERROR_STOP=1 >/dev/null 2>/tmp/fio-cross-db-error <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+INSERT INTO goal_criterion_links
+(workspace_id, id, goal_id, revision, criterion_key, project_id, fact_type, fact_key, link_role, created_by_user_id)
+VALUES ('$workspace', 'ffffffff-ffff-ffff-ffff-ffffffffffff', '$goal_id', 2, 'c1', '$other_project', 'pull_request', 'pull_request:99', 'coverage', '$user');
+COMMIT;
+SQL
+then
+  echo "banco aceitou vínculo cruzado indevidamente" >&2
+  exit 1
+fi
+grep -E 'foreign key|row-level security|violates' /tmp/fio-cross-db-error >/dev/null
+echo "referência cruzada recusada na API e no banco"
 
 other_read=$(curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: fio_session=$other_session" "$base/v1/goals/$goal_id")
 [[ "$other_read" == "404" ]]

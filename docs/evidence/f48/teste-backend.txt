@@ -1,0 +1,4 @@
+clientes, contatos, caso interno, títulos homônimos, fontes e dois PRs validados
+correção de critério/vínculo preservou revisão anterior e invalidou prova afetada
+referência cruzada recusada na API e no banco
+vínculos de entrega validados: clientes, contatos, pedido, fontes, critérios, múltiplos PRs, remoção com invalidação e isolamento

@@ -14,6 +14,6 @@ Data UTC da coleta: 2026-12-17. Dados exclusivamente sintéticos. Comandos execu
 - `fluxo-principal.png`: composite do primeiro fluxo em navegador real.
 - `reteste-correcoes.png`: composite das correções de contrato, contraste e seleção de cliente.
 - `erro-sem-sobreposicao.png`: erro em fluxo normal sem cobrir “Ativar objetivo”.
-- `teste-backend.log`: saída final sanitizada do teste dedicado.
+- `teste-backend.txt`: saída final sanitizada do teste dedicado.
 
 Vídeos curtos foram usados na revisão local, mas não são versionados para evitar binários grandes; as capturas mostram os estados assertivos. F48 ainda não está totalmente encerrada: falta integrar a correção visual completa de vínculos, a projeção privada de F49 e o fluxo de prova de F13.

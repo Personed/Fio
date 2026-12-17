@@ -1,0 +1,23 @@
+# Evidência sanitizada F24 · execução inicial de projeto
+
+Data UTC da coleta: 2026-12-17. Comando completo: `just test-kvm`; a parte F24 usou `./scripts/test_kvm_project.sh reports/kvm-project`. Ambiente: Linux com `/dev/kvm`, Firecracker/Jailer v1.18.0, sondas assembly sintéticas estáticas, sem Docker, sem dados reais e sem executar as sondas no host.
+
+## Resultados principais
+
+- Agente e projeto executaram concorrentes com microVMs distintas; ambos foram destruídos.
+- `success`: código 42 e `probe-ok` dentro da microVM, com digest/HMAC validados e destruição registrada.
+- `sequence`: duas execuções usaram microVMs distintas e ambas foram destruídas.
+- `timeout`: processo em loop foi encerrado pelo timeout de parede e a microVM foi destruída.
+- `cpu`: processo terminou antes do timeout de parede ao atingir `RLIMIT_CPU`.
+- `memory`: tentativa de mmap acima do teto retornou `memory-blocked` com código 14.
+- `disk`: escrita acima de `RLIMIT_FSIZE` terminou antes do timeout de parede após `disk-start`.
+- `network`: tentativa TCP retornou `network-blocked` com código 13 porque não há dispositivo de rede.
+- `fork_saturation`: saturação controlada de processos foi contida e a microVM destruída.
+- `tamper`: payload com digest divergente foi rejeitado antes da criação.
+- Órfão intencional foi reconciliado; `/dev/null` como KVM falhou sem fallback.
+
+`summary.json` tem tempos, saídas curtas e hashes de versão. Logs completos do kernel não são versionados por não acrescentarem prova.
+
+## Limitação
+
+Não houve código real de cliente, dependências completas, integração com fila/objetivos ou reconciliação monetária. A prova é operacional de isolamento, não homologação de projeto externo.

@@ -4,6 +4,7 @@ use sha2::Sha256;
 use uuid::Uuid;
 
 pub const CONTROL_VSOCK_PORT: u32 = 1052;
+pub const PROJECT_VSOCK_PORT: u32 = 1053;
 pub const MAX_FRAME_BYTES: u32 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,46 @@ pub enum GuestFrame {
     Proposal(AgentProposal),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectWorkContext {
+    pub operation_id: Uuid,
+    pub lease_generation: u32,
+    pub workspace_opaque: String,
+    pub credential_token: String,
+    pub credential_expires_at_unix: u64,
+    pub entry_name: String,
+    pub payload_hex: String,
+    pub wall_timeout_ms: u64,
+    pub cpu_seconds: u64,
+    pub max_processes: u64,
+    pub memory_bytes: u64,
+    pub output_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectResult {
+    pub operation_id: Uuid,
+    pub lease_generation: u32,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub stdout_digest: String,
+    pub stderr_digest: String,
+    pub response_auth: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectHostFrame {
+    WorkContext(ProjectWorkContext),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectGuestFrame {
+    Result(ProjectResult),
+}
+
 pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
     let payload = serde_json::to_vec(value)?;
     let length = u32::try_from(payload.len())
@@ -89,6 +130,35 @@ pub fn compute_proposal_auth(
         summary,
         restored_from_digest,
         output_digest,
+    ]);
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    let mut mac = Hmac::<Sha256>::new_from_slice(credential_token.as_bytes())
+        .expect("HMAC aceita qualquer tamanho");
+    mac.update(&bytes);
+    hex::encode(mac.finalize().into_bytes())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectResultAuthFields {
+    pub operation_id: Uuid,
+    pub lease_generation: u32,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub stdout_digest: String,
+    pub stderr_digest: String,
+    pub truncated: bool,
+}
+
+pub fn compute_project_auth(credential_token: &str, fields: &ProjectResultAuthFields) -> String {
+    let payload = serde_json::json!([
+        "fio-project-result-v1",
+        fields.operation_id,
+        fields.lease_generation,
+        fields.exit_code,
+        fields.timed_out,
+        fields.stdout_digest,
+        fields.stderr_digest,
+        fields.truncated,
     ]);
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let mut mac = Hmac::<Sha256>::new_from_slice(credential_token.as_bytes())

@@ -424,6 +424,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fio-guest-project"
+version = "0.1.0"
+dependencies = [
+ "fio-guest-protocol",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "fio-guest-protocol"
 version = "0.1.0"
 dependencies = [

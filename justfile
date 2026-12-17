@@ -43,3 +43,4 @@ bench-capacity:
 
 test-kvm:
     ./scripts/test_kvm_agent.sh
+    ./scripts/test_kvm_project.sh

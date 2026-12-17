@@ -74,7 +74,14 @@ fn listen_vsock() -> Result<UnixStream, String> {
     if unsafe { libc::listen(socket, 1) } != 0 {
         return Err(format!("listen vsock: {}", std::io::Error::last_os_error()));
     }
-    let accepted = unsafe { libc::accept(socket, std::ptr::null_mut(), std::ptr::null_mut()) };
+    let accepted = unsafe {
+        libc::accept4(
+            socket,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            libc::SOCK_CLOEXEC,
+        )
+    };
     if accepted < 0 {
         return Err(format!("accept vsock: {}", std::io::Error::last_os_error()));
     }

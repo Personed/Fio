@@ -1,0 +1,112 @@
+{
+  "agent_project_concurrent": {
+    "distinct_microvms": true,
+    "agent_proposal": "read_first",
+    "project_exit_code": 42,
+    "agent_destroyed": true,
+    "project_destroyed": true
+  },
+  "success": {
+    "exit_code": 42,
+    "timed_out": false,
+    "stdout": "probe-ok\n",
+    "stderr": "",
+    "truncated": false,
+    "boot_config_ms": 83,
+    "channel_ms": 1251,
+    "total_ms": 1366,
+    "microvm_destroyed": true
+  },
+  "sequence": {
+    "distinct_microvms": true,
+    "first_total_ms": 1256,
+    "second_total_ms": 1480,
+    "first_destroyed": true,
+    "second_destroyed": true
+  },
+  "timeout": {
+    "exit_code": null,
+    "timed_out": true,
+    "stdout": "",
+    "stderr": "tempo limite excedido",
+    "truncated": false,
+    "boot_config_ms": 61,
+    "channel_ms": 1701,
+    "total_ms": 1795,
+    "microvm_destroyed": true
+  },
+  "cpu": {
+    "exit_code": null,
+    "timed_out": false,
+    "stdout": "",
+    "stderr": "",
+    "truncated": false,
+    "boot_config_ms": 59,
+    "channel_ms": 2168,
+    "total_ms": 2256,
+    "microvm_destroyed": true
+  },
+  "memory": {
+    "exit_code": 14,
+    "timed_out": false,
+    "stdout": "memory-blocked\n",
+    "stderr": "",
+    "truncated": false,
+    "boot_config_ms": 66,
+    "channel_ms": 1158,
+    "total_ms": 1259,
+    "microvm_destroyed": true
+  },
+  "disk": {
+    "exit_code": null,
+    "timed_out": false,
+    "stdout": "disk-start\n",
+    "stderr": "",
+    "truncated": false,
+    "boot_config_ms": 59,
+    "channel_ms": 1217,
+    "total_ms": 1305,
+    "microvm_destroyed": true
+  },
+  "network": {
+    "exit_code": 13,
+    "timed_out": false,
+    "stdout": "network-blocked\n",
+    "stderr": "",
+    "truncated": false,
+    "boot_config_ms": 60,
+    "channel_ms": 1170,
+    "total_ms": 1262,
+    "microvm_destroyed": true
+  },
+  "fork_saturation": {
+    "exit_code": null,
+    "timed_out": true,
+    "stdout": "",
+    "stderr": "tempo limite excedido",
+    "truncated": false,
+    "boot_config_ms": 60,
+    "channel_ms": 2069,
+    "total_ms": 2158,
+    "microvm_destroyed": true
+  },
+  "tamper": {
+    "reason": "configuração inválida da microVM: digest do payload diverge do contrato",
+    "rejected": true
+  },
+  "orphan_reconcile": {
+    "recovered_orphans": 1
+  },
+  "no_kvm": {
+    "failed_as_required": true,
+    "host_fallback": false
+  },
+  "versions": {
+    "firecracker": "Firecracker v1.18.0",
+    "jailer": "Jailer v1.18.0",
+    "kernel": "vmlinux-6.18.65",
+    "rootfs_sha256": "fa805b31bb0dcbec89679e7503ed95fb83fe9b7576efb1245cf6587720bd979e",
+    "guest_project_sha256": "20390e3de5fd0fe8db37119931a19524c38f178016fa5303286943f3622570ab"
+  },
+  "notes": "sondas sintéticas controladas; nenhum código de cliente real, segredo ou dado pessoal"
+}

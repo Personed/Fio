@@ -1,0 +1,48 @@
+# Execução inicial de código de projeto em Firecracker/KVM
+
+Este documento descreve a primeira implementação executável da F24. Ela usa uma microVM exclusiva por execução, separada logicamente da microVM do agente e sempre destruída antes do retorno do controle.
+
+## Componentes
+
+- `crates/guest-project`: PID 1 estático da microVM de projeto. Remove privilégios para UID/GID 65534, recebe um executável pequeno por vsock, aplica rlimits e executa o payload sem variáveis de ambiente.
+- `crates/firecracker/src/project.rs`: valida o contrato F23 e o digest do payload, cria a microVM com rede desabilitada, media o canal, confere operação/lease/digest/HMAC do resultado e destrói o ambiente.
+- `scripts/build_project_probes.sh`: monta sondas sintéticas x86-64 estáticas para saída controlada, CPU, memória, processos, rede e órfãos. Elas não são executadas no host.
+- `scripts/test_kvm_project.sh`: prova operacional real em KVM.
+
+## Isolamento aplicado nesta fatia
+
+- microVM Firecracker/KVM exclusiva, descartável e sem dispositivo de rede;
+- rootfs copiada por operação, sem montagem de diretórios do host;
+- credencial curta por operação/lease, sem credencial permanente no convidado;
+- payload limitado a 16 KiB nesta prova inicial e conferido pelo digest do contrato antes da execução;
+- processo do payload executa como `nobody`, com `env_clear`, grupo de processo próprio, `RLIMIT_CPU`, `RLIMIT_NPROC`, `RLIMIT_AS` e `RLIMIT_FSIZE`;
+- saída limitada e tratada como dado não confiável;
+- descritor do canal vsock é aberto com `CLOEXEC`, impedindo herança direta pelo payload;
+- destruição da microVM é obrigatória mesmo em timeout, erro, payload inválido ou saída inesperada.
+
+## Prova automatizada
+
+`scripts/test_kvm_project.sh` exige `/dev/kvm` real e executa:
+
+1. microVM de agente e microVM de projeto executando concorrentemente com IDs e resultados distintos;
+2. sonda `success` com saída `probe-ok` e código 42;
+3. duas execuções sucessivas com microVMs distintas;
+4. timeout de parede com destruição;
+5. limite de CPU antes do timeout de parede;
+6. tentativa de mmap acima do teto, resultando em `memory-blocked`;
+7. escrita acima do limite de arquivo, encerrada antes do timeout de parede;
+8. tentativa de conexão TCP, resultando em `network-blocked` por ausência de dispositivo de rede;
+9. saturação controlada de processos com contenção e destruição;
+10. payload cujo digest diverge do contrato, rejeitado antes da criação;
+11. órfão deixado sem destruição e reconciliado com validação de ID/cgroup;
+12. KVM inválido, rejeitado sem fallback no host.
+
+A evidência sanitizada fica em `docs/evidence/f24/`.
+
+## Limites desta fatia
+
+- O payload é um único executável pequeno; ainda não há pacotes de dependências completos, cache ou importação real de repositório.
+- Comandos e argumentos do contrato ainda não são executados; a sonda usa entrada fixa para provar o limite de execução.
+- Ainda não há integração com fila, objetivos, ferramentas tipadas, reservas F14 ou reconciliação monetária.
+- A prova usa binários sintéticos controlados, não código real de cliente. Isso demonstra o isolamento operacional, mas não homologa um projeto externo.
+- O controle e o executor ainda rodam no mesmo nó de desenvolvimento; separação física e capacidade/custos continuam pendentes.

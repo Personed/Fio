@@ -47,15 +47,25 @@ pub enum ModelError {
 pub struct PriceBook {
     pub version: String,
     pub currency: String,
+    pub usage_unit: String,
     pub input_micro_minor_per_million: u64,
     pub output_micro_minor_per_million: u64,
 }
 
 impl PriceBook {
     fn validate(&self) -> Result<(), ModelError> {
-        if self.version.trim().is_empty() || self.currency.len() != 3 {
+        let safe_unit = self
+            .usage_unit
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+        if self.version.trim().is_empty()
+            || self.currency.len() != 3
+            || self.usage_unit.is_empty()
+            || self.usage_unit.len() > 32
+            || !safe_unit
+        {
             return Err(ModelError::InvalidRequest(
-                "preço versionado e moeda são obrigatórios",
+                "preço versionado, moeda e unidade de uso são obrigatórios",
             ));
         }
         Ok(())
@@ -208,6 +218,18 @@ fn validate_response(request: &ModelRequest, response: &ModelResponse) -> Result
     if response.usage.unit.trim().is_empty() {
         return Err(ModelError::InvalidResponse("unidade de consumo ausente"));
     }
+    if response.usage.unit != request.price_book.usage_unit {
+        return Err(ModelError::InvalidResponse(
+            "unidade de consumo diverge do preço versionado",
+        ));
+    }
+    if response.usage.input_units > request.max_input_bytes as u64
+        || response.usage.output_units > request.max_output_bytes as u64
+    {
+        return Err(ModelError::InvalidResponse(
+            "consumo acima do limite do contrato",
+        ));
+    }
     Ok(())
 }
 
@@ -339,9 +361,19 @@ impl fmt::Debug for OpenAiCompatibleAdapter {
 
 impl OpenAiCompatibleAdapter {
     pub fn new(base_url: String, api_key: String) -> Result<Self, ModelError> {
-        if !base_url.starts_with("https://") || api_key.trim().is_empty() {
+        let parsed = reqwest::Url::parse(&base_url)
+            .map_err(|_| ModelError::InvalidRequest("URL do provedor real é inválida"))?;
+        if parsed.scheme() != "https" || api_key.trim().is_empty() {
             return Err(ModelError::InvalidRequest(
                 "provedor real exige HTTPS e credencial configurada",
+            ));
+        }
+        if parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(ModelError::InvalidRequest(
+                "URL do provedor não pode conter credencial ou host vazio",
             ));
         }
         let client = reqwest::Client::builder()
@@ -538,6 +570,7 @@ pub fn request_for_test(prompt: &str) -> ModelRequest {
         price_book: PriceBook {
             version: "precos-teste-2026-12-16".into(),
             currency: "USD".into(),
+            usage_unit: "token".into(),
             input_micro_minor_per_million: 100_000_000,
             output_micro_minor_per_million: 300_000_000,
         },
@@ -707,10 +740,78 @@ mod tests {
         );
     }
 
+    struct UsageOverreportAdapter;
+
+    impl ModelAdapter for UsageOverreportAdapter {
+        async fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError> {
+            Ok(ModelResponse {
+                model: request.model.clone(),
+                content: "{}".into(),
+                usage: ModelUsage {
+                    input_units: 1,
+                    output_units: 999,
+                    unit: "token".into(),
+                },
+                finish_reason: "stop".into(),
+                provider_operation_id: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn consumo_reportado_acima_do_contrato_e_recusado() {
+        let mut request = request_for_test("pedido");
+        request.max_output_bytes = 100;
+        let error = invoke_model(&UsageOverreportAdapter, request, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ModelError::InvalidResponse("consumo acima do limite do contrato")
+        );
+    }
+
+    struct WrongUnitAdapter;
+
+    impl ModelAdapter for WrongUnitAdapter {
+        async fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError> {
+            Ok(ModelResponse {
+                model: request.model.clone(),
+                content: "{}".into(),
+                usage: ModelUsage {
+                    input_units: 1,
+                    output_units: 1,
+                    unit: "second".into(),
+                },
+                finish_reason: "stop".into(),
+                provider_operation_id: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn unidade_de_consumo_divergente_e_recusada() {
+        let error = invoke_model(
+            &WrongUnitAdapter,
+            request_for_test("pedido"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            ModelError::InvalidResponse("unidade de consumo diverge do preço versionado")
+        );
+    }
+
     #[test]
     fn provedor_real_exige_https_e_credencial() {
         assert!(OpenAiCompatibleAdapter::new("http://localhost".into(), "segredo".into()).is_err());
         assert!(OpenAiCompatibleAdapter::new("https://provedor".into(), "".into()).is_err());
+        assert!(
+            OpenAiCompatibleAdapter::new("https://user:senha@provedor".into(), "segredo".into())
+                .is_err()
+        );
     }
 
     #[test]

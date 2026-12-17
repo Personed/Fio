@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+psql_bin="$(command -v psql || true)"
+[[ -n "$psql_bin" ]] || { echo "psql não encontrado" >&2; exit 1; }
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+  echo "KVM indisponível; prova real bloqueada sem fallback ao host" >&2
+  exit 2
+fi
+if [[ "$(id -u)" -ne 0 ]] && ! sudo -n true 2>/dev/null; then
+  echo "a prova com jailer exige sudo não interativo ou root" >&2
+  exit 2
+fi
+./scripts/dev_postgres.sh >/dev/null
+mkdir -p ops/firecracker
+./scripts/fetch_firecracker_assets.sh >/dev/null
+./scripts/prepare_agent_rootfs.sh >/dev/null
+: > ops/firecracker/empty-package.bin
+cargo build -q -p fio-server -p fio-orchestrator
+sudo -n -u postgres "$psql_bin" -d postgres -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<'SQL' || true
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE datname = 'fio_model_kvm_test' AND pid <> pg_backend_pid();
+DROP DATABASE IF EXISTS fio_model_kvm_test;
+CREATE DATABASE fio_model_kvm_test OWNER fio_migrator;
+SQL
+
+bind=127.0.0.1:4113
+base="http://${bind}"
+DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_model_kvm_test \
+MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_model_kvm_test \
+FIO_BIND="$bind" \
+FIO_AUTH_TEST_MODE=true \
+target/debug/fio-server >/tmp/fio-model-kvm-flow.log 2>&1 &
+server_pid=$!
+cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; sudo rm -rf ops/jailer-model-ledger 2>/dev/null || true; }
+trap cleanup EXIT
+for attempt in $(seq 1 100); do
+  curl -fsS "$base/health/ready" >/dev/null 2>&1 && break
+  sleep 0.5
+  if [[ "$attempt" == 100 ]]; then cat /tmp/fio-model-kvm-flow.log >&2; exit 1; fi
+done
+
+extract_header() { tr -d '\r' < /tmp/fio-model-kvm-headers | sed -n "s/^$1: //p" | head -1; }
+login() {
+  local code="$1"
+  curl -sS -D /tmp/fio-model-kvm-headers -o /dev/null "$base/v1/auth/github/start"
+  local location
+  location=$(extract_header location)
+  state=$(printf '%s' "$location" | sed -n 's/.*state=\([0-9a-f]\+\).*/\1/p')
+  curl -sS -D /tmp/fio-model-kvm-headers -o /dev/null \
+    -H "Cookie: fio_auth_state=$state" \
+    "$base/v1/auth/github/callback?code=$code&state=$state"
+  session_cookie=$(tr -d '\r' < /tmp/fio-model-kvm-headers | sed -n 's/^set-cookie: fio_session=\([^;]*\).*/\1/p' | head -1)
+  csrf_cookie=$(tr -d '\r' < /tmp/fio-model-kvm-headers | sed -n 's/^set-cookie: fio_csrf=\([^;]*\).*/\1/p' | head -1)
+}
+json_field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" < /tmp/fio-model-kvm-body; }
+
+login test-github-user
+owner_session="$session_cookie"; owner_csrf="$csrf_cookie"
+curl -sS -o /tmp/fio-model-kvm-body -H "Cookie: fio_session=$owner_session" "$base/v1/auth/session"
+workspace=$(json_field workspace_id)
+user=$(json_field user_id)
+project=12121212-1212-1212-1212-121212121212
+installation=34343434-3434-3434-3434-343434343434
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+INSERT INTO installations (workspace_id, id, provider, external_id, status)
+VALUES ('$workspace', '$installation', 'github', 'instalacao-modelo-kvm', 'active');
+INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
+VALUES ('$workspace', '$project', '$installation', 'repo-modelo-kvm', 'octo-org/modelo-kvm', 'ready', 'active');
+COMMIT;
+SQL
+
+create_goal() {
+  local key="$1" title="$2"
+  OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" KEY="$key" TITLE="$title" python3 - <<'PY'
+import http.client,json,os
+conn=http.client.HTTPConnection('127.0.0.1:4113')
+cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
+payload={
+ 'idempotency_key':os.environ['KEY'],'title':os.environ['TITLE'],'action':'analisar antes de agir',
+ 'success_condition':'plano válido sem execução automática','project_id':os.environ['PROJECT'],'priority':10,'budget_amount':20,
+ 'budget_currency':'USD','request_text':'Pedido sintético autorizado para planejamento.','expected_outcome':'Plano tipado e custo reconciliado.',
+ 'request_origin':'manual_paste','sources':[{'key':'pedido','kind':'conversation','version':'v1','origin':'manual_paste','digest':'d'*64,'metadata':{}}],
+ 'criteria':[{'key':'c1','description':'plano válido','required':True,'expected_proof':{'kind':'check'},'review_policy':'required','source_versions':{'pedido':'v1'}}],
+}
+conn.request('POST','/v1/goals',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['OWNER_CSRF']})
+r=conn.getresponse(); data=r.read().decode()
+if r.status != 201: raise SystemExit(f'criar objetivo: {r.status} {data}')
+print(json.loads(data)['id'])
+PY
+}
+
+create_invocation() {
+  local goal="$1" key="$2" retry_of="${3:-}"
+  OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" GOAL_ID="$goal" KEY="$key" RETRY_OF="$retry_of" python3 - <<'PY'
+import http.client,json,os
+conn=http.client.HTTPConnection('127.0.0.1:4113')
+cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
+payload={'idempotency_key':os.environ['KEY'],'selected_model':'modelo-teste-v1'}
+if os.environ.get('RETRY_OF'):
+ payload['retry_of']=os.environ['RETRY_OF']
+path=f"/v1/goals/{os.environ['GOAL_ID']}/model-invocations"
+conn.request('POST',path,body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['OWNER_CSRF']})
+r=conn.getresponse(); data=r.read().decode()
+if r.status not in (200,201): raise SystemExit(f'criar invocação: {r.status} {data}')
+body=json.loads(data)
+print(json.dumps({'id':body['id'],'attempt':body['attempt'],'status':body['status']}))
+PY
+}
+
+run_worker() {
+  local output="$1" behavior="${2:-valid}"
+  sudo rm -rf ops/jailer-model-ledger 2>/dev/null || rm -rf ops/jailer-model-ledger
+  sudo env \
+    DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_model_kvm_test \
+    FIO_CONTROL_SECRET=segredo-de-controle-sintetico-com-32bytes \
+    FIO_FC_WORKDIR=ops/jailer-model-ledger \
+    FIO_TEST_MODEL_BEHAVIOR="$behavior" \
+    RUST_LOG=warn \
+    target/debug/fio-orchestrator --once >"$output"
+}
+
+db_at_workspace() {
+  PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -Atc \
+    "SELECT set_config('app.workspace_id', '$workspace', false); $1" | tail -1
+}
+
+goal_id=$(create_goal model-kvm-goal 'Planejar correção isolada')
+create_invocation "$goal_id" kvm-inferencia-1 > /tmp/fio-model-kvm-inv1.json
+inv1=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv1.json"))["id"])')
+run_worker /tmp/fio-model-kvm-worker1.json valid
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-worker1.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+assert run['destroyed_at']>0
+PY
+status1=$(db_at_workspace "SELECT status || ':' || COALESCE(estimated_cost_amount::text,'null') || ':' || COALESCE((microvm_id IS NOT NULL)::text,'false') FROM model_invocations WHERE id='$inv1'")
+reservation1=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SELECT reservation_id FROM model_invocations WHERE id='$inv1')")
+usage1=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+job1=$(db_at_workspace "SELECT state FROM job_queue_index WHERE id=(SELECT job_id FROM model_invocations WHERE id='$inv1')")
+digest1=$(db_at_workspace "SELECT length(input_digest) || ':' || length(output_digest) FROM model_invocations WHERE id='$inv1'")
+[[ "$status1" == "succeeded:1:true" ]]
+[[ "$reservation1" == "settled" ]]
+[[ "$usage1" == "1:1" ]]
+[[ "$job1" == "done" ]]
+[[ "$digest1" == "64:64" ]]
+
+create_invocation "$goal_id" kvm-inferencia-2 > /tmp/fio-model-kvm-inv2.json
+inv2=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv2.json"))["id"])')
+run_worker /tmp/fio-model-kvm-worker2.json invalid_json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-worker2.json'))
+assert run['processed'] is True and run['outcome']=='uncertain', run
+assert run['error_kind'] in ('invalid_plan','execution_error'), run
+PY
+status2=$(db_at_workspace "SELECT status || ':' || error_kind FROM model_invocations WHERE id='$inv2'")
+reservation2=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SELECT reservation_id FROM model_invocations WHERE id='$inv2')")
+[[ "$status2" == uncertain:* ]]
+[[ "$reservation2" == "uncertain" ]]
+
+create_invocation "$goal_id" kvm-inferencia-3 "$inv2" > /tmp/fio-model-kvm-inv3.json
+attempt3=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv3.json"))["attempt"])')
+[[ "$attempt3" == "2" ]]
+run_worker /tmp/fio-model-kvm-worker3.json valid
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-worker3.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+usage_final=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$usage_final" == "2:2" ]]
+prompt_leaks=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE proposal::text LIKE '%Pedido sintético%' OR COALESCE(error_kind,'') LIKE '%Pedido sintético%'")
+[[ "$prompt_leaks" == "0" ]]
+microvm1=$(db_at_workspace "SELECT microvm_id FROM model_invocations WHERE id='$inv1'")
+microvm3=$(db_at_workspace "SELECT microvm_id FROM model_invocations WHERE id=(SELECT id FROM model_invocations WHERE operation_key='model-inference:kvm-inferencia-3')")
+[[ -n "$microvm1" && -n "$microvm3" && "$microvm1" != "$microvm3" ]]
+
+create_invocation "$goal_id" kvm-inferencia-config > /tmp/fio-model-kvm-inv4.json
+inv4=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv4.json"))["id"])')
+sudo rm -rf ops/jailer-model-ledger 2>/dev/null || rm -rf ops/jailer-model-ledger
+sudo env \
+  DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_model_kvm_test \
+  FIO_CONTROL_SECRET=segredo-de-controle-sintetico-com-32bytes \
+  FIO_FC_WORKDIR=ops/jailer-model-ledger \
+  FIO_MODEL_ALLOWED_MODELS=modelo-diverso \
+  RUST_LOG=warn \
+  target/debug/fio-orchestrator --once >/tmp/fio-model-kvm-worker4.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-worker4.json'))
+assert run['processed'] is True and run['outcome']=='rejected_before_effect', run
+assert 'lista autorizada' in run['reason'], run
+PY
+status4=$(db_at_workspace "SELECT status || ':' || error_kind FROM model_invocations WHERE id='$inv4'")
+reservation4=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SELECT reservation_id FROM model_invocations WHERE id='$inv4')")
+usage_after_config=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$status4" == "failed:authorization_expired" ]]
+[[ "$reservation4" == "released" ]]
+[[ "$usage_after_config" == "2:2" ]]
+
+create_invocation "$goal_id" kvm-inferencia-expirada > /tmp/fio-model-kvm-inv5.json
+inv5=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv5.json"))["id"])')
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+UPDATE goals SET version = version + 1 WHERE workspace_id='$workspace' AND id='$goal_id';
+COMMIT;
+SQL
+run_worker /tmp/fio-model-kvm-worker5.json valid
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-worker5.json'))
+assert run['processed'] is True and run['outcome']=='rejected_before_effect', run
+assert 'autorização expirou' in run['reason'], run
+PY
+status5=$(db_at_workspace "SELECT status || ':' || error_kind FROM model_invocations WHERE id='$inv5'")
+reservation5=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SELECT reservation_id FROM model_invocations WHERE id='$inv5')")
+usage_after_expiry=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$status5" == "failed:authorization_expired" ]]
+[[ "$reservation5" == "released" ]]
+[[ "$usage_after_expiry" == "2:2" ]]
+
+create_invocation "$goal_id" kvm-inferencia-sem-kvm > /tmp/fio-model-kvm-inv6.json
+inv6=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv6.json"))["id"])')
+sudo rm -rf ops/jailer-model-ledger 2>/dev/null || rm -rf ops/jailer-model-ledger
+sudo env \
+  DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_model_kvm_test \
+  FIO_CONTROL_SECRET=segredo-de-controle-sintetico-com-32bytes \
+  FIO_FC_WORKDIR=ops/jailer-model-ledger \
+  FIO_KVM_PATH=/dev/null \
+  RUST_LOG=warn \
+  target/debug/fio-orchestrator --once >/tmp/fio-model-kvm-worker6.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-worker6.json'))
+assert run['processed'] is True and run['outcome']=='failed_before_effect', run
+assert run['error_kind']=='executor_unavailable', run
+PY
+status6=$(db_at_workspace "SELECT status || ':' || error_kind || ':' || COALESCE((microvm_id IS NULL)::text,'true') FROM model_invocations WHERE id='$inv6'")
+reservation6=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SELECT reservation_id FROM model_invocations WHERE id='$inv6')")
+usage_after_no_kvm=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$status6" == "failed:executor_unavailable:true" ]]
+[[ "$reservation6" == "released" ]]
+[[ "$usage_after_no_kvm" == "2:2" ]]
+
+echo "sucesso: $status1 · reserva $reservation1 · uso $usage1 · fila $job1"
+echo "falha controlada: $status2 · reserva $reservation2 · nova tentativa autorizada attempt=$attempt3"
+echo "inferência KVM validada: fila durável, microVM descartada, recibo sanitizado, custo liquidado uma vez, incerteza preservada, retry autorizado, microVMs distintas, expiração de configuração e expiração por mudança do objetivo e recusa sem KVM"

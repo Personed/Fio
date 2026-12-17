@@ -1,0 +1,6 @@
+{
+  "detail": "KVM indisponível ou sem permissão de acesso: /dev/null não é o dispositivo KVM esperado",
+  "error_kind": "executor_unavailable",
+  "outcome": "failed_before_effect",
+  "processed": true
+}

@@ -9,6 +9,9 @@ dev:
     ./scripts/dev_postgres.sh
     cargo run -p fio-server
 
+orchestrator:
+    cargo run -p fio-orchestrator
+
 check:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
@@ -26,6 +29,7 @@ test:
     ./scripts/test_tool_policy_flow.sh
     ./scripts/test_delivery_links.sh
     ./scripts/test_delivery_projection.sh
+    ./scripts/test_model_invocation_api.sh
     cd web && npm run build
 
 e2e:
@@ -49,6 +53,13 @@ test-delivery-links:
 test-delivery-projection:
     ./scripts/test_delivery_projection.sh
 
+test-model-invocation-api:
+    ./scripts/test_model_invocation_api.sh
+
+test-model-invocation-kvm:
+    ./scripts/test_model_invocation_kvm.sh
+
 test-kvm:
     ./scripts/test_kvm_agent.sh
     ./scripts/test_kvm_project.sh
+    ./scripts/test_model_invocation_kvm.sh

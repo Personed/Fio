@@ -93,7 +93,7 @@ print(json.dumps({
   'idle_removed': idle['removed_by_inactivity'],
   'orphans_reconciled': reconcile['recovered_orphans'],
   'invalid_model_behaviors_rejected': 4,
-  'no_kvm_fallback': False,
+  'no_kvm_fallback': True,
 }, indent=2))
 PY
 

@@ -166,6 +166,7 @@ async fn run_one(
             price_book: PriceBook {
                 version: "precos-teste-2026-12-16".into(),
                 currency: "USD".into(),
+                usage_unit: "token".into(),
                 input_micro_minor_per_million: 100_000_000,
                 output_micro_minor_per_million: 300_000_000,
             },

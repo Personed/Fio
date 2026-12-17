@@ -160,7 +160,7 @@ async fn exchange_with_agent<A: ModelAdapter + Sync>(
                 let invocation = invoke_model(
                     model_adapter,
                     ProviderModelRequest {
-                        operation_id: Uuid::new_v4(),
+                        operation_id: context.operation_id,
                         model,
                         prompt,
                         max_input_bytes: 8 * 1024,

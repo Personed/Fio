@@ -90,11 +90,11 @@ VALUES
  ('$workspace', '$installation', '9101', 'octo-org', 'motor', 'octo-org/motor', 'main'),
  ('$workspace', '$installation', '9102', 'octo-org', 'aplicativo', 'octo-org/aplicativo', 'main'),
  ('$workspace', '$installation', '9103', 'octo-org', 'alheio', 'octo-org/alheio', 'main');
-INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
+INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status, head_sha)
 VALUES
- ('$workspace', '$project_motor', '$installation', '9101', 'octo-org/motor', 'ready', 'active'),
- ('$workspace', '$project_app', '$installation', '9102', 'octo-org/aplicativo', 'ready', 'active'),
- ('$workspace', '$project_other', '$installation', '9103', 'octo-org/alheio', 'ready', 'active');
+ ('$workspace', '$project_motor', '$installation', '9101', 'octo-org/motor', 'ready', 'active', 'head-motor-1'),
+ ('$workspace', '$project_app', '$installation', '9102', 'octo-org/aplicativo', 'ready', 'active', 'head-app-1'),
+ ('$workspace', '$project_other', '$installation', '9103', 'octo-org/alheio', 'ready', 'active', 'head-other-1');
 COMMIT;
 SQL
 
@@ -114,6 +114,8 @@ create_goal /tmp/fio-dependency-predecessor.json dep-motor 'Motor com busca corr
 predecessor=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-predecessor.json"))["id"])')
 create_goal /tmp/fio-dependency-dependent.json dep-app 'Aplicativo aguardando motor' "$project_app" uso "{\"type\":\"event\",\"event\":\"goal_dependency\",\"predecessor_goal_id\":\"$predecessor\",\"criterion_key\":\"correcao\"}"
 dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-dependent.json"))["id"])')
+create_goal /tmp/fio-dependency-dependent-b.json dep-app-b 'Aplicativo cliente B aguardando motor' "$project_app" uso "{\"type\":\"event\",\"event\":\"goal_dependency\",\"predecessor_goal_id\":\"$predecessor\",\"criterion_key\":\"correcao\"}"
+dependent_b=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-dependent-b.json"))["id"])')
 create_goal /tmp/fio-dependency-stale.json dep-stale 'Aplicativo com escolha vencida' "$project_app" uso "{\"type\":\"event\",\"event\":\"goal_dependency\",\"predecessor_goal_id\":\"$predecessor\",\"criterion_key\":\"correcao\"}"
 stale_dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-stale.json"))["id"])')
 create_goal /tmp/fio-dependency-stable.json dep-stable 'Aplicativo usando estável' "$project_app" uso "{\"type\":\"event\",\"event\":\"goal_dependency\",\"predecessor_goal_id\":\"$predecessor\",\"criterion_key\":\"correcao\"}"
@@ -137,9 +139,13 @@ assert row['expected_revision']==1, row
 assert row['release_condition']=={'result':'proven','revision':'exact'}, row
 assert row['fact_scope']['signal_types']==['github.check_run'], row
 assert row['revision_vector']['application_protocol']=='goal-dependency-v1', row
+assert row['revision_vector']['applications']['predecessor'][0]['head_sha']=='head-motor-1', row
+assert row['revision_vector']['applications']['dependent'][0]['head_sha']=='head-app-1', row
 PY
 status=$(api_post "/v1/goals/$dependent/dependencies" "$dep_payload" /tmp/fio-dependency-repeat.json)
 [[ "$status" == "200" ]]
+status=$(api_post "/v1/goals/$dependent_b/dependencies" "$dep_payload" /tmp/fio-dependency-created-b.json)
+[[ "$status" == "201" ]]
 conflict_payload=$(python3 - "$predecessor" "$project_motor" <<'PY'
 import json,sys
 print(json.dumps({'predecessor_goal_id':sys.argv[1],'criterion_key':'correcao','fact_scope':{'signal_types':['github.check_run'],'project_ids':[sys.argv[2]]},'release_mode':'use_stable'}))
@@ -224,11 +230,13 @@ post_webhook dependency-check-success check_run "$payload"
 dependent_state=''
 for attempt in $(seq 1 30); do
   dependent_state=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$dependent'")
-  [[ "$dependent_state" == "ready:2" ]] && break
+  dependent_b_state=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$dependent_b'")
+  [[ "$dependent_state" == "ready:2" && "$dependent_b_state" == "ready:2" ]] && break
   sleep 0.5
 done
 [[ "$dependent_state" == "ready:2" ]]
-kill "$server_pid" >/dev/null 2>&1 || true
+[[ "$dependent_b_state" == "ready:2" ]]
+kill -9 "$server_pid" >/dev/null 2>&1 || true
 wait "$server_pid" >/dev/null 2>&1 || true
 DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_goal_dependency_test MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_goal_dependency_test FIO_BIND="$bind" FIO_AUTH_TEST_MODE=true FIO_GITHUB_TEST_MODE=true target/debug/fio-server >/tmp/fio-dependency-server-restart.log 2>&1 &
 server_pid=$!
@@ -245,8 +253,8 @@ stale_state=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE i
 [[ "$stale_state" == "waiting_event:1" ]]
 other_state=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$other_goal'")
 [[ "$other_state" == "waiting_event:1" ]]
-release_count=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$dependent' AND event_type='released'")
-[[ "$release_count" == "1" ]]
+release_count=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id IN ('$dependent','$dependent_b') AND event_type='released'")
+[[ "$release_count" == "2" ]]
 reject_count=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$stale_dependent' AND event_type='rejected'")
 [[ "$reject_count" == "1" ]]
 stable_final=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$stable_dependent'")
@@ -272,6 +280,67 @@ assert released[0]['payload']['model_invocations']==0, released
 assert released[0]['payload']['revision_vector']['service_revision'], released
 PY
 
+create_goal /tmp/fio-dependency-revoked-predecessor.json dep-revoked-predecessor 'Motor com acesso revogado' "$project_motor" correcao '{"type":"event","event":"github.check_run","project_id":"11111111-1111-1111-1111-111111111111","check_name":"motor-tests","sha":"def222","criterion_key":"correcao"}'
+revoked_predecessor=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-revoked-predecessor.json"))["id"])')
+create_goal /tmp/fio-dependency-revoked-dependent.json dep-revoked-dependent 'Aplicativo com acesso revogado' "$project_app" uso "{\"type\":\"event\",\"event\":\"goal_dependency\",\"predecessor_goal_id\":\"$revoked_predecessor\",\"criterion_key\":\"correcao\"}"
+revoked_dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-revoked-dependent.json"))["id"])')
+create_goal /tmp/fio-dependency-safe-predecessor.json dep-safe-predecessor 'Aplicativo base independente' "$project_app" uso '{"type":"event","event":"github.check_run","project_id":"22222222-2222-2222-2222-222222222222","check_name":"app-tests","sha":"aaa222","criterion_key":"uso"}'
+safe_predecessor=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-safe-predecessor.json"))["id"])')
+create_goal /tmp/fio-dependency-safe-dependent.json dep-safe-dependent 'Aplicativo independente aguardando' "$project_app" uso "{\"type\":\"event\",\"event\":\"goal_dependency\",\"predecessor_goal_id\":\"$safe_predecessor\",\"criterion_key\":\"uso\"}"
+safe_dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-safe-dependent.json"))["id"])')
+safe_payload=$(python3 - "$safe_predecessor" "$project_app" <<'PY'
+import json,sys
+print(json.dumps({'predecessor_goal_id':sys.argv[1],'criterion_key':'uso','fact_scope':{'signal_types':['github.check_run'],'project_ids':[sys.argv[2]]},'release_mode':'wait_fix'}))
+PY
+)
+status=$(api_post "/v1/goals/$safe_dependent/dependencies" "$safe_payload" /tmp/fio-dependency-safe-created.json)
+[[ "$status" == "201" ]]
+
+revoked_payload=$(python3 - "$revoked_predecessor" "$project_motor" <<'PY'
+import json,sys
+print(json.dumps({'predecessor_goal_id':sys.argv[1],'criterion_key':'correcao','fact_scope':{'signal_types':['github.check_run'],'project_ids':[sys.argv[2]]},'release_mode':'wait_fix'}))
+PY
+)
+status=$(api_post "/v1/goals/$revoked_dependent/dependencies" "$revoked_payload" /tmp/fio-dependency-revoked-created.json)
+[[ "$status" == "201" ]]
+remove_payload='{"action":"removed","installation":{"id":991001},"repositories_removed":[{"id":9103,"name":"alheio","full_name":"octo-org/alheio","default_branch":"main"},{"id":9101,"name":"motor","full_name":"octo-org/motor","default_branch":"main"}]}'
+post_webhook dependency-repository-removed installation_repositories "$remove_payload"
+removed_status=''
+for attempt in $(seq 1 30); do
+  removed_status=$(db_at_workspace "SELECT status || ':' || version FROM dependencies WHERE dependent_goal_id='$revoked_dependent'")
+  [[ "$removed_status" == "removed:2" ]] && break
+  sleep 0.5
+done
+[[ "$removed_status" == "removed:2" ]]
+removed_events=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$revoked_dependent' AND event_type='removed'")
+[[ "$removed_events" == "1" ]]
+post_webhook dependency-repository-removed installation_repositories "$remove_payload"
+sleep 1
+removed_events=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$revoked_dependent' AND event_type='removed'")
+[[ "$removed_events" == "1" ]]
+revoked_check='{"action":"completed","installation":{"id":991001},"repository":{"id":9101,"name":"motor","full_name":"octo-org/motor","default_branch":"main"},"check_run":{"name":"motor-tests","status":"completed","conclusion":"success","head_sha":"def222","updated_at":"2026-01-03T00:20:00Z","details_url":"https://example.test/checks/motor-revogado"}}'
+post_webhook dependency-check-after-revoke check_run "$revoked_check"
+sleep 1
+revoked_state=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$revoked_dependent'")
+[[ "$revoked_state" == "waiting_event:1" ]]
+revoked_releases=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$revoked_dependent' AND event_type='released'")
+[[ "$revoked_releases" == "0" ]]
+active_count=$(db_at_workspace "SELECT count(*) FROM dependencies WHERE dependent_goal_id='$safe_dependent' AND status='active'")
+[[ "$active_count" == "1" ]]
+removed_original=$(db_at_workspace "SELECT status FROM dependencies WHERE dependent_goal_id='$dependent'")
+[[ "$removed_original" == "removed" ]]
+original_state=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$dependent'")
+[[ "$original_state" == "ready:2" ]]
+status=$(api_get "/v1/goals/$revoked_dependent/dependencies" /tmp/fio-dependency-revoked-list.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+body=json.load(open('/tmp/fio-dependency-revoked-list.json'))
+assert body['dependencies'][0]['status']=='removed', body
+assert any(event['event_type']=='removed' for event in body['events']), body
+assert not any(event['event_type']=='released' for event in body['events']), body
+PY
+
 login test-github-user-other
 other_session="$session_cookie"
 code=$(curl -sS -o /tmp/fio-dependency-other-workspace.json -w '%{http_code}' -H "Cookie: fio_session=$other_session" "$base/v1/goals/$dependent/dependencies")
@@ -285,4 +354,4 @@ assert body['events']==[], body
 PY
 fi
 
-echo "dependências F20 validadas: vínculo versionado com escopo/condição/vetor, idempotência, conflito, ciclo/self inclusive em corrida e escopo inválido, prova compatível acordando somente dependente elegível, revisão vencida recusada, caminho use_stable preservando versão e registrando correção, reinício com evento repetido deduplicado, projeto alheio inalterado e isolamento"
+echo "dependências F20 validadas: vínculo versionado com escopo/condição/vetor, idempotência, conflito, ciclo/self inclusive em corrida e escopo inválido, prova compatível acordando dois dependentes elegíveis sem transferência, revisão vencida recusada, caminho use_stable preservando versão e registrando correção, queda abrupta/reinício com evento repetido deduplicado, remoção por acesso revogado sem retomada posterior, projeto alheio inalterado e isolamento"

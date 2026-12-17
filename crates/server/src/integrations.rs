@@ -1353,6 +1353,13 @@ async fn persist_normalized_github_event(
     let repository_external_id = raw_payload
         .get("repository")
         .and_then(|repository| repository.get("id"))
+        .or_else(|| {
+            raw_payload
+                .get("repositories_removed")
+                .and_then(|repositories| repositories.as_array())
+                .and_then(|repositories| repositories.first())
+                .and_then(|repository| repository.get("id"))
+        })
         .and_then(|id| {
             id.as_u64()
                 .map(|value| value.to_string())
@@ -1531,14 +1538,67 @@ async fn persist_normalized_github_event(
                 installation_id,
             )
             .await?;
+            crate::goal_dependencies::remove_dependencies_for_project_access_tx(
+                &mut tx,
+                workspace_id,
+                installation_id,
+                None,
+            )
+            .await?;
         }
-        ("installation_repositories", Some("removed"))
-        | ("repository", Some("removed" | "privatized" | "private")) => {
+        ("installation_repositories", Some("removed")) => {
+            let removed_repositories = raw_payload
+                .get("repositories_removed")
+                .and_then(|value| value.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for repository in removed_repositories {
+                let Some(external_id) = repository.get("id").and_then(|id| {
+                    id.as_u64()
+                        .map(|value| value.to_string())
+                        .or_else(|| id.as_str().map(str::to_string))
+                }) else {
+                    continue;
+                };
+                let removed_project_id = sqlx::query(
+                    "SELECT p.id FROM projects p
+                     WHERE p.workspace_id = $1 AND p.installation_id = $2 AND p.external_id = $3",
+                )
+                .bind(workspace_id)
+                .bind(installation_id)
+                .bind(external_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(|row| row.get::<Uuid, _>("id"));
+                crate::project_facts::revoke_project_facts_in_tx(
+                    &mut tx,
+                    workspace_id,
+                    removed_project_id,
+                    installation_id,
+                )
+                .await?;
+                crate::goal_dependencies::remove_dependencies_for_project_access_tx(
+                    &mut tx,
+                    workspace_id,
+                    installation_id,
+                    removed_project_id,
+                )
+                .await?;
+            }
+        }
+        ("repository", Some("removed" | "privatized" | "private")) => {
             crate::project_facts::revoke_project_facts_in_tx(
                 &mut tx,
                 workspace_id,
                 repository_id,
                 installation_id,
+            )
+            .await?;
+            crate::goal_dependencies::remove_dependencies_for_project_access_tx(
+                &mut tx,
+                workspace_id,
+                installation_id,
+                repository_id,
             )
             .await?;
         }

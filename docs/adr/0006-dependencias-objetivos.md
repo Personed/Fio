@@ -12,11 +12,12 @@ F20 precisa retomar entregas entre projetos sem transferir fatos, mensagens, dec
 - `wait_fix` mantém o dependente em espera até prova compatível. Prova na revisão errada é rejeitada e registrada. Prova repetida não repete efeito.
 - `use_stable` é uma escolha autenticada do dono ao criar o vínculo: se o dependente estiver esperando esse predecessor/critério, a escolha é aplicada uma vez, o objetivo sai da espera preservando a versão atual e a correção futura compatível é registrada para a próxima entrega sem mudar novamente o estado atual.
 - A retomada atualiza somente o objetivo dependente elegível, na mesma transação da prova, sem chamada de modelo. Projeto sem vínculo não é alterado.
+- Revogação de instalação/repositório marca vínculos ativos afetados como `removed`, incrementa versão e grava evento idempotente. O vínculo não é apagado; fatos posteriores não retomam o dependente. Vínculos que não tocam o projeto revogado permanecem ativos.
 
 ## Consequências
 
-- A primeira fatia cobre vínculos, prevenção de ciclos, idempotência, escopo de fatos, revisão exata, dois modos iniciais e continuidade após reinício/repetição.
-- Ainda não há interface visual de vínculos, remoção automática por revogação de acesso, avaliação retroativa de prova recebida antes do vínculo, fluxo completo de nova falha/correção em múltiplas revisões nem propagação de correção comum por clientes.
+- A primeira fatia cobre vínculos, prevenção de ciclos, idempotência, escopo de fatos, revisão exata, dois modos iniciais, continuidade após queda/reinício/repetição e remoção durável do vínculo quando o acesso ao projeto é revogado.
+- Ainda não há interface visual de vínculos, integração com passos/planos do agente, avaliação retroativa de prova recebida antes do vínculo, fluxo completo de nova falha/correção em múltiplas revisões nem propagação de correção comum por clientes.
 - O vetor de revisão é um marcador estático de serviço/protocolo nesta fatia; versões operacionais detalhadas por aplicativo/cliente continuam pendentes.
 - Nenhuma mensagem, decisão ou permissão é transferida entre projetos ou clientes.
 

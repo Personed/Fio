@@ -224,6 +224,87 @@ async fn apply_use_stable_choice_tx(
     Ok(())
 }
 
+pub async fn remove_dependencies_for_project_access_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    installation_id: Uuid,
+    project_id: Option<Uuid>,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("goal-dependencies:{workspace_id}"))
+        .execute(&mut **tx)
+        .await?;
+    let rows = sqlx::query(
+        "SELECT d.*, p.id AS revoked_project_id
+         FROM dependencies d
+         JOIN projects p
+           ON p.workspace_id = d.workspace_id
+          AND p.installation_id = $2
+         WHERE d.workspace_id = $1
+           AND d.status = 'active'
+           AND ($3::uuid IS NULL OR p.id = $3)
+           AND (
+             d.fact_scope->'project_ids' ? p.id::text
+             OR EXISTS (
+               SELECT 1 FROM goal_projects gp
+               WHERE gp.workspace_id = d.workspace_id
+                 AND gp.project_id = p.id
+                 AND (gp.goal_id = d.predecessor_goal_id OR gp.goal_id = d.dependent_goal_id)
+             )
+           )
+         ORDER BY d.created_at, d.dependent_goal_id
+         FOR UPDATE OF d",
+    )
+    .bind(workspace_id)
+    .bind(installation_id)
+    .bind(project_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut removed = 0_u64;
+    for row in rows {
+        let predecessor_goal_id = row.get::<Uuid, _>("predecessor_goal_id");
+        let dependent_goal_id = row.get::<Uuid, _>("dependent_goal_id");
+        let criterion_key = row.get::<String, _>("criterion_key");
+        let revoked_project_id = row.get::<Uuid, _>("revoked_project_id");
+        let event_key = format!("access-revoked:{installation_id}:{revoked_project_id}");
+        let updated = sqlx::query(
+            "UPDATE dependencies
+             SET status = 'removed', version = version + 1, updated_at = now()
+             WHERE workspace_id = $1 AND predecessor_goal_id = $2 AND dependent_goal_id = $3
+               AND criterion_key = $4 AND status = 'active'",
+        )
+        .bind(workspace_id)
+        .bind(predecessor_goal_id)
+        .bind(dependent_goal_id)
+        .bind(&criterion_key)
+        .execute(&mut **tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            continue;
+        }
+        removed += 1;
+        insert_dependency_event(
+            tx,
+            workspace_id,
+            predecessor_goal_id,
+            dependent_goal_id,
+            &criterion_key,
+            &event_key,
+            "removed",
+            "vínculo removido porque o acesso ao projeto foi revogado; fatos futuros não retomam o dependente",
+            serde_json::json!({
+                "installation_id": installation_id,
+                "revoked_project_id": revoked_project_id,
+                "fact_scope": row.get::<serde_json::Value, _>("fact_scope"),
+                "revision_vector": row.get::<serde_json::Value, _>("revision_vector"),
+                "model_invocations": 0,
+            }),
+        )
+        .await?;
+    }
+    Ok(removed)
+}
+
 pub async fn create_goal_dependency(
     State(state): State<AppState>,
     Path(dependent_goal_id): Path<Uuid>,
@@ -409,10 +490,63 @@ pub async fn create_goal_dependency(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 
+    let dependent_revision = sqlx::query_scalar::<_, i32>(
+        "SELECT COALESCE(max(revision), 0) FROM goal_revisions
+         WHERE workspace_id = $1 AND goal_id = $2",
+    )
+    .bind(auth.workspace_id)
+    .bind(dependent_goal_id)
+    .fetch_one(&mut *tx)
+    .await;
+    let Ok(dependent_revision) = dependent_revision else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let project_rows = sqlx::query(
+        "SELECT gp.goal_id, gp.revision, gp.project_id, p.head_sha
+         FROM goal_projects gp
+         JOIN projects p
+           ON p.workspace_id = gp.workspace_id
+          AND p.id = gp.project_id
+         JOIN LATERAL (
+           SELECT max(r.revision) AS revision
+           FROM goal_revisions r
+           WHERE r.workspace_id = gp.workspace_id AND r.goal_id = gp.goal_id
+         ) current ON current.revision = gp.revision
+         WHERE gp.workspace_id = $1 AND gp.goal_id IN ($2, $3)
+         ORDER BY gp.goal_id, gp.project_id",
+    )
+    .bind(auth.workspace_id)
+    .bind(request.predecessor_goal_id)
+    .bind(dependent_goal_id)
+    .fetch_all(&mut *tx)
+    .await;
+    let Ok(project_rows) = project_rows else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let mut predecessor_projects = Vec::new();
+    let mut dependent_projects = Vec::new();
+    for row in project_rows {
+        let item = serde_json::json!({
+            "project_id": row.get::<Uuid, _>("project_id"),
+            "goal_revision": row.get::<i32, _>("revision"),
+            "head_sha": row.get::<Option<String>, _>("head_sha"),
+        });
+        if row.get::<Uuid, _>("goal_id") == request.predecessor_goal_id {
+            predecessor_projects.push(item);
+        } else {
+            dependent_projects.push(item);
+        }
+    }
     let revision_vector = serde_json::json!({
         "service": "fio-server",
         "service_revision": SERVICE_REVISION,
         "application_protocol": "goal-dependency-v1",
+        "predecessor_goal_revision": expected_revision,
+        "dependent_goal_revision": dependent_revision,
+        "applications": {
+            "predecessor": predecessor_projects,
+            "dependent": dependent_projects,
+        },
     });
     let release_condition = serde_json::json!({"result": "proven", "revision": "exact"});
     let inserted = sqlx::query(

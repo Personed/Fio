@@ -145,6 +145,18 @@ button.danger { border-color: rgba(248,113,113,.55); color: #fecaca; }
   background: rgba(103,232,249,.06);
   overflow-wrap: anywhere;
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .mensagem.sistema { border-color: rgba(167,139,250,.25); background: rgba(167,139,250,.08); }
 .mensagem p { margin: .3rem 0 0; color: #e2e8f0; }
 .composer, .objetivo-form {

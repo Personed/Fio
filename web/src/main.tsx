@@ -179,10 +179,13 @@ function BlocoEntrega({
     comando.kind === 'goal_transition' && ['pause', 'resume', 'cancel'].includes(comando.transition)
   ));
   return (
-    <article className="mensagem sistema bloco-entrega" aria-live="polite">
+    <article className="mensagem sistema bloco-entrega">
+      <div className="sr-only" aria-live="polite">
+        Entrega {projecao.title}: {projecao.situation}. Próxima ação: {projecao.next_action}.
+      </div>
       <header className="bloco-topo">
         <div>
-          <strong>Entrega · {projecao.title}</strong>
+          <strong>{`Entrega · ${projecao.title}. `}</strong>
           <span>{projecao.situation} · revisão {projecao.revision} · versão {projecao.version}</span>
         </div>
         <span className="cursor-projecao">cursor {projecao.cursor.slice(0, 18)}…</span>
@@ -194,10 +197,15 @@ function BlocoEntrega({
         </div>
       ) : (
         <>
-          <div className="visor-projecao" role="group" aria-label="Visão da projeção">
-            <button type="button" aria-pressed={visao === 'tecnica'} onClick={() => setVisao('tecnica')}>Visão técnica</button>
-            <button type="button" aria-pressed={visao === 'privada'} onClick={() => setVisao('privada')}>Resposta privada</button>
+          <div className="visor-projecao" role="tablist" aria-label="Visão da projeção">
+            <button type="button" role="tab" id={`aba-tecnica-${objetivo.id}`} aria-selected={visao === 'tecnica'} aria-controls={`painel-projecao-${objetivo.id}`} onClick={() => setVisao('tecnica')}>Visão técnica</button>
+            <button type="button" role="tab" id={`aba-privada-${objetivo.id}`} aria-selected={visao === 'privada'} aria-controls={`painel-projecao-${objetivo.id}`} onClick={() => setVisao('privada')}>Resposta privada</button>
           </div>
+          <div
+            role="tabpanel"
+            id={`painel-projecao-${objetivo.id}`}
+            aria-labelledby={visao === 'tecnica' ? `aba-tecnica-${objetivo.id}` : `aba-privada-${objetivo.id}`}
+          >
           {visao === 'tecnica' ? (
             <div className="visao-tecnica">
               <p>{projecao.technical_summary}</p>
@@ -207,25 +215,46 @@ function BlocoEntrega({
                 {projecao.blocker ? <div><dt>Bloqueio</dt><dd>{projecao.blocker}</dd></div> : null}
               </dl>
               <ul className="criterios-projecao">
-                {projecao.criteria.map((criterio) => (
-                  <li key={criterio.key}>
-                    <strong>{criterio.key}</strong> · <span className={`prova-${criterio.proof_state}`}>{criterio.status}</span>
-                    <p>{criterio.description}</p>
-                    <small>{criterio.proof_summary}</small>
-                    {criterio.linked_facts.length > 0 && (
-                      <small>Referências: {criterio.linked_facts.map((fato) => `${fato.fact_key}${fato.sha ? `@${fato.sha.slice(0, 7)}` : ''}`).join(', ')}</small>
-                    )}
-                  </li>
-                ))}
+                {projecao.criteria.map((criterio) => {
+                  const referencias = criterio.linked_facts
+                    .map((fato) => `${fato.fact_key}${fato.sha ? `@${fato.sha.slice(0, 7)}` : ''}`)
+                    .join(', ');
+                  const descricaoAcessivel = [
+                    `${criterio.key}.`,
+                    `${criterio.status}.`,
+                    criterio.description,
+                    `${criterio.proof_summary}.`,
+                    referencias ? `Referências: ${referencias}.` : '',
+                  ].filter(Boolean).join(' ');
+                  return (
+                    <li key={criterio.key}>
+                      <span className="sr-only">{descricaoAcessivel}</span>
+                      <div aria-hidden="true">
+                        <strong>{criterio.key}</strong> · <span className={`prova-${criterio.proof_state}`}>{criterio.status}</span>
+                        <p>{criterio.description}</p>
+                        <small>{criterio.proof_summary}</small>
+                        {criterio.linked_facts.length > 0 && (
+                          <small>Referências: {referencias}</small>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ) : (
             <div className="resposta-privada">
-              <strong>Prévia em linguagem simples — não enviada</strong>
-              <p>{projecao.private_preview.text}</p>
-              <small>Sem envio em M1 · gerador determinístico · sem logs, repositório, nomes internos, custos ou segredos.</small>
+              <span className="sr-only">
+                {`Prévia em linguagem simples, não enviada. ${projecao.private_preview.text} Sem envio em M1. Gerador determinístico, sem logs, repositório, nomes internos, custos ou segredos.`}
+              </span>
+              <div aria-hidden="true">
+                <strong>Prévia em linguagem simples — não enviada.</strong>
+                <p>{projecao.private_preview.text}</p>
+                <small>Sem envio em M1 · gerador determinístico · sem logs, repositório, nomes internos, custos ou segredos.</small>
+              </div>
             </div>
           )}
+          </div>
           {comandosValidos.length > 0 && (
             <div className="card-actions" aria-label="Comandos tipados da entrega">
               {comandosValidos.map((comando) => (
@@ -589,9 +618,9 @@ function App() {
       </header>
 
       <section className="statusline" aria-live="polite">
-        <span className={`status status-${saude}`}>Serviço: {saude === 'pronto' || saude === 'expirado' ? 'pronto' : saude === 'erro' ? 'erro' : 'verificando'}</span>
-        {saude === 'expirado' && <span className="status status-expirado">Sessão: expirada ou revogada</span>}
-        <span className={`status rede-${reconexao}`}>Atualização: {reconexao === 'conectado' ? 'incremental ativa' : reconexao === 'reconectando' ? 'reconectando' : 'falha; nova tentativa automática'}</span>
+        <span className={`status status-${saude}`}>Serviço: {saude === 'pronto' || saude === 'expirado' ? 'pronto' : saude === 'erro' ? 'erro' : 'verificando'}</span>{'\u00A0·\u00A0'}
+        {saude === 'expirado' && <span className="status status-expirado">Sessão: expirada ou revogada.</span>}
+        <span className={`status rede-${reconexao}`}>Atualização: {reconexao === 'conectado' ? 'incremental ativa' : reconexao === 'reconectando' ? 'reconectando' : 'falha; nova tentativa automática'}</span>{'\u00A0·\u00A0'}
         {autenticado && <span className="contexto">Espaço: {sessao.workspace_name} · Cliente: {clientes.length ? `${clientes.length} registrado(s)` : 'interno'} · Projeto: {projetoAtivo?.name ?? 'nenhum'}</span>}
       </section>
 
@@ -608,8 +637,11 @@ function App() {
           </nav>
 
           {area === 'conversa' && (
-            <section className="panel grid-panel" aria-live="polite">
+            <section className="panel grid-panel">
               <div className="conversa-col">
+                <div className="sr-only" aria-live="polite">
+                  {mensagens.length > 0 ? `Nova mensagem no histórico. ${mensagens[mensagens.length - 1].body}` : ''}
+                </div>
                 <h2>Conversa</h2>
                 <p>Uma identidade, uma conversa. Mensagens são persistidas; controles internos do runtime não aparecem aqui.</p>
                 <div className="mensagens" aria-label="Mensagens">

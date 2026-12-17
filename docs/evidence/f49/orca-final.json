@@ -1,0 +1,23 @@
+{
+  "criterion_accessible_text": "c1. desatualizado. edição preservada <script>alert(1)</script> prova pertence a uma revisão ou vínculo anterior. Referências: pull_request:21@abcdef1.",
+  "criterion_has_required_spacing": true,
+  "private_accessible_text": "Prévia em linguagem simples, não enviada. Olá! Seu pedido foi registrado. Situação atual: há uma decisão pendente antes da próxima etapa. O que ainda falta: concluir a próxima verificação combinada. Quando houver uma versão para conferir, a resposta poderá ser revisada antes de qualquer envio. Sem envio em M1. Gerador determinístico, sem logs, repositório, nomes internos, custos ou segredos.",
+  "private_has_required_spacing": true,
+  "speech_during_tab_activation": [
+    {
+      "time": "03:34:13.352971",
+      "text": "Resposta privada page tab."
+    },
+    {
+      "time": "03:34:13.355062",
+      "text": "Focus mode"
+    }
+  ],
+  "private_preview_speech_output_count": 1,
+  "private_preview_duplicated_after_switch": false,
+  "tab_activation_reannounced_panel_content": false,
+  "tabpanel_container_live_present": false,
+  "tabpanel_attributes_sample": "attributes='text-align:left, id:painel-projecao-14a5f4d6-f8b6-4916-9f69-b0742c2de272, explicit-name:true, name-from:related-element, xml-roles:tabpanel, tag:div, display:block'",
+  "duplication_assessment": "Sem duplicação da prévia após a troca de aba; a única leitura completa ocorreu quando naveguei manualmente em browse mode.",
+  "nota": "A leitura completa não e anunciada automaticamente ao ativar a aba; Orca fala apenas o nome/role da aba e Focus mode. Isso e uma saída enxuta/aceitavel para o critério testado."
+}

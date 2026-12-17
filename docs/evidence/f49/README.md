@@ -17,6 +17,7 @@ Data UTC da coleta: 2026-12-17. Dados exclusivamente sintéticos. Comandos execu
 - `navegador-fluxo.json`: contagem de blocos, foco, injeção, comandos, atualização sem reload, zoom, viewport e movimento.
 - `contraste-claro.json`: medições objetivas após a correção de contraste.
 - `navegador-final.json`: medições estruturadas sanitizadas do reteste final.
+- `orca-fala-sanitizada.txt`, `orca-final.json` e `orca-resposta-privada.png`: reteste com Orca/speech-dispatcher reais; critério e prévia lidos com separação, troca de aba enxuta e sem `container-live` herdado.
 - `teste-backend.txt`: saída final do teste dedicado.
 
-Limitações registradas em `docs/PROJECAO_ENTREGA.md`: sem leitor de tela real, sem projeção pública externa, sem envio e sem transação única da projeção.
+Limitações registradas em `docs/PROJECAO_ENTREGA.md`: sem voz pt-BR instalada no speech-dispatcher da VM (a semântica foi validada pelo texto enviado à síntese), sem projeção pública externa, sem envio e sem transação única da projeção.

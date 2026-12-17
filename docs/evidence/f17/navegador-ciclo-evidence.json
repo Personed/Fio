@@ -1,0 +1,22 @@
+{
+  "worker_model": {
+    "destroyed_at": 1797491961,
+    "microvm_id": "59df7452-f087-452b-a084-307b6f079ccf",
+    "outcome": "succeeded",
+    "processed": true
+  },
+  "worker_step1": {
+    "outcome": "succeeded",
+    "plan_id": "0e2079e6-b2a6-4c30-a74c-175c81927528",
+    "processed": true,
+    "reason": "",
+    "step_id": "f51d3a58-f3e7-4e55-a58e-3c1ee52dabcd",
+    "step_status": "succeeded"
+  },
+  "interrupt_semantics": "job 417fab59-8274-41ea-9b9e-2c41a2c71901 ficou cancelled com attempts 0 enquanto passo permaneceu pending/attempts 0",
+  "resume_semantics": "novo job af0dc337-b3cb-4dcc-bc64-5a3fc8b5d0e7 pending attempts 0 com dedupe ...resume-after:417fab59...",
+  "cancel_semantics": "job seq2 2eb38bb2-f745-4e12-b324-118d08cd0c46 ficou cancelled attempts 0",
+  "same_inference": "planos 0e2079e6... cancelled e a752324d... draft usam invocation 670c29f8-1536-4bfa-89ff-ff1c6bc6db9e",
+  "db_evidence": "/tmp/fio-queue-focus-artifacts/fio-queue-focus-final-db.txt",
+  "console": "sem erros críticos; apenas logs de desenvolvimento Vite/React"
+}

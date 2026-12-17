@@ -237,6 +237,72 @@ step2_final=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM go
 plan_final=$(db_at_workspace "SELECT status || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
 [[ "$plan_final" == "completed:completed" ]]
 
+payload_lifecycle=$(printf '{"idempotency_key":"plano-ciclo-vida","model_invocation_id":"%s"}' "$invocation_id")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_lifecycle" /tmp/fio-plan-lifecycle-created.json)
+[[ "$status" == "201" ]]
+plan_lifecycle=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-lifecycle-created.json"))["id"])')
+status=$(api_post "/v1/goal-plans/$plan_lifecycle/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-lifecycle-active.json)
+[[ "$status" == "200" ]]
+status=$(api_post "/v1/goal-plans/$plan_lifecycle/interrupt" '{"expected_revision":1,"reason":""}' /tmp/fio-plan-interrupt-sem-motivo.json)
+[[ "$status" == "400" ]]
+status=$(api_post "/v1/goal-plans/$plan_lifecycle/interrupt" '{"expected_revision":1,"reason":"pausa para revisão humana do próximo passo"}' /tmp/fio-plan-interrupted.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-plan-interrupted.json'))
+assert plan['status']=='paused', plan
+assert plan['interruption']['kind']=='manual_interrupt', plan['interruption']
+assert plan['interruption']['reason']=='pausa para revisão humana do próximo passo', plan['interruption']
+PY
+interrupted_queue=$(db_at_workspace "SELECT queue.state || ':' || queue.attempts FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_lifecycle' ORDER BY job.created_at LIMIT 1")
+[[ "$interrupted_queue" == "cancelled:0" ]]
+# Injeta um trabalho pendente atrasado para exercitar a proteção de corrida/legado:
+# mesmo que ele seja reivindicado durante a pausa, não pode produzir efeito nem erro no passo.
+db_at_workspace "UPDATE job_queue_index queue SET state='pending', run_at_unix=0 FROM jobs job WHERE queue.workspace_id=job.workspace_id AND queue.id=job.id AND job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_lifecycle'" >/dev/null
+run_worker /tmp/fio-plan-worker-interrupted.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-interrupted.json'))
+assert run['processed'] is True and run['outcome']=='discarded_inactive_plan', run
+PY
+interrupted_step=$(db_at_workspace "SELECT status || ':' || last_error FROM goal_plan_steps WHERE plan_id='$plan_lifecycle' AND seq=1")
+[[ "$interrupted_step" == "pending:" ]]
+stale_queue=$(db_at_workspace "SELECT queue.state || ':' || queue.attempts FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_lifecycle' ORDER BY job.created_at LIMIT 1")
+[[ "$stale_queue" == "done:1" ]]
+status=$(api_post "/v1/goal-plans/$plan_lifecycle/resume" '{"expected_revision":1,"reason":"revisão humana concluída"}' /tmp/fio-plan-lifecycle-resumed.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-lifecycle-resumed.json'))
+assert run['status']=='active' and run['resumed_from']=='manual_interrupt', run
+PY
+job_count=$(db_at_workspace "SELECT count(*) FROM jobs job WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_lifecycle' AND job.payload->>'step_seq'='1'")
+[[ "$job_count" == "2" ]]
+requeued=$(db_at_workspace "SELECT queue.state || ':' || queue.attempts FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_lifecycle' ORDER BY job.created_at DESC LIMIT 1")
+[[ "$requeued" == "pending:0" ]]
+run_worker /tmp/fio-plan-worker-after-resume.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-after-resume.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+resumed_step=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_lifecycle' AND seq=1")
+[[ "$resumed_step" == "succeeded:project_read" ]]
+status=$(api_post "/v1/goal-plans/$plan_lifecycle/cancel" '{"expected_revision":1,"reason":""}' /tmp/fio-plan-cancel-sem-motivo.json)
+[[ "$status" == "400" ]]
+status=$(api_post "/v1/goal-plans/$plan_lifecycle/cancel" '{"expected_revision":1,"reason":"escopo substituído por nova decisão humana"}' /tmp/fio-plan-cancelled.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-plan-cancelled.json'))
+assert plan['status']=='cancelled' and plan['cancelled_at'], plan
+assert plan['interruption']['kind']=='cancelled', plan['interruption']
+PY
+cancelled_queue=$(db_at_workspace "SELECT queue.state FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_lifecycle' AND job.payload->>'step_seq'='2'")
+[[ "$cancelled_queue" == "cancelled" ]]
+status=$(api_post "/v1/goal-plans/$plan_lifecycle/resume" '{"expected_revision":1,"reason":"tentativa indevida"}' /tmp/fio-plan-cancel-resume.json)
+[[ "$status" == "409" ]]
+
 status=$(api_post "/v1/goals/$goal_id/model-invocations" '{"idempotency_key":"plano-inferencia-expirada","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation-expirada.json)
 [[ "$status" == "201" ]]
 invocation_expired=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation-expirada.json"))["id"])')
@@ -363,4 +429,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · primeiro passo leu projeto · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"
+echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"

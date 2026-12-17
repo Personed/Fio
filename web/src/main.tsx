@@ -164,6 +164,13 @@ type PlanoPasso = {
   last_error: string;
 };
 
+type InterrupcaoPlano = {
+  kind?: string;
+  reason?: string;
+  resumed?: boolean;
+  resume_reason?: string;
+};
+
 type Plano = {
   id: string;
   goal_id: string;
@@ -176,6 +183,8 @@ type Plano = {
   cursor: Record<string, unknown>;
   activation_notes: Record<string, unknown>;
   tool_revisions: Record<string, number>;
+  interruption: InterrupcaoPlano;
+  cancelled_at: string | null;
   max_duration_ms: number;
   max_repetitions: number;
   created_at: string;
@@ -428,6 +437,7 @@ function SecaoPlanoObjetivo({
   const [duracaoMinutos, setDuracaoMinutos] = useState(15);
   const [repeticoes, setRepeticoes] = useState(3);
   const [motivoRetomada, setMotivoRetomada] = useState('condição externa confirmada pelo responsável');
+  const [motivoCiclo, setMotivoCiclo] = useState('');
   const [erro, setErro] = useState('');
   const [ocupado, setOcupado] = useState('');
 
@@ -438,7 +448,8 @@ function SecaoPlanoObjetivo({
     setRepeticoes(plano.max_repetitions);
     setReconhecePerguntas(false);
     setNotaResolucao('');
-  }, [plano?.id, plano?.revision]);
+    setMotivoCiclo('');
+  }, [plano?.id, plano?.revision, plano?.status]);
 
   async function executar(rotulo: string, acao: () => Promise<void>) {
     setErro('');
@@ -535,23 +546,61 @@ function SecaoPlanoObjetivo({
     });
   }
 
-  async function retomarEspera() {
+  async function retomarPlano() {
     if (!plano) return;
-    await executar('retomando espera', async () => {
+    const interrompido = plano.status === 'paused';
+    await executar(interrompido ? 'retomando plano' : 'retomando espera', async () => {
       await api(`/v1/goal-plans/${plano.id}/resume`, mutacao('POST', {
         expected_revision: plano.revision,
-        reason: motivoRetomada.trim() || 'decisão humana registrada na conversa',
+        reason: (interrompido ? motivoCiclo : motivoRetomada).trim() || 'decisão humana registrada na conversa',
+      }));
+    });
+  }
+
+  async function interromperPlano() {
+    if (!plano) return;
+    if (!motivoCiclo.trim()) {
+      setErro('Registre o motivo antes de interromper o plano.');
+      return;
+    }
+    await executar('interrompendo plano', async () => {
+      await api(`/v1/goal-plans/${plano.id}/interrupt`, mutacao('POST', {
+        expected_revision: plano.revision,
+        reason: motivoCiclo.trim(),
+      }));
+    });
+  }
+
+  async function cancelarPlano() {
+    if (!plano) return;
+    if (!motivoCiclo.trim()) {
+      setErro('Registre o motivo antes de cancelar o plano.');
+      return;
+    }
+    await executar('cancelando plano', async () => {
+      await api(`/v1/goal-plans/${plano.id}/cancel`, mutacao('POST', {
+        expected_revision: plano.revision,
+        reason: motivoCiclo.trim(),
       }));
     });
   }
 
   const esperando = plano?.status === 'active' && plano.cursor.cycle === 'wait';
+  const interrompidoManual = Boolean(
+    plano?.status === 'paused'
+      && plano.interruption.kind === 'manual_interrupt'
+      && plano.interruption.resumed !== true,
+  );
+  const cicloControlavel = Boolean(plano && ['active', 'paused'].includes(plano.status));
   const ultimaFalha = invocacoes.find((invocacao) => ['failed', 'uncertain', 'cancelled'].includes(invocacao.status));
   const podeCriarRascunho = Boolean(
     invocacaoApta
       && (!plano || (
-        ['completed', 'cancelled', 'superseded'].includes(plano.status)
-          && invocacaoApta.id !== plano.model_invocation_id
+        (plano.status === 'cancelled')
+        || (
+          ['completed', 'superseded'].includes(plano.status)
+            && invocacaoApta.id !== plano.model_invocation_id
+        )
       )),
   );
 
@@ -701,13 +750,35 @@ function SecaoPlanoObjetivo({
                 <div><dt>Cursor</dt><dd>{typeof plano.cursor.cycle === 'string' ? plano.cursor.cycle : 'inicial'} · passo {String(plano.cursor.seq ?? '—')} · revisão {plano.revision}</dd></div>
                 <div><dt>Limites</dt><dd>{Math.round(plano.max_duration_ms / 60000)} min · até {plano.max_repetitions} repetições por passo</dd></div>
                 {typeof plano.activation_notes.resolution_note === 'string' && <div><dt>Resolução</dt><dd>{plano.activation_notes.resolution_note}</dd></div>}
+                {plano.interruption.reason && <div><dt>Interrupção/cancelamento</dt><dd>{plano.interruption.reason}{plano.interruption.resumed === true ? ' · retomado' : ''}</dd></div>}
               </dl>
+              {cicloControlavel && (
+                <div className="ciclo-vida-plano">
+                  <label htmlFor={`ciclo-${plano.id}`}>Motivo da interrupção, retomada ou cancelamento</label>
+                  <textarea id={`ciclo-${plano.id}`} rows={2} value={motivoCiclo} onChange={(event) => setMotivoCiclo(event.target.value)} />
+                  <div className="card-actions">
+                    {plano.status === 'active' && (
+                      <button type="button" disabled={ocupado !== '' || !motivoCiclo.trim()} onClick={interromperPlano}>
+                        {ocupado === 'interrompendo plano' ? 'Interrompendo…' : 'Interromper plano'}
+                      </button>
+                    )}
+                    {interrompidoManual && (
+                      <button type="button" className="primary" disabled={ocupado !== ''} onClick={retomarPlano}>
+                        {ocupado === 'retomando plano' ? 'Retomando…' : 'Retomar plano interrompido'}
+                      </button>
+                    )}
+                    <button type="button" className="danger" disabled={ocupado !== '' || !motivoCiclo.trim()} onClick={cancelarPlano}>
+                      {ocupado === 'cancelando plano' ? 'Cancelando…' : 'Cancelar plano'}
+                    </button>
+                  </div>
+                </div>
+              )}
               {esperando && (
                 <div className="retomada-espera">
                   <p className="aviso">Plano aguardando evento/decisão sem consumir inferência.</p>
                   <label htmlFor={`retomada-${plano.id}`}>Motivo da retomada</label>
                   <textarea id={`retomada-${plano.id}`} rows={2} value={motivoRetomada} onChange={(event) => setMotivoRetomada(event.target.value)} />
-                  <button type="button" className="primary" disabled={ocupado !== ''} onClick={retomarEspera}>{ocupado === 'retomando espera' ? 'Retomando…' : 'Retomar espera autorizada'}</button>
+                  <button type="button" className="primary" disabled={ocupado !== ''} onClick={retomarPlano}>{ocupado === 'retomando espera' ? 'Retomando…' : 'Retomar espera autorizada'}</button>
                 </div>
               )}
             </div>

@@ -18,6 +18,8 @@ O modelo pode propor passos, mas não pode decidir autorização nem executar fe
 - Revalidar revisão do plano e versão do objetivo antes do efeito. Mudança expira a autorização.
 - Usar o contador de reivindicações da fila como limite duro de repetição sem progresso persistido. Ao exceder o teto, bloquear antes de qualquer leitura/ação.
 - Capturar a revisão do registry na ativação, recusar ferramenta indisponível e bloquear o efeito se a revisão mudar. Registrar auditoria em cada tentativa de `project.read`.
+- Interromper um plano ativo somente com motivo, pausando-o e cancelando trabalhos pendentes na mesma transação. Um efeito já confirmado não é desfeito; trabalho adicional é impedido. Trabalho atrasado em plano inativo é descartado sem erro de passo.
+- Retomar somente interrupção manual válida, revalidando objetivo e ferramenta. Quando o job anterior terminou sem efeito, criar um novo job durável ligado ao anterior em vez de reabrir um estado terminal. Cancelamento é terminal e também cancela trabalhos pendentes.
 
 ## Alternativas consideradas
 
@@ -28,4 +30,4 @@ O modelo pode propor passos, mas não pode decidir autorização nem executar fe
 
 ## Consequências e retorno
 
-O ciclo fica auditável e recuperável, mas ainda não é o agente completo: perguntas interativas, eventos automáticos, ciclos dinâmicos e ações autorizadas precisam evoluir. As migrações são aditivas. Planos já ativos antes da captura de revisões ficam com mapa vazio e falham fechados; a retomada exige novo rascunho/ativação autorizada, não preenchimento retroativo silencioso. Antes de uso real, reversão é remover rotas/worker e não aplicar as migrações. Depois de dados reais, não apagar planos; desligue workers, conclua ou pause planos ativos e preserve revisões para auditoria.
+O ciclo fica auditável, recuperável e interrompível, mas ainda não é o agente completo: perguntas interativas, eventos automáticos, ciclos dinâmicos e ações autorizadas precisam evoluir. As migrações são aditivas. Planos já ativos antes da captura de revisões ficam com mapa vazio e falham fechados; a retomada exige novo rascunho/ativação autorizada, não preenchimento retroativo silencioso. Antes de uso real, reversão é remover rotas/worker e não aplicar as migrações. Depois de dados reais, não apagar planos; desligue workers, conclua ou pause planos ativos e preserve revisões para auditoria.

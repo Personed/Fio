@@ -271,6 +271,42 @@ async fn steps_json(
         .collect())
 }
 
+async fn cancel_pending_plan_jobs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    plan_id: Uuid,
+    reason: &str,
+) -> Result<(), StatusCode> {
+    let cancelled_jobs = sqlx::query(
+        "UPDATE job_queue_index queue
+         SET state = 'cancelled', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
+         FROM jobs job
+         WHERE queue.workspace_id = job.workspace_id AND queue.id = job.id
+           AND job.workspace_id = $1 AND job.kind = 'agent.plan_step'
+           AND job.payload->>'plan_id' = $2 AND queue.state = 'pending'
+         RETURNING queue.id",
+    )
+    .bind(workspace_id)
+    .bind(plan_id.to_string())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    for job in cancelled_jobs {
+        sqlx::query(
+            "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
+             VALUES ($1,$2,$3,'pending','cancelled',$4)",
+        )
+        .bind(workspace_id)
+        .bind(Uuid::new_v4())
+        .bind(job.get::<Uuid, _>("id"))
+        .bind(reason)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    }
+    Ok(())
+}
+
 fn plan_json(row: &sqlx::postgres::PgRow, steps: Vec<serde_json::Value>) -> serde_json::Value {
     serde_json::json!({
         "id": row.get::<Uuid, _>("id"),
@@ -288,6 +324,10 @@ fn plan_json(row: &sqlx::postgres::PgRow, steps: Vec<serde_json::Value>) -> serd
         "cursor": row.get::<serde_json::Value, _>("cursor"),
         "activation_notes": row.get::<serde_json::Value, _>("activation_notes"),
         "tool_revisions": row.get::<serde_json::Value, _>("tool_revisions"),
+        "interruption": row.get::<serde_json::Value, _>("interruption"),
+        "cancelled_at": row
+            .get::<Option<chrono::DateTime<chrono::Utc>>, _>("cancelled_at")
+            .map(|value| value.to_rfc3339()),
         "max_duration_ms": row.get::<i64, _>("max_duration_ms"),
         "max_repetitions": row.get::<i32, _>("max_repetitions"),
         "steps": steps,
@@ -993,6 +1033,164 @@ pub async fn activate_goal_plan(
 }
 
 #[derive(Deserialize)]
+pub struct InterruptGoalPlanRequest {
+    expected_revision: i32,
+    reason: String,
+}
+
+pub async fn interrupt_goal_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(plan_id): Path<Uuid>,
+    Json(request): Json<InterruptGoalPlanRequest>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let reason = clean_text(&request.reason, 240);
+    if reason.is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "interruption_reason_required",
+            "registre o motivo da interrupção",
+        );
+    }
+    let mut tx = match begin_cost_tx(&state, &auth).await {
+        Ok(tx) => tx,
+        Err(status) => return status.into_response(),
+    };
+    let updated = sqlx::query(
+        "UPDATE goal_plans
+         SET status = 'paused', interruption = $4, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND revision = $3 AND status = 'active'
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(plan_id)
+    .bind(request.expected_revision)
+    .bind(serde_json::json!({
+        "kind": "manual_interrupt",
+        "reason": reason,
+    }))
+    .fetch_optional(&mut *tx)
+    .await;
+    let row = match updated {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return error(
+                StatusCode::CONFLICT,
+                "interrupt_conflict",
+                "somente o plano ativo na revisão esperada pode ser interrompido",
+            );
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if cancel_pending_plan_jobs(
+        &mut tx,
+        auth.workspace_id,
+        plan_id,
+        "plano interrompido antes do efeito",
+    )
+    .await
+    .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let steps = match steps_json(&mut tx, auth.workspace_id, plan_id).await {
+        Ok(steps) => steps,
+        Err(status) => return status.into_response(),
+    };
+    let response = plan_json(&row, steps);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct CancelGoalPlanRequest {
+    expected_revision: i32,
+    reason: String,
+}
+
+pub async fn cancel_goal_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(plan_id): Path<Uuid>,
+    Json(request): Json<CancelGoalPlanRequest>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let reason = clean_text(&request.reason, 240);
+    if reason.is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "cancel_reason_required",
+            "registre o motivo do cancelamento",
+        );
+    }
+    let mut tx = match begin_cost_tx(&state, &auth).await {
+        Ok(tx) => tx,
+        Err(status) => return status.into_response(),
+    };
+    let updated = sqlx::query(
+        "UPDATE goal_plans
+         SET status = 'cancelled', cancelled_at = now(), interruption = $4, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND revision = $3 AND status IN ('active','paused')
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(plan_id)
+    .bind(request.expected_revision)
+    .bind(serde_json::json!({
+        "kind": "cancelled",
+        "reason": reason,
+    }))
+    .fetch_optional(&mut *tx)
+    .await;
+    let row = match updated {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return error(
+                StatusCode::CONFLICT,
+                "cancel_conflict",
+                "somente um plano ativo ou pausado na revisão esperada pode ser cancelado",
+            );
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if cancel_pending_plan_jobs(
+        &mut tx,
+        auth.workspace_id,
+        plan_id,
+        "plano cancelado antes do efeito",
+    )
+    .await
+    .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let steps = match steps_json(&mut tx, auth.workspace_id, plan_id).await {
+        Ok(steps) => steps,
+        Err(status) => return status.into_response(),
+    };
+    let response = plan_json(&row, steps);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+#[derive(Deserialize)]
 pub struct ResumeGoalPlanRequest {
     expected_revision: i32,
     #[serde(default)]
@@ -1027,13 +1225,20 @@ pub async fn resume_goal_plan(
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    if row.get::<String, _>("status") != "active"
-        || row.get::<i32, _>("revision") != request.expected_revision
+    let plan_status = row.get::<String, _>("status");
+    let resuming_manual_interrupt = plan_status == "paused"
+        && row
+            .get::<serde_json::Value, _>("interruption")
+            .get("kind")
+            .and_then(|value| value.as_str())
+            == Some("manual_interrupt");
+    if row.get::<i32, _>("revision") != request.expected_revision
+        || (plan_status != "active" && !resuming_manual_interrupt)
     {
         return error(
             StatusCode::CONFLICT,
             "resume_conflict",
-            "somente o plano ativo na revisão esperada pode ser retomado",
+            "somente o plano ativo ou uma interrupção manual na revisão esperada pode ser retomado",
         );
     }
     let goal_id_for_resume = row.get::<Uuid, _>("goal_id");
@@ -1091,6 +1296,169 @@ pub async fn resume_goal_plan(
         Ok(None) => return StatusCode::CONFLICT.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let reason = clean_text(&request.reason, 240);
+    if resuming_manual_interrupt {
+        let step_status = step.get::<String, _>("status");
+        if !matches!(step_status.as_str(), "pending" | "waiting") {
+            return error(
+                StatusCode::CONFLICT,
+                "resume_conflict",
+                "o passo da interrupção não está pendente nem em espera retomável",
+            );
+        }
+        if let Some(tool_key) = step.get::<Option<String>, _>("tool") {
+            let registry = sqlx::query(
+                "SELECT enabled, pilot_allowed, registry_revision FROM tool_registry WHERE key = $1",
+            )
+            .bind(&tool_key)
+            .fetch_optional(&mut *tx)
+            .await;
+            let authorized_revision = row
+                .get::<serde_json::Value, _>("tool_revisions")
+                .get(&tool_key)
+                .and_then(|value| value.as_i64());
+            let current_revision = match registry {
+                Ok(Some(registry))
+                    if registry.get::<bool, _>("enabled")
+                        && registry.get::<bool, _>("pilot_allowed") =>
+                {
+                    Some(i64::from(registry.get::<i32, _>("registry_revision")))
+                }
+                Ok(Some(_)) => None,
+                Ok(None) => None,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            if current_revision.is_none() || current_revision != authorized_revision {
+                return error(
+                    StatusCode::CONFLICT,
+                    "stale_plan",
+                    "a ferramenta mudou; cancele este plano e autorize uma nova revisão",
+                );
+            }
+        }
+        if step_status == "pending" {
+            let job = sqlx::query(
+                "SELECT queue.id, queue.state
+                 FROM jobs job
+                 JOIN job_queue_index queue ON queue.workspace_id = job.workspace_id AND queue.id = job.id
+                 WHERE job.workspace_id = $1 AND job.kind = 'agent.plan_step'
+                   AND job.payload->>'plan_id' = $2 AND job.payload->>'step_id' = $3
+                 ORDER BY job.created_at DESC
+                 LIMIT 1
+                 FOR UPDATE OF queue",
+            )
+            .bind(auth.workspace_id)
+            .bind(plan_id.to_string())
+            .bind(step_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await;
+            let job = match job {
+                Ok(Some(job)) => job,
+                Ok(None) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "plan_job_missing",
+                        "o trabalho persistido do passo interrompido não foi encontrado",
+                    );
+                }
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let state = job.get::<String, _>("state");
+            if matches!(state.as_str(), "done" | "dead" | "cancelled") {
+                let revision = row.get::<i32, _>("revision");
+                let step_seq = step.get::<i32, _>("seq");
+                let goal_id = row.get::<Uuid, _>("goal_id");
+                let goal_version = row.get::<i32, _>("goal_version");
+                let old_job_id = job.get::<Uuid, _>("id");
+                let new_job_id = Uuid::new_v4();
+                let operation_key = format!(
+                    "plan-step:{plan_id}:r{revision}:seq{step_seq}:resume-after:{old_job_id}"
+                );
+                let payload = serde_json::json!({
+                    "plan_id": plan_id,
+                    "goal_id": goal_id,
+                    "expected_goal_version": goal_version,
+                    "expected_plan_revision": revision,
+                    "step_id": step_id,
+                    "step_seq": step_seq,
+                });
+                let inserted_job = sqlx::query(
+                    "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
+                     VALUES ($1,$2,'agent.plan_step',$3,$4)",
+                )
+                .bind(auth.workspace_id)
+                .bind(new_job_id)
+                .bind(&operation_key)
+                .bind(&payload)
+                .execute(&mut *tx)
+                .await;
+                if inserted_job.is_err() {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                let inserted_index = sqlx::query(
+                    "INSERT INTO job_queue_index
+                     (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+                     VALUES ($1,$2,'agent.plan_step','pending',75,$3,1)",
+                )
+                .bind(auth.workspace_id)
+                .bind(new_job_id)
+                .bind(chrono::Utc::now().timestamp())
+                .execute(&mut *tx)
+                .await;
+                if inserted_index.is_err() {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                let transition = sqlx::query(
+                    "INSERT INTO work_transitions (workspace_id, id, job_id, to_state, reason)
+                     VALUES ($1,$2,$3,'pending',$4)",
+                )
+                .bind(auth.workspace_id)
+                .bind(Uuid::new_v4())
+                .bind(new_job_id)
+                .bind(format!(
+                    "interrupção manual retomada; trabalho anterior {old_job_id} terminou como {state} sem efeito"
+                ))
+                .execute(&mut *tx)
+                .await;
+                if transition.is_err() {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+            }
+        }
+        let mut interruption = row.get::<serde_json::Value, _>("interruption");
+        if let Some(object) = interruption.as_object_mut() {
+            object.insert("resumed".into(), serde_json::json!(true));
+            object.insert("resume_reason".into(), serde_json::json!(reason));
+        }
+        let updated_plan = sqlx::query(
+            "UPDATE goal_plans
+             SET status = 'active', interruption = $3, updated_at = now()
+             WHERE workspace_id = $1 AND id = $2 AND status = 'paused'",
+        )
+        .bind(auth.workspace_id)
+        .bind(plan_id)
+        .bind(&interruption)
+        .execute(&mut *tx)
+        .await;
+        match updated_plan {
+            Ok(done) if done.rows_affected() == 1 => {}
+            Ok(_) => return StatusCode::CONFLICT.into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "id": plan_id,
+                "status": "active",
+                "resumed_step_id": step_id,
+                "resumed_from": "manual_interrupt",
+            })),
+        )
+            .into_response();
+    }
     if step.get::<String, _>("status") != "waiting" {
         return error(
             StatusCode::CONFLICT,
@@ -1098,7 +1466,6 @@ pub async fn resume_goal_plan(
             "o passo atual não está aguardando decisão ou evento",
         );
     }
-    let reason = clean_text(&request.reason, 240);
     let result = serde_json::json!({
         "kind": "human_resume",
         "summary": if reason.is_empty() { "espera encerrada por retomada autorizada" } else { reason.as_str() },

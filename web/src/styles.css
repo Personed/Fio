@@ -304,7 +304,7 @@ pre {
   align-items: flex-start;
 }
 .plano-topo span, .invocacao-estado { color: #aab4c8; font-size: .9rem; }
-.inferencia-controle, .plano-editor, .execucao-plano, .ativacao-plano, .retomada-espera {
+.inferencia-controle, .plano-editor, .execucao-plano, .ativacao-plano, .retomada-espera, .ciclo-vida-plano {
   display: grid;
   gap: .7rem;
   border: 1px solid rgba(255,255,255,.1);
@@ -401,7 +401,7 @@ pre {
   .resposta-privada strong { color: #1d4ed8; }
   button.danger { color: #991b1b; border-color: rgba(153,27,27,.45); }
   .fontes-entrega, .alternativa-textual { border-color: rgba(15,23,42,.14); }
-  .plano-agente, .inferencia-controle, .plano-editor, .execucao-plano, .ativacao-plano, .retomada-espera {
+  .plano-agente, .inferencia-controle, .plano-editor, .execucao-plano, .ativacao-plano, .retomada-espera, .ciclo-vida-plano {
     background: rgba(255,255,255,.72);
     border-color: rgba(15,23,42,.14);
     color: #182033;

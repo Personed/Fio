@@ -1125,8 +1125,23 @@ async fn process_plan_claim(
             .fetch_optional(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
-    if plan.get::<String, _>("status") != "active"
-        || plan.get::<i32, _>("revision") != expected_revision
+    if plan.get::<String, _>("status") != "active" {
+        let reason = "plano não está ativo; trabalho descartado sem efeito";
+        let finished = finish_plan_job_tx(&mut tx, worker_id, claim, reason)
+            .await
+            .map_err(|error| error.to_string())?;
+        if finished {
+            tx.commit().await.map_err(|error| error.to_string())?;
+        } else {
+            tx.rollback().await.map_err(|error| error.to_string())?;
+        }
+        return Ok(serde_json::json!({
+            "processed": true,
+            "outcome": if finished { "discarded_inactive_plan" } else { "stale_result_discarded" },
+            "reason": reason,
+        }));
+    }
+    if plan.get::<i32, _>("revision") != expected_revision
         || current_goal_version != Some(expected_goal_version)
     {
         terminal_error = "plano ou objetivo mudou; autorização expirou".into();

@@ -94,7 +94,7 @@ Ausência de contexto deve negar acesso. Parâmetros de URL não escolhem autori
 
 Salvar versão anterior, evento, autor, correlação e versão resultante. Controle otimista por versão esperada. Mudança de escopo invalida plano, decisão e evidências incompatíveis, preservando o histórico. Uma pausa impede novas operações e solicita interrupção das em andamento. Reconciliar o que já foi enviado. Uma sugestão do modelo não constitui uma decisão.
 
-**Dependências.** Uma aresta guarda objetivo antecedente, objetivo dependente, critério, escopo de fatos permitidos e revisão esperada. Serializar edição do grafo no espaço e rejeitar ciclo sob concorrência. Ao receber evidência, calcular todos os pré-requisitos elegíveis. Acordar por chave de objetivo, versão e satisfação da condição. Um evento antigo não reverte uma escolha atual. Na variante “usar a estável”, o novo sinal é ligado à próxima entrega e não edita o beta atual.
+**Dependências.** Uma aresta guarda objetivo antecedente, objetivo dependente, critério, escopo de fatos permitidos e revisão esperada. Serializar edição do grafo no espaço e rejeitar ciclo sob concorrência. Ao receber evidência, calcular todos os pré-requisitos elegíveis. Acordar por chave de objetivo, versão e satisfação da condição. Um evento antigo não reverte uma escolha atual. Na variante “usar a estável”, o novo sinal é ligado à próxima entrega e não edita o beta atual. A primeira implementação e suas lacunas estão no [ADR 0006](docs/adr/0006-dependencias-objetivos.md).
 
 ### Estados independentes por entrega
 

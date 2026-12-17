@@ -1,0 +1,26 @@
+# ADR 0006 — Dependências explícitas entre objetivos
+
+## Contexto
+
+F20 precisa retomar entregas entre projetos sem transferir fatos, mensagens, decisões ou permissões entre clientes/projetos. A continuidade não pode depender de inferência nova nem de heurística por nome de repositório. O dono precisa escolher explicitamente se o dependente aguarda correção ou usa a versão estável naquela entrega.
+
+## Decisão
+
+- Reutilizar a relação durável `dependencies`, ampliada por migração aditiva com `status`, `release_mode`, `release_condition`, `revision_vector`, versão e trilha `dependency_events` com RLS forçada.
+- A API exige predecessor, dependente e critério no mesmo espaço. O critério precisa existir na revisão esperada do predecessor. O vínculo guarda escopo de fatos limitado a `signal_types` e `project_ids`, condição explícita `proven` na revisão exata e vetor de revisão do serviço/protocolo.
+- A prevenção de ciclos usa caminhos ativos predecessor→dependente e criação serializada por espaço com lock transacional. Isso evita que duas requisições simultâneas criem arestas reversas sem enxergar uma à outra.
+- `wait_fix` mantém o dependente em espera até prova compatível. Prova na revisão errada é rejeitada e registrada. Prova repetida não repete efeito.
+- `use_stable` é uma escolha autenticada do dono ao criar o vínculo: se o dependente estiver esperando esse predecessor/critério, a escolha é aplicada uma vez, o objetivo sai da espera preservando a versão atual e a correção futura compatível é registrada para a próxima entrega sem mudar novamente o estado atual.
+- A retomada atualiza somente o objetivo dependente elegível, na mesma transação da prova, sem chamada de modelo. Projeto sem vínculo não é alterado.
+
+## Consequências
+
+- A primeira fatia cobre vínculos, prevenção de ciclos, idempotência, escopo de fatos, revisão exata, dois modos iniciais e continuidade após reinício/repetição.
+- Ainda não há interface visual de vínculos, remoção automática por revogação de acesso, avaliação retroativa de prova recebida antes do vínculo, fluxo completo de nova falha/correção em múltiplas revisões nem propagação de correção comum por clientes.
+- O vetor de revisão é um marcador estático de serviço/protocolo nesta fatia; versões operacionais detalhadas por aplicativo/cliente continuam pendentes.
+- Nenhuma mensagem, decisão ou permissão é transferida entre projetos ou clientes.
+
+## Alternativas consideradas
+
+- Inferir dependências por nomes/relacionamentos de repositório: rejeitada porque amplificaria dados externos e poderia retomar projeto errado.
+- Fila eventual desacoplada da prova: adiada porque a primeira fatia precisa de atomicidade e deduplicação simples; a trilha já está persistida se a orquestração futura precisar separar ingestão de efeito.

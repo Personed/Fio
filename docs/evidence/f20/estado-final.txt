@@ -1,0 +1,13 @@
+goals
+Motor com busca corrigida|verifying|2
+Aplicativo aguardando motor|ready|2
+Aplicativo com escolha vencida|waiting_event|1
+Aplicativo usando estável|ready|2
+Projeto alheio aguardando|waiting_event|1
+Corrida A|ready|1
+Corrida B|ready|1
+events
+fb2b194b-6a61-4df1-b6b5-83f81dd46e92|choice_applied|escolha do dono aplicada: usar a versão estável nesta entrega e registrar a correção para a próxima
+3fd7fefa-e4c2-4c29-be14-afb0d855f1be|rejected|revisão da prova não corresponde à revisão escolhida pelo dono
+d7628261-5575-421a-aaf2-7708ef7882da|released|prova compatível recebida; dependente elegível retomado sem chamada de modelo
+fb2b194b-6a61-4df1-b6b5-83f81dd46e92|correction_registered|correção compatível registrada para a próxima entrega; versão estável atual preservada

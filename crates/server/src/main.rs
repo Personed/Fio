@@ -20,6 +20,7 @@ mod conversation;
 mod costs;
 mod decision_requests;
 mod delivery_projection;
+mod goal_dependencies;
 mod goal_signals;
 mod goals;
 mod integrations;
@@ -223,6 +224,10 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/goals/{goal_id}/send-decisions": {
                 "post": { "summary": "Prepara decisão pontual de envio em modo teste com destinatário, texto, mídia, ambiente e custo", "responses": { "201": { "description": "Decisão de envio criada" }, "200": { "description": "Mesma operação repetida" }, "409": { "description": "Escopo, saldo ou ferramenta indisponível" } } }
             },
+            "/v1/goals/{goal_id}/dependencies": {
+                "post": { "summary": "Cria vínculo explícito, versionado e acíclico entre objetivos", "responses": { "201": { "description": "Vínculo criado" }, "200": { "description": "Mesmo vínculo repetido" }, "409": { "description": "Ciclo, revisão ou escopo inválido" } } },
+                "get": { "summary": "Lista vínculos e eventos de dependência do objetivo" }
+            },
             "/v1/projects/{project_id}/facts/summary": {
                 "get": {
                     "summary": "Projeta fatos GitHub, estado de checks, lacunas e próxima ação de um projeto",
@@ -413,6 +418,11 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/goals/{goal_id}/send-decisions",
             post(send_decisions::create_send_decision),
+        )
+        .route(
+            "/v1/goals/{goal_id}/dependencies",
+            post(goal_dependencies::create_goal_dependency)
+                .get(goal_dependencies::list_goal_dependencies),
         )
         .route(
             "/v1/clients",

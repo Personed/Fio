@@ -150,7 +150,7 @@ Pendente: perguntas interativas essenciais mais completas, retomada automática 
 
 ## CI da pilha
 
-No último estado observado, os PRs #66–#89 estavam abertos na pilha; o PR #89 passou no CI em `b3d606b` (`verify`, job 154085057530) e foi atualizado para `d8cf8e0` com novo CI pendente no checkpoint; o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#89 estavam abertos na pilha; o PR #89 passou no CI em `cec0b26` (`verify`, job 154136789364); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 

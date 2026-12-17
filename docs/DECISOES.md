@@ -13,8 +13,9 @@ A área **Decisões** mostra escolhas operacionais pendentes com alternativas, r
 - Recusa exige motivo. Adiamento é limitado e reabre depois do prazo, com nova versão.
 - A trilha `human_decision_events` registra criação, resposta, aplicação, expiração, substituição e reabertura sem segredos.
 - Decisão de escopo não é aceite do cliente nem permissão de envio externo.
+- Decisão de envio é uma permissão pontual separada da decisão de escopo e do aceite do cliente. Ela mostra destinatário, texto exato, referências de mídia com digest, ambiente `test`, custo e validade. A aprovação `authorize_send` consome a decisão uma vez e grava intenção pendente na outbox; não afirma despacho, entrega, leitura ou aceite. Tentativa de aplicar a outro destinatário/destino é recusada antes do efeito. Recusa, expiração ou invalidação libera a reserva e não cria outbox.
 - Salvar regra é uma ação separada do aceite pontual. A regra exige projeto afetado, trecho aprovado, texto delimitado e validade de até 7 dias; vira `memory_decisions` real, com trilha `rule_saved`, e pode orientar inferências futuras somente nesse escopo.
 
 ## Limitação desta fatia
 
-Ainda não existem decisões de envio com destinatário, texto exato, mídia, ambiente e custo externo; nem aplicação a outro tipo de destino. Esses pontos continuam na issue F19.
+Ainda não há despacho real por provedor/WhatsApp/email, liquidação do envio, janela/consentimento de canal, verificação de preferência de silêncio nem transporte binário de mídia; as referências de mídia são metadados com digest. A autorização aprovada permanece como intenção pendente na outbox até existir o adaptador de envio. Regra delimitada continua disponível em decisões `send` terminais porque é uma ação separada e não reaplica a autorização; ela apenas influencia memória dentro do escopo. Esses pontos continuam na issue F19.

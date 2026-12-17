@@ -1,0 +1,40 @@
+{
+  "goal": "573a888d-b46b-46e3-904d-893bfb4e9147",
+  "client": "Cliente Envio F19",
+  "recipient": "Contato Envio",
+  "recipientDestinationUsed": "destinatario.alterado@example.test",
+  "noteRecipient": "O email atual é destinatario.alterado@example.test porque o teste backend anterior alterou o destinatário; a seleção pedida de Contato Envio foi respeitada.",
+  "decisionId": "b8cda149-ffda-4b5f-92e7-bd11775607c7",
+  "sendRequestId": "3bdcbce8-18a3-4d6c-9533-66d32bc65ea2",
+  "outboxId": "8deb78f7-d5a5-4442-8fbd-ad70ea3e39f6",
+  "exactText": "Homologação F19 validada em teste.\nEste aviso é somente enfileiramento autorizado em modo teste.",
+  "mediaDigestFull": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "mediaDigestUiPrefix": "cccccccccccc",
+  "decision": {
+    "status": "applied",
+    "version": 2,
+    "response": "approve · authorize_send",
+    "versionResponded": 1,
+    "responseDigest": "02098397ef6d328c",
+    "applicationResult": {
+      "kind": "send_queued",
+      "transport": "pending_test_outbox",
+      "sendStatus": "queued",
+      "deliveryState": "not_dispatched"
+    }
+  },
+  "backend": {
+    "matchingOutboxCount": 1,
+    "outboxChannel": "email",
+    "outboxDestination": "destinatario.alterado@example.test",
+    "reservationState": "reserved",
+    "notDispatched": true
+  },
+  "mobile": {
+    "innerWidth": 360,
+    "documentWidth": 360,
+    "bodyWidth": 360,
+    "overflowCount": 0
+  },
+  "literalButtonMismatch": "Após applied não há botões de aprovar/recusar/adiar, mas permanece o botão Salvar regra delimitada."
+}

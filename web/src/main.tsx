@@ -149,6 +149,16 @@ type DecisaoHumana = {
     step_seq?: number;
     step_action?: string;
     tool?: string | null;
+    send_request_id?: string;
+    recipient_id?: string;
+    recipient_name?: string;
+    recipient_channel?: string;
+    recipient_destination?: string;
+    exact_text?: string;
+    media?: Array<{ kind: string; label: string; digest: string; source_key?: string }>;
+    media_count?: number;
+    environment?: string;
+    purpose?: string;
   };
   cost_delta_amount: number;
   currency: string;
@@ -936,6 +946,26 @@ function CartaoDecisaoHumana({
         <p>Projetos afetados: {decisao.affected_projects.map((projeto) => `${projeto.name}${projeto.head_sha ? `@${projeto.head_sha.slice(0, 8)}` : ' sem HEAD'}`).join(', ')}</p>
       )}
       <p><strong>Efeito da recusa:</strong> {decisao.refusal_effect}</p>
+      {decisao.kind === 'send' && (
+        <div className="envio-decisao">
+          <p><strong>Permissão pontual de envio.</strong> Esta autorização vale somente para este destinatário, texto, mídia, ambiente e validade; não é decisão de escopo nem aceite do cliente.</p>
+          <dl className="custos">
+            <div><dt>Destinatário</dt><dd>{decisao.evidence.recipient_name} · {decisao.evidence.recipient_channel} · {decisao.evidence.recipient_destination}</dd></div>
+            <div><dt>Ambiente</dt><dd>{decisao.evidence.environment}</dd></div>
+            <div><dt>Finalidade</dt><dd>{decisao.evidence.purpose}</dd></div>
+            <div><dt>Mídia</dt><dd>{decisao.evidence.media_count === 0 ? 'sem mídia' : `${decisao.evidence.media_count} referência(s) com digest`}</dd></div>
+          </dl>
+          {decisao.evidence.media && decisao.evidence.media.length > 0 && (
+            <ul>
+              {decisao.evidence.media.map((midia) => <li key={midia.digest}>{midia.kind} · {midia.label} · digest {midia.digest.slice(0, 12)}</li>)}
+            </ul>
+          )}
+          <div>
+            <strong>Texto exato</strong>
+            <pre className="texto-envio">{decisao.evidence.exact_text}</pre>
+          </div>
+        </div>
+      )}
       {pendente ? (
         <>
           <div className="decisao-alternativas">
@@ -1020,6 +1050,81 @@ function CartaoDecisaoHumana({
   );
 }
 
+function FormularioEnvioTeste({
+  objetivos,
+  clientes,
+  ocupado,
+  onCriar,
+}: {
+  objetivos: Objetivo[];
+  clientes: Cliente[];
+  ocupado: boolean;
+  onCriar: (entrada: { goal_id: string; project_id: string; client_id: string; recipient_id: string; purpose: string; exact_text: string; media: Array<{ kind: string; label: string; digest: string; source_key: string }> }) => void;
+}) {
+  const objetivosElegiveis = objetivos.filter((objetivo) => objetivo.project_id);
+  const [goalId, setGoalId] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [recipientId, setRecipientId] = useState('');
+  const [purpose, setPurpose] = useState('delivery_update');
+  const [exactText, setExactText] = useState('');
+  const [mediaLabel, setMediaLabel] = useState('');
+  const [mediaDigest, setMediaDigest] = useState('');
+  const objetivo = objetivosElegiveis.find((item) => item.id === goalId) ?? objetivosElegiveis[0];
+  const cliente = clientes.find((item) => item.id === clientId) ?? clientes[0];
+  const contato = cliente?.contacts.find((item) => item.id === recipientId) ?? cliente?.contacts[0];
+  if (!objetivo || !cliente || !contato) return null;
+  const media = mediaLabel.trim() && mediaDigest.trim()
+    ? [{ kind: 'reference', label: mediaLabel.trim(), digest: mediaDigest.trim().toLowerCase(), source_key: 'painel' }]
+    : [];
+  return (
+    <form className="card preparar-envio" onSubmit={(event) => {
+      event.preventDefault();
+      onCriar({
+        goal_id: objetivo.id,
+        project_id: objetivo.project_id || '',
+        client_id: cliente.id,
+        recipient_id: contato.id,
+        purpose,
+        exact_text: exactText,
+        media,
+      });
+    }}>
+      <h3>Preparar envio em modo teste</h3>
+      <p>O rascunho não é enviado aqui. Ele cria uma decisão separada com destinatário, texto, mídia, ambiente, custo e validade.</p>
+      <label>Objetivo
+        <select value={objetivo.id} onChange={(event) => setGoalId(event.target.value)}>
+          {objetivosElegiveis.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select>
+      </label>
+      <label>Cliente
+        <select value={cliente.id} onChange={(event) => { setClientId(event.target.value); setRecipientId(''); }}>
+          {clientes.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}
+        </select>
+      </label>
+      <label>Destinatário verificado
+        <select value={contato.id} onChange={(event) => setRecipientId(event.target.value)}>
+          {cliente.contacts.map((item) => <option key={item.id} value={item.id}>{item.display_name} · {item.email}</option>)}
+        </select>
+      </label>
+      <label>Finalidade
+        <input value={purpose} maxLength={120} onChange={(event) => setPurpose(event.target.value)} />
+      </label>
+      <label>Texto exato
+        <textarea rows={3} maxLength={2000} value={exactText} onChange={(event) => setExactText(event.target.value)} required />
+      </label>
+      <label>Mídia opcional: rótulo da referência
+        <input value={mediaLabel} maxLength={120} onChange={(event) => setMediaLabel(event.target.value)} placeholder="vazio = sem mídia" />
+      </label>
+      {mediaLabel.trim() && (
+        <label>Digest SHA-256 da mídia
+          <input value={mediaDigest} minLength={64} maxLength={64} pattern="[0-9a-fA-F]{64}" onChange={(event) => setMediaDigest(event.target.value)} required={mediaLabel.trim().length > 0} />
+        </label>
+      )}
+      <button type="submit" disabled={ocupado || !exactText.trim()}>Criar decisão de envio</button>
+    </form>
+  );
+}
+
 function App() {
   const [area, setArea] = useState<Area>('conversa');
   const [saude, setSaude] = useState<Carregamento>('verificando');
@@ -1041,6 +1146,7 @@ function App() {
   const clienteIdempotencyRef = useRef(crypto.randomUUID());
   const clienteExternalRef = useRef(`painel-${crypto.randomUUID()}`);
   const objetivoIdempotencyRef = useRef(crypto.randomUUID());
+  const envioIdempotencyRef = useRef(crypto.randomUUID());
   const [reconexao, setReconexao] = useState<'conectado' | 'reconectando' | 'erro'>('conectado');
   const [activeProjectId, setActiveProjectId] = useState(() => localStorage.getItem('fio.projeto') ?? '');
   const [texto, setTexto] = useState('');
@@ -1394,6 +1500,28 @@ function App() {
     }
   }
 
+  async function criarDecisaoEnvio(entrada: { goal_id: string; project_id: string; client_id: string; recipient_id: string; purpose: string; exact_text: string; media: Array<{ kind: string; label: string; digest: string; source_key: string }> }) {
+    setErroAcao('');
+    setDecisaoOcupada('novo-envio');
+    try {
+      await api(`/v1/goals/${entrada.goal_id}/send-decisions`, mutacao('POST', {
+        idempotency_key: envioIdempotencyRef.current,
+        project_id: entrada.project_id,
+        client_id: entrada.client_id,
+        recipient_id: entrada.recipient_id,
+        purpose: entrada.purpose,
+        exact_text: entrada.exact_text,
+        media: entrada.media,
+      }));
+      envioIdempotencyRef.current = crypto.randomUUID();
+      await carregar(true);
+    } catch {
+      setErroAcao('A decisão de envio não foi criada; destinatário, vínculo, saldo ou ferramenta podem estar indisponíveis.');
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -1551,7 +1679,8 @@ function App() {
           {area === 'decisoes' && (
             <section className="panel">
               <h2>Decisões</h2>
-              <p>Somente escolhas que exigem escopo, custo ou permissão. Aprovações aqui retomam ou cancelam somente o alvo versionado exibido; não são aceite do cliente nem autorização de envio externo.</p>
+              <p>Somente escolhas que exigem escopo, custo ou permissão. Decisões de escopo não autorizam envio; decisões de envio valem somente para o destinatário, texto, mídia, ambiente e validade exibidos e não são aceite do cliente.</p>
+              <FormularioEnvioTeste objetivos={objetivos} clientes={clientes} ocupado={decisaoOcupada !== ''} onCriar={criarDecisaoEnvio} />
               {decisoesHumanas.length > 0 && (
                 <div className="cards">
                   {decisoesHumanas.map((decisao) => (

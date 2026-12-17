@@ -443,3 +443,6 @@ pre {
 @media (prefers-reduced-motion: no-preference) {
   .panel, .tabs button, .card { transition: background 180ms ease, color 180ms ease, border-color 180ms ease; }
 }
+.envio-decisao { display: grid; gap: .7rem; border: 1px solid rgba(122,162,255,.28); border-radius: .7rem; padding: .8rem; margin: .8rem 0; }
+.texto-envio { white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(0,0,0,.22); border-radius: .5rem; padding: .65rem; max-height: 12rem; overflow: auto; }
+.preparar-envio { display: grid; gap: .7rem; margin-bottom: 1rem; }

@@ -1,6 +1,6 @@
 # Evidências F19 — decisões humanas com validade, custo e impacto
 
-Escopo desta fatia: decisões operacionais de escopo criadas a partir de passos bloqueados de planos pausados. Ainda não cobre autorização de envio externo.
+Escopo desta fatia: decisões operacionais de escopo criadas a partir de passos bloqueados e decisões pontuais de envio em modo teste. Ainda não cobre despacho real por provedor externo.
 
 ## Backend PostgreSQL + fila + Firecracker/KVM
 
@@ -21,6 +21,7 @@ Cobertura específica F19:
 - `decisoes-reconciliadas.json`: depois da mudança do alvo, substitutas foram criadas e pendências antigas viraram `superseded`; nenhum passo ficou com mais de uma decisão `pending`/`deferred`.
 - `decisao-cancelamento.json`: a alternativa `cancel_plan` foi aplicada uma vez e cancelou o plano pausado.
 - `regra-salva-backend.json`, `regra-repeticao-idempotente.json`, `regra-diferente-conflito.json` e `regra-contexto-memoria.json`: regra delimitada separada foi criada uma vez, repetiu idempotentemente, recusou variação e ficou recuperável pela memória real.
+- `envio-*.json`/`envio-*.txt`: decisão de envio criada idempotentemente com destinatário, texto exato, mídia por digest, ambiente `test` e custo; tentativa em outro destino foi recusada; corrida simultânea convergiu para 200/409; uma única outbox pendente foi criada sem declarar despacho; criação simultânea convergiu para um único rascunho; mudança de destinatário invalidou antes do efeito; recusa e expiração preguiçosa liberaram reservas sem outbox.
 
 ## Navegador real
 
@@ -52,4 +53,6 @@ Na validação final, aprovar `cancel_plan` pela UI persistiu `applied`, versão
 
 - A corrida visual exata em duas abas não foi comprovada porque a atualização incremental sincronizou a interface; a concorrência real foi comprovada no backend pelas duas chamadas simultâneas com resultado 200/409.
 - A decisão de escopo é distinta do aceite do cliente e da futura permissão de envio externo.
-- Envio com destinatário/texto/mídia/ambiente e invalidação de concessões fora do escopo interno do passo continuam pendentes em F19.
+- Despacho real por provedor, liquidação do envio, transporte binário de mídia, janela/consentimento/preferências do canal e invalidação de concessões fora do escopo interno do passo continuam pendentes em F19. O botão `Salvar regra delimitada` permanece em decisões `send` terminais por ser ação separada que não reaplica a autorização.
+
+Na validação de envio em navegador real, a criação partiu do formulário da área Decisões; o cartão mostrou destinatário/email/canal, ambiente, finalidade, mídia com digest, texto exato, custo 1 USD e validade. Aprovar `authorize_send` persistiu `applied` e gerou exatamente uma outbox pendente, sem afirmar despacho externo. Capturas em `envio-cartao-pendente.webp`, `envio-aplicado-reload.webp`, `envio-mobile-360.webp` e vídeo `envio-navegador.mp4`.

@@ -1,0 +1,9 @@
+--- send_request
+3bdcbce8-18a3-4d6c-9533-66d32bc65ea2|queued|2|Homologação F19 validada em teste.
+Este aviso é somente enfileiramento autorizado em modo teste.|[{"kind": "reference", "label": "captura sintética final da homologação", "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "source_key": "painel"}]|1|USD|93c87039bee77cf379f3d27b34e5cf022b99fb3dcd54ab115fc11d322f98d9b7|send-request:3bdcbce8-18a3-4d6c-9533-66d32bc65ea2
+--- outbox
+8deb78f7-d5a5-4442-8fbd-ad70ea3e39f6|email|destinatario.alterado@example.test|send-request:3bdcbce8-18a3-4d6c-9533-66d32bc65ea2|send-decision:b8cda149-ffda-4b5f-92e7-bd11775607c7|{"text": "Homologação F19 validada em teste.\nEste aviso é somente enfileiramento autorizado em modo teste.", "media": [{"kind": "reference", "label": "captura sintética final da homologação", "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "source_key": "painel"}], "schema": 1, "purpose": "delivery_update", "decision_id": "b8cda149-ffda-4b5f-92e7-bd11775607c7", "environment": "test", "send_request_id": "3bdcbce8-18a3-4d6c-9533-66d32bc65ea2"}|2026-12-17 20:24:08.929068+00
+--- outbox_count_for_text
+1
+--- reservation
+message|send-request:3bdcbce8-18a3-4d6c-9533-66d32bc65ea2|1|USD|reserved|reserva de envio em modo teste aguardando decisão humana

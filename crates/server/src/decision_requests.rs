@@ -290,7 +290,7 @@ fn alternatives_json() -> serde_json::Value {
     ])
 }
 
-async fn insert_decision_event(
+pub(crate) async fn insert_decision_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace_id: Uuid,
     decision_id: Uuid,
@@ -506,6 +506,55 @@ pub async fn list_decision_requests(State(state): State<AppState>, headers: Head
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    let expired = sqlx::query(
+        "SELECT id, target_type, target_id FROM human_decisions
+         WHERE workspace_id = $1 AND status = 'pending' AND valid_until <= now()
+         FOR UPDATE",
+    )
+    .bind(auth.workspace_id)
+    .fetch_all(&mut *tx)
+    .await;
+    let Ok(expired) = expired else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    for row in expired {
+        let decision_id = row.get::<Uuid, _>("id");
+        if row.get::<String, _>("target_type") == "message_send"
+            && crate::send_decisions::close_send_request(
+                &mut tx,
+                auth.workspace_id,
+                row.get::<Uuid, _>("target_id"),
+                "superseded",
+            )
+            .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        let updated = sqlx::query(
+            "UPDATE human_decisions
+             SET status = 'expired', version = version + 1, updated_at = now()
+             WHERE workspace_id = $1 AND id = $2 AND status = 'pending'",
+        )
+        .bind(auth.workspace_id)
+        .bind(decision_id)
+        .execute(&mut *tx)
+        .await;
+        if updated.is_err()
+            || insert_decision_event(
+                &mut tx,
+                auth.workspace_id,
+                decision_id,
+                "expired",
+                None,
+                serde_json::json!({"reason": "validity_elapsed"}),
+            )
+            .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
     let reopened = sqlx::query(
         "UPDATE human_decisions
          SET status = 'pending', deferred_until = NULL, version = version + 1, updated_at = now()
@@ -614,6 +663,10 @@ pub struct RespondDecisionRequest {
     reason: String,
     #[serde(default)]
     defer_minutes: Option<i64>,
+    #[serde(default)]
+    recipient_id: Option<Uuid>,
+    #[serde(default)]
+    destination: Option<String>,
 }
 
 fn response_digest(
@@ -1117,6 +1170,18 @@ pub async fn respond_decision_request(
     }
     let valid_until = row.get::<chrono::DateTime<chrono::Utc>, _>("valid_until");
     if valid_until <= chrono::Utc::now() {
+        if row.get::<String, _>("target_type") == "message_send"
+            && crate::send_decisions::close_send_request(
+                &mut tx,
+                auth.workspace_id,
+                row.get::<Uuid, _>("target_id"),
+                "superseded",
+            )
+            .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         let updated = sqlx::query(
             "UPDATE human_decisions SET status = 'expired', version = version + 1, updated_at = now()
              WHERE workspace_id = $1 AND id = $2 AND status = 'pending'",
@@ -1148,27 +1213,85 @@ pub async fn respond_decision_request(
             "a validade da decisão expirou e ela não pode ser aplicada",
         );
     }
-    if row.get::<String, _>("target_type") != "goal_plan_step" {
-        return error(
-            StatusCode::CONFLICT,
-            "unsupported_decision_target",
-            "este tipo de decisão ainda não tem aplicação implementada",
-        );
-    }
-    let step_id = row.get::<Uuid, _>("target_id");
-    let snapshot = match load_step_snapshot(&mut tx, auth.workspace_id, step_id).await {
-        Ok(Some(snapshot)) => snapshot,
-        Ok(None) => {
+    let target_type = row.get::<String, _>("target_type");
+    let target_id = row.get::<Uuid, _>("target_id");
+    if target_type == "message_send" {
+        let evidence = row.get::<serde_json::Value, _>("evidence");
+        let expected_recipient = evidence
+            .get("recipient_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        let expected_destination = evidence
+            .get("recipient_destination")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if request
+            .recipient_id
+            .is_some_and(|recipient| recipient.to_string() != expected_recipient)
+            || request
+                .destination
+                .as_deref()
+                .is_some_and(|destination| destination != expected_destination)
+        {
             return error(
                 StatusCode::CONFLICT,
-                "decision_target_missing",
-                "o alvo da decisão não existe mais",
+                "decision_target_mismatch",
+                "esta autorização vale somente para o destinatário e destino exibidos; ela não pode ser aplicada a outro destino",
             );
         }
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let step_id = target_id;
+    let current_digest = match target_type.as_str() {
+        "goal_plan_step" => {
+            let snapshot = match load_step_snapshot(&mut tx, auth.workspace_id, target_id).await {
+                Ok(Some(snapshot)) => snapshot,
+                Ok(None) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "decision_target_missing",
+                        "o alvo da decisão não existe mais",
+                    );
+                }
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            snapshot_digest(&snapshot)
+        }
+        "message_send" => {
+            match crate::send_decisions::send_target_digest(&mut tx, auth.workspace_id, target_id)
+                .await
+            {
+                Ok(Some(digest)) => digest,
+                Ok(None) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "decision_target_missing",
+                        "o alvo da decisão não existe mais",
+                    );
+                }
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+        _ => {
+            return error(
+                StatusCode::CONFLICT,
+                "unsupported_decision_target",
+                "este tipo de decisão ainda não tem aplicação implementada",
+            );
+        }
     };
-    let current_digest = snapshot_digest(&snapshot);
     if current_digest != row.get::<String, _>("target_digest") {
+        if target_type == "message_send"
+            && crate::send_decisions::close_send_request(
+                &mut tx,
+                auth.workspace_id,
+                target_id,
+                "superseded",
+            )
+            .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         let updated = sqlx::query(
             "UPDATE human_decisions SET status = 'superseded', version = version + 1, updated_at = now()
              WHERE workspace_id = $1 AND id = $2 AND status = 'pending'",
@@ -1229,12 +1352,28 @@ pub async fn respond_decision_request(
                 "registre o motivo da recusa",
             );
         }
+        if target_type == "message_send"
+            && crate::send_decisions::close_send_request(
+                &mut tx,
+                auth.workspace_id,
+                target_id,
+                "cancelled",
+            )
+            .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         new_status = "refused";
         events.push((
             "refused",
             serde_json::json!({"reason": reason, "expected_version": request.expected_version}),
         ));
-        application_result = serde_json::json!({"kind": "refused", "effect": "permanece pausado"});
+        application_result = if target_type == "message_send" {
+            serde_json::json!({"kind": "refused", "effect": "rascunho_cancelado_reserva_liberada"})
+        } else {
+            serde_json::json!({"kind": "refused", "effect": "permanece pausado"})
+        };
     } else {
         alternative_key = clean_text(&request.alternative_key, 80);
         let alternatives = row.get::<serde_json::Value, _>("alternatives");
@@ -1254,19 +1393,41 @@ pub async fn respond_decision_request(
             .get("effect")
             .and_then(|value| value.as_str())
             .unwrap_or_default();
-        application_result = match apply_alternative(
-            &mut tx,
-            auth.workspace_id,
-            decision_id,
-            row.get::<Uuid, _>("goal_id"),
-            row.get::<Uuid, _>("plan_id"),
-            step_id,
-            effect,
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        application_result = if target_type == "message_send" {
+            match crate::send_decisions::apply_send_alternative(
+                &mut tx,
+                auth.workspace_id,
+                decision_id,
+                target_id,
+                effect,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(reason) if reason == "send_authorization_invalid" => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "send_authorization_invalid",
+                        "destinatário, ambiente, reserva, ferramenta ou estado do objetivo não permitem este envio agora",
+                    );
+                }
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        } else {
+            match apply_alternative(
+                &mut tx,
+                auth.workspace_id,
+                decision_id,
+                row.get::<Uuid, _>("goal_id"),
+                row.get::<Uuid, _>("plan_id"),
+                step_id,
+                effect,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
         };
         new_status = "applied";
         events.push((

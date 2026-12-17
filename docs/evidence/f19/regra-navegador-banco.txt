@@ -1,0 +1,2 @@
+decision_rule_id=5a87c807-de77-46ab-8027-65744a07494d
+5a87c807-de77-46ab-8027-65744a07494d|abababab-abab-abab-abab-abababababab|f2ebb3d8-4985-400b-b864-a77a02bb90f8|não repetir porque a autorização do objetivo expirou|neste projeto, não repetir o passo observe quando a autorização do objetivo expirar; manter pausa para revisão humana|2026-12-18 07:32:36.858559+00|t

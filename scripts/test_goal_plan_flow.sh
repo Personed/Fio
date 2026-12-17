@@ -1210,6 +1210,69 @@ PY
 cancel_plan_state=$(db_at_workspace "SELECT status || ':' || COALESCE((interruption->>'kind'),'') FROM goal_plans WHERE id='$plan_event_failure'")
 [[ "$cancel_plan_state" == "cancelled:cancelled" ]]
 
+# Salvar regra delimitada é uma ação separada do aceite pontual: valida projeto,
+# versão da decisão, trecho, texto e validade, e entra na memória real usada pelo contexto.
+rule_base_version=$(python3 - <<'PY'
+import json
+print(json.load(open('/tmp/fio-decision-cancel.json'))['decision']['version'])
+PY
+)
+wrong_rule_payload=$(python3 - "$rule_base_version" <<'PY'
+import json,sys
+print(json.dumps({"expected_version":int(sys.argv[1]),"project_id":"00000000-0000-0000-0000-000000000999","approved_excerpt":"falha externa confirmada","rule_text":"regra fora do projeto afetado","valid_hours":24}))
+PY
+)
+status=$(api_post "/v1/decisions/$cancel_decision/rules" "$wrong_rule_payload" /tmp/fio-decision-rule-wrong-project.json)
+[[ "$status" == "400" ]]
+grep -q decision_rule_project_out_of_scope /tmp/fio-decision-rule-wrong-project.json
+rule_payload=$(python3 - "$rule_base_version" "$project" <<'PY'
+import json,sys
+print(json.dumps({"expected_version":int(sys.argv[1]),"project_id":sys.argv[2],"approved_excerpt":"falha externa confirmada; cancelar este plano","rule_text":"cancelar somente este plano quando o check externo nomeado falhar","valid_hours":24}))
+PY
+)
+status=$(api_post "/v1/decisions/$cancel_decision/rules" "$rule_payload" /tmp/fio-decision-rule-saved.json)
+[[ "$status" == "201" ]]
+python3 - "$cancel_decision" "$project" "$goal_id" <<'PY' >/tmp/fio-decision-rule.ids
+import json,sys
+row=json.load(open('/tmp/fio-decision-rule-saved.json'))['rule']
+assert row['project_id']==sys.argv[2], row
+assert row['goal_id']==sys.argv[3], row
+assert row['client_key']=='', row
+assert row['decision']=='cancelar somente este plano quando o check externo nomeado falhar', row
+assert row['source_revision'].startswith(f"human_decision:{sys.argv[1]}:response_version:1:target:"), row
+assert row['valid_until'], row
+print(row['id']+' '+row['source_revision'])
+PY
+rule_id=$(cut -d' ' -f1 /tmp/fio-decision-rule.ids)
+rule_source=$(cut -d' ' -f2 /tmp/fio-decision-rule.ids)
+status=$(api_post "/v1/decisions/$cancel_decision/rules" "$rule_payload" /tmp/fio-decision-rule-repeat.json)
+[[ "$status" == "200" ]]
+repeat_rule=$(python3 -c 'import json; print(json.load(open("/tmp/fio-decision-rule-repeat.json"))["rule"]["id"])')
+[[ "$repeat_rule" == "$rule_id" ]]
+rule_count=$(db_at_workspace "SELECT count(*) FROM memory_decisions WHERE source_revision='$rule_source'")
+[[ "$rule_count" == "1" ]]
+changed_rule_payload=$(python3 - "$rule_base_version" "$project" <<'PY'
+import json,sys
+print(json.dumps({"expected_version":int(sys.argv[1]),"project_id":sys.argv[2],"approved_excerpt":"falha externa confirmada; cancelar este plano","rule_text":"regra diferente para o mesmo aceite","valid_hours":24}))
+PY
+)
+status=$(api_post "/v1/decisions/$cancel_decision/rules" "$changed_rule_payload" /tmp/fio-decision-rule-changed.json)
+[[ "$status" == "409" ]]
+grep -q decision_rule_already_saved /tmp/fio-decision-rule-changed.json
+saved_rule_state=$(db_at_workspace "SELECT saved_rule_id FROM human_decisions WHERE id='$cancel_decision'")
+[[ "$saved_rule_state" == "$rule_id" ]]
+rule_event_count=$(db_at_workspace "SELECT count(*) FROM human_decision_events WHERE decision_id='$cancel_decision' AND event_type='rule_saved'")
+[[ "$rule_event_count" == "1" ]]
+status=$(api_get "/v1/projects/$project/memory/context?goal_id=$goal_id&query=cancelar" /tmp/fio-decision-rule-context.json)
+[[ "$status" == "200" ]]
+python3 - "$rule_id" <<'PY'
+import json,sys
+ctx=json.load(open('/tmp/fio-decision-rule-context.json'))
+item=next((item for item in ctx['items'] if item['type']=='decision' and item['id']==sys.argv[1]), None)
+assert item, ctx
+assert 'cancelar somente este plano' in item['decision'], item
+PY
+
 login test-github-user-other
 other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/plans" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$other_count" == "0" ]]
@@ -1217,4 +1280,4 @@ other_decisions=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/de
 [[ "$other_decisions" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada e invalidação por HEAD/concessão individual/ferramenta/orçamento, e isolamento"
+echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada, regra delimitada separada e invalidação por HEAD/concessão individual/ferramenta/orçamento, e isolamento"

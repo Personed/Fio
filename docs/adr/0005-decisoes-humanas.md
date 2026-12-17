@@ -19,4 +19,4 @@ A resposta exige sessão, CSRF, `expected_version`, decisão `pending`, validade
 - Nenhuma aprovação vira comando livre ou permissão ampla; somente os três efeitos declarados existem.
 - A aplicação é atômica com a resposta e não pode ser repetida pelo mesmo registro.
 - A decisão de escopo fica separada de aceite do cliente e de uma futura permissão de envio externo.
-- Ainda não há decisões `send`, destinatário/mídia/texto de envio, regra delimitada salva separadamente nem invalidação por concessões de clientes externas ou fora do escopo interno do passo. As demais lacunas permanecem abertas em F19.
+- Ainda não há decisões `send`, destinatário/mídia/texto de envio nem invalidação por concessões de clientes externas ou fora do escopo interno do passo. As demais lacunas permanecem abertas em F19.

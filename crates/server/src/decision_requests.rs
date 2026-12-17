@@ -484,6 +484,7 @@ fn decision_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         },
         "applied_at": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("applied_at").map(|value| value.to_rfc3339()),
         "application_result": row.get::<serde_json::Value, _>("application_result"),
+        "saved_rule_id": row.get::<Option<Uuid>, _>("saved_rule_id"),
         "version": row.get::<i32, _>("version"),
         "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
         "updated_at": row.get::<chrono::DateTime<chrono::Utc>, _>("updated_at").to_rfc3339(),
@@ -820,6 +821,247 @@ async fn apply_alternative(
         }
         _ => Err("efeito de alternativa desconhecido".into()),
     }
+}
+
+#[derive(Deserialize)]
+pub struct SaveDecisionRuleRequest {
+    expected_version: i32,
+    project_id: Uuid,
+    approved_excerpt: String,
+    rule_text: String,
+    #[serde(default)]
+    valid_hours: Option<i64>,
+}
+
+fn rule_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
+    serde_json::json!({
+        "id": row.get::<Uuid, _>("id"),
+        "project_id": row.get::<Uuid, _>("project_id"),
+        "goal_id": row.get::<Option<Uuid>, _>("goal_id"),
+        "client_key": row.get::<String, _>("client_key"),
+        "approved_excerpt": row.get::<String, _>("approved_excerpt"),
+        "decision": row.get::<String, _>("decision"),
+        "source_revision": row.get::<String, _>("source_revision"),
+        "valid_from": row.get::<chrono::DateTime<chrono::Utc>, _>("valid_from").to_rfc3339(),
+        "valid_until": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("valid_until").map(|value| value.to_rfc3339()),
+        "revoked": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("revoked_at").is_some(),
+    })
+}
+
+fn saved_rule_digest(
+    decision_id: Uuid,
+    project_id: Uuid,
+    approved_excerpt: &str,
+    rule_text: &str,
+    valid_hours: i64,
+) -> String {
+    let canonical = serde_json::json!({
+        "decision_id": decision_id,
+        "project_id": project_id,
+        "approved_excerpt": approved_excerpt,
+        "rule_text": rule_text,
+        "valid_hours": valid_hours,
+    });
+    hex::encode(sha256_hex(&canonical.to_string()))
+}
+
+async fn load_saved_rule(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    rule_id: Uuid,
+) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
+    sqlx::query("SELECT * FROM memory_decisions WHERE workspace_id = $1 AND id = $2")
+        .bind(workspace_id)
+        .bind(rule_id)
+        .fetch_optional(&mut **tx)
+        .await
+}
+
+pub async fn save_decision_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(decision_id): Path<Uuid>,
+    Json(request): Json<SaveDecisionRuleRequest>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let approved_excerpt = clean_text(&request.approved_excerpt, 400);
+    let rule_text = clean_text(&request.rule_text, 300);
+    if approved_excerpt.is_empty() || rule_text.is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid_decision_rule",
+            "trecho aprovado e regra delimitada são obrigatórios",
+        );
+    }
+    let valid_hours = request.valid_hours.unwrap_or(24);
+    if !(1..=168).contains(&valid_hours) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid_decision_rule_validity",
+            "a regra delimitada precisa expirar entre 1 hora e 7 dias",
+        );
+    }
+    let mut tx = match begin_cost_tx(&state, &auth).await {
+        Ok(tx) => tx,
+        Err(status) => return status.into_response(),
+    };
+    let row =
+        sqlx::query("SELECT * FROM human_decisions WHERE workspace_id = $1 AND id = $2 FOR UPDATE")
+            .bind(auth.workspace_id)
+            .bind(decision_id)
+            .fetch_optional(&mut *tx)
+            .await;
+    let row = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if !matches!(
+        row.get::<String, _>("status").as_str(),
+        "applied" | "refused"
+    ) {
+        return error(
+            StatusCode::CONFLICT,
+            "decision_rule_not_terminal",
+            "somente uma decisão aplicada ou recusada pode originar uma regra delimitada",
+        );
+    }
+    let digest = saved_rule_digest(
+        decision_id,
+        request.project_id,
+        &approved_excerpt,
+        &rule_text,
+        valid_hours,
+    );
+    if let Some(existing_rule_id) = row.get::<Option<Uuid>, _>("saved_rule_id") {
+        if row.get::<String, _>("saved_rule_digest") == digest {
+            let existing = match load_saved_rule(&mut tx, auth.workspace_id, existing_rule_id).await
+            {
+                Ok(Some(existing)) => existing,
+                Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let rule = rule_json(&existing);
+            if tx.commit().await.is_err() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            return (StatusCode::OK, Json(serde_json::json!({"rule": rule}))).into_response();
+        }
+        return error(
+            StatusCode::CONFLICT,
+            "decision_rule_already_saved",
+            "esta decisão já possui uma regra delimitada diferente",
+        );
+    }
+    if row.get::<i32, _>("version") != request.expected_version {
+        return error(
+            StatusCode::CONFLICT,
+            "decision_version_conflict",
+            "a decisão mudou; recarregue antes de salvar a regra",
+        );
+    }
+    let project_allowed = row
+        .get::<serde_json::Value, _>("affected_projects")
+        .as_array()
+        .is_some_and(|projects| {
+            projects.iter().any(|project| {
+                project.get("project_id").and_then(|value| value.as_str())
+                    == Some(request.project_id.to_string().as_str())
+            })
+        });
+    if !project_allowed {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "decision_rule_project_out_of_scope",
+            "a regra precisa ficar limitada a um projeto afetado pela decisão",
+        );
+    }
+    let goal_id = row.get::<Option<Uuid>, _>("goal_id");
+    let response_version = row
+        .get::<Option<i32>, _>("response_version")
+        .unwrap_or_default();
+    let target_digest = row.get::<String, _>("target_digest");
+    let source_revision = format!(
+        "human_decision:{decision_id}:response_version:{response_version}:target:{}",
+        &target_digest[..12]
+    );
+    let rule_id = Uuid::new_v4();
+    let valid_until = chrono::Utc::now() + chrono::Duration::hours(valid_hours);
+    let inserted = sqlx::query(
+        "INSERT INTO memory_decisions (
+           workspace_id, id, project_id, goal_id, client_key, approved_excerpt, excerpt_hash,
+           decision, source_revision, valid_until, created_by_user_id
+         ) VALUES ($1,$2,$3,$4,'',$5,$6,$7,$8,$9,$10)
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(rule_id)
+    .bind(request.project_id)
+    .bind(goal_id)
+    .bind(&approved_excerpt)
+    .bind(sha256_hex(&approved_excerpt))
+    .bind(&rule_text)
+    .bind(&source_revision)
+    .bind(valid_until)
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await;
+    let inserted = match inserted {
+        Ok(inserted) => inserted,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let updated = sqlx::query(
+        "UPDATE human_decisions
+         SET saved_rule_id = $3, saved_rule_digest = $4, version = version + 1, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND saved_rule_id IS NULL",
+    )
+    .bind(auth.workspace_id)
+    .bind(decision_id)
+    .bind(rule_id)
+    .bind(&digest)
+    .execute(&mut *tx)
+    .await;
+    let updated = match updated {
+        Ok(updated) => updated,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if updated.rows_affected() != 1 {
+        return error(
+            StatusCode::CONFLICT,
+            "decision_rule_already_saved",
+            "outra regra foi salva primeiro para esta decisão",
+        );
+    }
+    if insert_decision_event(
+        &mut tx,
+        auth.workspace_id,
+        decision_id,
+        "rule_saved",
+        Some(auth.user_id),
+        serde_json::json!({
+            "rule_id": rule_id,
+            "project_id": request.project_id,
+            "goal_id": goal_id,
+            "valid_hours": valid_hours,
+            "expected_version": request.expected_version,
+        }),
+    )
+    .await
+    .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let rule = rule_json(&inserted);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::CREATED, Json(serde_json::json!({"rule": rule}))).into_response()
 }
 
 pub async fn respond_decision_request(

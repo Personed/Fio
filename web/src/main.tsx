@@ -168,6 +168,7 @@ type DecisaoHumana = {
     responded_at?: string | null;
   };
   application_result: Record<string, unknown>;
+  saved_rule_id?: string | null;
   version: number;
 };
 
@@ -902,13 +903,21 @@ function CartaoDecisaoHumana({
   decisao,
   ocupado,
   onResponder,
+  onSalvarRegra,
 }: {
   decisao: DecisaoHumana;
   ocupado: string;
   onResponder: (decisao: DecisaoHumana, action: 'approve' | 'refuse' | 'defer', alternativeKey: string, motivo: string) => void;
+  onSalvarRegra: (decisao: DecisaoHumana, regra: { project_id: string; approved_excerpt: string; rule_text: string; valid_hours: number }) => void;
 }) {
   const [motivo, setMotivo] = useState('');
+  const [regraAberta, setRegraAberta] = useState(false);
+  const [regraProjeto, setRegraProjeto] = useState(decisao.affected_projects[0]?.project_id ?? '');
+  const [regraTrecho, setRegraTrecho] = useState('');
+  const [regraTexto, setRegraTexto] = useState('');
+  const [regraHoras, setRegraHoras] = useState(24);
   const pendente = decisao.status === 'pending';
+  const podeSalvarRegra = ['applied', 'refused'].includes(decisao.status) && !decisao.saved_rule_id;
   const recomendada = decisao.recommendation_key;
   return (
     <article className="card decisao-humana">
@@ -955,13 +964,57 @@ function CartaoDecisaoHumana({
           </div>
         </>
       ) : (
-        <dl className="custos">
-          <div><dt>Resposta</dt><dd>{decisao.response.action || decisao.status} {decisao.response.alternative_key ? `· ${decisao.response.alternative_key}` : ''}</dd></div>
-          {decisao.response.version && <div><dt>Versão respondida</dt><dd>{decisao.response.version}</dd></div>}
-          {decisao.response.reason && <div><dt>Motivo</dt><dd>{decisao.response.reason}</dd></div>}
-          {decisao.response.digest && <div><dt>Digest da resposta</dt><dd>{decisao.response.digest.slice(0, 16)}</dd></div>}
-          {decisao.deferred_until && <div><dt>Adiada até</dt><dd>{new Date(decisao.deferred_until).toLocaleString('pt-BR')}</dd></div>}
-        </dl>
+        <>
+          <dl className="custos">
+            <div><dt>Resposta</dt><dd>{decisao.response.action || decisao.status} {decisao.response.alternative_key ? `· ${decisao.response.alternative_key}` : ''}</dd></div>
+            {decisao.response.version && <div><dt>Versão respondida</dt><dd>{decisao.response.version}</dd></div>}
+            {decisao.response.reason && <div><dt>Motivo</dt><dd>{decisao.response.reason}</dd></div>}
+            {decisao.response.digest && <div><dt>Digest da resposta</dt><dd>{decisao.response.digest.slice(0, 16)}</dd></div>}
+            {decisao.deferred_until && <div><dt>Adiada até</dt><dd>{new Date(decisao.deferred_until).toLocaleString('pt-BR')}</dd></div>}
+            {decisao.saved_rule_id && <div><dt>Regra delimitada</dt><dd>salva separadamente · {decisao.saved_rule_id.slice(0, 8)}</dd></div>}
+          </dl>
+          {podeSalvarRegra && !regraAberta && (
+            <div className="card-actions">
+              <button type="button" onClick={() => {
+                setRegraTrecho(decisao.response.reason || decisao.question);
+                setRegraAberta(true);
+              }}>Salvar regra delimitada</button>
+            </div>
+          )}
+          {podeSalvarRegra && regraAberta && (
+            <form className="regra-delimitada" onSubmit={(event) => {
+              event.preventDefault();
+              onSalvarRegra(decisao, {
+                project_id: regraProjeto,
+                approved_excerpt: regraTrecho,
+                rule_text: regraTexto,
+                valid_hours: regraHoras,
+              });
+            }}>
+              <p>Esta regra é separada do aceite pontual: ela não altera a resposta já registrada, mas pode orientar inferências futuras somente neste projeto/objetivo até a validade.</p>
+              {decisao.affected_projects.length > 1 ? (
+                <label>Projeto da regra
+                  <select value={regraProjeto} onChange={(event) => setRegraProjeto(event.target.value)}>
+                    {decisao.affected_projects.map((projeto) => <option key={projeto.project_id} value={projeto.project_id}>{projeto.name}</option>)}
+                  </select>
+                </label>
+              ) : <p>Projeto da regra: {decisao.affected_projects[0]?.name}</p>}
+              <label>Trecho aprovado usado como referência
+                <textarea rows={2} maxLength={400} value={regraTrecho} onChange={(event) => setRegraTrecho(event.target.value)} required />
+              </label>
+              <label>Regra delimitada
+                <textarea rows={2} maxLength={300} value={regraTexto} onChange={(event) => setRegraTexto(event.target.value)} placeholder="Ex.: neste projeto, cancelar plano quando o check nomeado falhar" required />
+              </label>
+              <label>Validade em horas
+                <input type="number" min={1} max={168} value={regraHoras} onChange={(event) => setRegraHoras(Number(event.target.value))} required />
+              </label>
+              <div className="card-actions">
+                <button type="submit" disabled={!regraProjeto || !regraTrecho.trim() || !regraTexto.trim() || ocupado === decisao.id}>Salvar regra separadamente</button>
+                <button type="button" onClick={() => setRegraAberta(false)}>Cancelar</button>
+              </div>
+            </form>
+          )}
+        </>
       )}
     </article>
   );
@@ -1325,6 +1378,22 @@ function App() {
     }
   }
 
+  async function salvarRegraDecisao(decisao: DecisaoHumana, regra: { project_id: string; approved_excerpt: string; rule_text: string; valid_hours: number }) {
+    setErroAcao('');
+    setDecisaoOcupada(decisao.id);
+    try {
+      await api(`/v1/decisions/${decisao.id}/rules`, mutacao('POST', {
+        expected_version: decisao.version,
+        ...regra,
+      }));
+      await carregar(true);
+    } catch {
+      setErroAcao('A regra não foi salva; ela precisa ficar limitada ao projeto afetado e à versão atual da decisão.');
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -1486,7 +1555,7 @@ function App() {
               {decisoesHumanas.length > 0 && (
                 <div className="cards">
                   {decisoesHumanas.map((decisao) => (
-                    <CartaoDecisaoHumana key={decisao.id} decisao={decisao} ocupado={decisaoOcupada} onResponder={responderDecisao} />
+                    <CartaoDecisaoHumana key={decisao.id} decisao={decisao} ocupado={decisaoOcupada} onResponder={responderDecisao} onSalvarRegra={salvarRegraDecisao} />
                   ))}
                 </div>
               )}

@@ -216,6 +216,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/decisions/{decision_id}/resolve": {
                 "post": { "summary": "Aprova, recusa ou adia uma decisão somente na versão, digest e validade atuais", "responses": { "200": { "description": "Resposta registrada" }, "409": { "description": "Decisão vencida, substituída ou já respondida" } } }
             },
+            "/v1/decisions/{decision_id}/rules": {
+                "post": { "summary": "Salva separadamente uma regra delimitada por projeto, trecho, digest e validade", "responses": { "201": { "description": "Regra criada" }, "200": { "description": "Mesma regra repetida" }, "409": { "description": "Decisão mudou ou já possui regra diferente" } } }
+            },
             "/v1/projects/{project_id}/facts/summary": {
                 "get": {
                     "summary": "Projeta fatos GitHub, estado de checks, lacunas e próxima ação de um projeto",
@@ -398,6 +401,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/decisions/{decision_id}/resolve",
             post(decision_requests::respond_decision_request),
+        )
+        .route(
+            "/v1/decisions/{decision_id}/rules",
+            post(decision_requests::save_decision_rule),
         )
         .route(
             "/v1/clients",

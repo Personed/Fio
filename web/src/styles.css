@@ -234,6 +234,7 @@ dd { margin: 0; color: #e2e8f0; overflow-wrap: anywhere; }
 }
 .alternativa.recomendada { border-color: rgba(147,197,253,.65); }
 .alternativa h4 { margin: 0 0 .4rem; }
+.regra-delimitada { display: grid; gap: .7rem; border-top: 1px solid rgba(255,255,255,.12); padding-top: .8rem; margin-top: .8rem; }
 .aviso { color: #fde68a; }
 .erro {
   border: 1px solid rgba(248,113,113,.5);

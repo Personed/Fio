@@ -13,7 +13,8 @@ A área **Decisões** mostra escolhas operacionais pendentes com alternativas, r
 - Recusa exige motivo. Adiamento é limitado e reabre depois do prazo, com nova versão.
 - A trilha `human_decision_events` registra criação, resposta, aplicação, expiração, substituição e reabertura sem segredos.
 - Decisão de escopo não é aceite do cliente nem permissão de envio externo.
+- Salvar regra é uma ação separada do aceite pontual. A regra exige projeto afetado, trecho aprovado, texto delimitado e validade de até 7 dias; vira `memory_decisions` real, com trilha `rule_saved`, e pode orientar inferências futuras somente nesse escopo.
 
 ## Limitação desta fatia
 
-Ainda não existem decisões de envio com destinatário, texto exato, mídia, ambiente e custo externo; regras delimitadas salvas separadamente; nem aplicação a outro tipo de destino. Esses pontos continuam na issue F19.
+Ainda não existem decisões de envio com destinatário, texto exato, mídia, ambiente e custo externo; nem aplicação a outro tipo de destino. Esses pontos continuam na issue F19.

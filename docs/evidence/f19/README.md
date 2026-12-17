@@ -1,6 +1,6 @@
 # Evidências F19 — decisões humanas com validade, custo e impacto
 
-Escopo desta fatia: decisões operacionais de escopo criadas a partir de passos bloqueados de planos pausados. Ainda não cobre autorização de envio externo nem regra delimitada reutilizável.
+Escopo desta fatia: decisões operacionais de escopo criadas a partir de passos bloqueados de planos pausados. Ainda não cobre autorização de envio externo.
 
 ## Backend PostgreSQL + fila + Firecracker/KVM
 
@@ -20,6 +20,7 @@ Cobertura específica F19:
 - `decisao-head-invalidada.json`, `decisao-concessao-invalidada.json`, `decisao-ferramenta-invalidada.json` e `decisao-orcamento-invalidada.json`: novo HEAD, revogação de concessão individual F18, ferramenta desabilitada e orçamento reduzido invalidam a decisão antes do efeito. `concessao-revogada.json` mostra a revogação real pela API.
 - `decisoes-reconciliadas.json`: depois da mudança do alvo, substitutas foram criadas e pendências antigas viraram `superseded`; nenhum passo ficou com mais de uma decisão `pending`/`deferred`.
 - `decisao-cancelamento.json`: a alternativa `cancel_plan` foi aplicada uma vez e cancelou o plano pausado.
+- `regra-salva-backend.json`, `regra-repeticao-idempotente.json`, `regra-diferente-conflito.json` e `regra-contexto-memoria.json`: regra delimitada separada foi criada uma vez, repetiu idempotentemente, recusou variação e ficou recuperável pela memória real.
 
 ## Navegador real
 
@@ -45,10 +46,10 @@ Dados estruturados:
 - `navegador-evidence.json`: resumo do reteste de reconciliação.
 - `navegador-mobile-teclado.json`: medidas de overflow e foco.
 
-Na validação final, aprovar `cancel_plan` pela UI persistiu `applied`, versão respondida 1, digest e plano `cancelled`; reload preservou a resposta e estados terminais não tinham botões ativos. No reteste anterior, `hold_for_scope_change`, recusa com motivo e adiamento também persistiram. O console não teve erros.
+Na validação final, aprovar `cancel_plan` pela UI persistiu `applied`, versão respondida 1, digest e plano `cancelled`; reload preservou a resposta e estados terminais não tinham botões ativos. Em navegador real, uma decisão recusada gerou regra delimitada separada com validade de 12 horas; a regra persistiu após reload, apareceu na memória e o formulário ficou sem overflow em 360 px. No reteste anterior, `hold_for_scope_change`, recusa com motivo e adiamento também persistiram. O console não teve erros.
 
 ## Limitações explícitas
 
 - A corrida visual exata em duas abas não foi comprovada porque a atualização incremental sincronizou a interface; a concorrência real foi comprovada no backend pelas duas chamadas simultâneas com resultado 200/409.
 - A decisão de escopo é distinta do aceite do cliente e da futura permissão de envio externo.
-- Envio com destinatário/texto/mídia/ambiente, regras delimitadas salvas separadamente e invalidação de concessões fora do escopo interno do passo continuam pendentes em F19.
+- Envio com destinatário/texto/mídia/ambiente e invalidação de concessões fora do escopo interno do passo continuam pendentes em F19.

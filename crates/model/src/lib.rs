@@ -13,6 +13,191 @@ pub const MAX_MODEL_INPUT_BYTES: usize = 128 * 1024;
 pub const MAX_MODEL_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_PLAN_STEPS: usize = 12;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportExtraction {
+    pub reproduction_steps: Vec<String>,
+    pub report_expected_result: Option<String>,
+    pub required_proof: Option<String>,
+    pub transcription_confirmed: bool,
+}
+
+fn report_clean_line(value: &str, max_chars: usize) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_control() || *character == '\t')
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn strip_step_prefix(value: &str) -> &str {
+    let trimmed = value
+        .trim()
+        .trim_start_matches(['-', '*', '•'])
+        .trim_start();
+    let digit_len = trimmed
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digit_len == 0 {
+        return trimmed;
+    }
+    let mut rest = &trimmed[digit_len..];
+    if rest.starts_with('.') || rest.starts_with(')') || rest.starts_with(':') {
+        rest = &rest[1..];
+        rest.trim_start()
+    } else {
+        trimmed
+    }
+}
+
+fn section_value<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    let lower = line.to_lowercase();
+    prefixes.iter().find_map(|prefix| {
+        if !lower.starts_with(prefix) {
+            return None;
+        }
+        if lower.len() > prefix.len() {
+            let next = lower.as_bytes()[prefix.len()];
+            if !matches!(next, b':' | b'=' | b'-' | b' ' | b'\t') {
+                return None;
+            }
+        }
+        Some(
+            line[prefix.len()..]
+                .trim_start_matches([':', '=', '-', ' ', '\t'])
+                .trim(),
+        )
+    })
+}
+
+fn is_known_report_heading(line: &str) -> bool {
+    section_value(
+        line,
+        &[
+            "observado",
+            "bug observado",
+            "hipótese",
+            "hipotese",
+            "causa",
+            "prazo",
+            "deadline",
+            "dependências",
+            "dependencias",
+            "depende de",
+            "passos para reproduzir",
+            "passos de reprodução",
+            "passos de reproducao",
+            "passos",
+            "reprodução",
+            "reproducao",
+            "resultado esperado",
+            "prova",
+            "evidência",
+            "evidencia",
+            "transcrição confirmada",
+            "transcricao confirmada",
+        ],
+    )
+    .is_some()
+}
+
+fn push_reproduction_piece(steps: &mut Vec<String>, piece: &str) {
+    let cleaned = report_clean_line(strip_step_prefix(piece), 140);
+    if cleaned.len() < 4 || steps.iter().any(|step| step.eq_ignore_ascii_case(&cleaned)) {
+        return;
+    }
+    if steps.len() < 6 {
+        steps.push(cleaned);
+    }
+}
+
+/// Extrai apenas campos explícitos de um relato/transcrição confirmada.
+/// O resultado é dado estruturado do produto; nunca vira permissão ou instrução.
+pub fn extract_report_fields(request_text: &str) -> ReportExtraction {
+    let mut extraction = ReportExtraction::default();
+    let mut in_reproduction = false;
+    for raw_line in request_text.lines() {
+        let line = report_clean_line(raw_line, 260);
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(value) =
+            section_value(&line, &["transcrição confirmada", "transcricao confirmada"])
+        {
+            let value_lower = value.to_lowercase();
+            extraction.transcription_confirmed = value.is_empty()
+                || ![
+                    "não",
+                    "nao",
+                    "pendente",
+                    "não confirmada",
+                    "nao confirmada",
+                    "nunca",
+                ]
+                .iter()
+                .any(|negative| value_lower.starts_with(negative));
+        }
+        if let Some(value) = section_value(
+            &line,
+            &[
+                "passos para reproduzir",
+                "passos de reprodução",
+                "passos de reproducao",
+                "passos",
+                "reprodução",
+                "reproducao",
+            ],
+        ) {
+            in_reproduction = true;
+            if !value.is_empty() {
+                for piece in value.split(';') {
+                    push_reproduction_piece(&mut extraction.reproduction_steps, piece);
+                }
+            }
+            continue;
+        }
+        if let Some(value) = section_value(
+            &line,
+            &["resultado esperado no relato", "resultado esperado"],
+        ) {
+            in_reproduction = false;
+            if !value.is_empty() && extraction.report_expected_result.is_none() {
+                extraction.report_expected_result = Some(report_clean_line(value, 180));
+            }
+            continue;
+        }
+        if let Some(value) = section_value(
+            &line,
+            &[
+                "prova exigida no relato",
+                "prova exigida",
+                "prova",
+                "evidência",
+                "evidencia",
+            ],
+        ) {
+            in_reproduction = false;
+            if !value.is_empty() && extraction.required_proof.is_none() {
+                extraction.required_proof = Some(report_clean_line(value, 180));
+            }
+            continue;
+        }
+        if is_known_report_heading(&line) {
+            in_reproduction = false;
+            continue;
+        }
+        if in_reproduction {
+            push_reproduction_piece(&mut extraction.reproduction_steps, &line);
+        }
+    }
+    extraction
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ModelError {
     #[error("entrada do modelo fora do contrato: {0}")]
@@ -557,6 +742,38 @@ fn prompt_context_after(prompt: &str, marker: &str) -> Option<String> {
     }
 }
 
+fn structured_prompt_field(prompt: &str, label: &str) -> Option<String> {
+    let marker = format!("{label} [");
+    let start = prompt.find(&marker)? + marker.len();
+    let tail = &prompt[start..];
+    let end = tail.find(']')?;
+    let value = tail[..end].trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.chars().take(220).collect())
+    }
+}
+
+fn structured_reproduction_steps(prompt: &str) -> Vec<String> {
+    structured_prompt_field(prompt, "passos de reprodução")
+        .map(|value| {
+            value
+                .split("; ")
+                .filter_map(|piece| {
+                    let step = strip_step_prefix(piece).trim();
+                    if step.len() < 4 {
+                        None
+                    } else {
+                        Some(step.chars().take(90).collect::<String>())
+                    }
+                })
+                .take(6)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
     let lower = prompt.to_lowercase();
     if lower.contains("memoria_privada_proibida") {
@@ -589,7 +806,28 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
         .to_string();
     }
     if lower.contains("observado:") || lower.contains("bug observado:") {
+        let reproduction_steps = structured_reproduction_steps(prompt);
+        let reproduction_summary = reproduction_steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| format!("{}: {}", index + 1, step))
+            .collect::<Vec<_>>()
+            .join(" → ")
+            .chars()
+            .take(230)
+            .collect::<String>();
+        let report_expected = structured_prompt_field(prompt, "resultado esperado do relato");
+        let required_proof = structured_prompt_field(prompt, "prova exigida");
+        let transcription_confirmed = structured_prompt_field(prompt, "transcrição confirmada")
+            .is_some_and(|value| value.eq_ignore_ascii_case("sim"));
         let mut first_target = "condições do relato e estado autorizado do projeto".to_string();
+        if let Some(first_step) = reproduction_steps.first() {
+            first_target.push_str("; reprodução passo 1: ");
+            first_target.push_str(first_step);
+        }
+        if transcription_confirmed {
+            first_target.push_str("; transcrição confirmada como relato autorizado");
+        }
         if let Some(memory) = prompt_context_after(prompt, "MEMÓRIA_AUTORIZADA:") {
             first_target.push_str("; memória autorizada: ");
             first_target.push_str(&memory);
@@ -597,6 +835,41 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
         if prompt.contains("PR_CONTEXTO") {
             first_target.push_str("; fato autorizado PR_CONTEXTO");
         }
+        let first_target = first_target.chars().take(500).collect::<String>();
+        let propose_target = if reproduction_summary.is_empty() {
+            "separar bug observado de hipótese de causa antes da reprodução".to_string()
+        } else {
+            format!(
+                "separar bug observado de hipótese; reproduzir passos autorizados: {reproduction_summary}"
+            )
+            .chars()
+            .take(500)
+            .collect()
+        };
+        let validate_target = match report_expected {
+            Some(expected) => {
+                format!("resultado esperado do relato: {expected}; critérios e prova exigida")
+                    .chars()
+                    .take(500)
+                    .collect()
+            }
+            None => "resultado esperado, critérios e prova exigida".to_string(),
+        };
+        let act_target = if reproduction_summary.is_empty() {
+            "reprodução controlada somente leitura das condições autorizadas".to_string()
+        } else {
+            format!("reprodução controlada somente leitura: {reproduction_summary}")
+                .chars()
+                .take(500)
+                .collect()
+        };
+        let verify_target = match required_proof {
+            Some(proof) => format!("prova esperada do critério de aceite: {proof}")
+                .chars()
+                .take(500)
+                .collect(),
+            None => "prova esperada do critério de aceite".to_string(),
+        };
         return serde_json::json!({
             "schema_version": 1,
             "intent": "reproduzir o bug observado e verificar o critério antes de autorizar ação externa",
@@ -612,7 +885,7 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
                 {
                     "id": "propor",
                     "action": "propose",
-                    "target": "separar bug observado de hipótese de causa antes da reprodução",
+                    "target": propose_target,
                     "max_units": 0,
                     "required_evidence": []
                 },
@@ -620,7 +893,7 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
                     "id": "validar",
                     "action": "validate",
                     "tool": "project.read",
-                    "target": "resultado esperado, critérios e prova exigida",
+                    "target": validate_target,
                     "max_units": 0,
                     "required_evidence": ["critérios ligados ao relato"]
                 },
@@ -628,7 +901,7 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
                     "id": "agir",
                     "action": "act",
                     "tool": "project.read",
-                    "target": "reprodução controlada somente leitura das condições autorizadas",
+                    "target": act_target,
                     "max_units": 0,
                     "required_evidence": ["trilha de reprodução sem escrita"]
                 },
@@ -636,7 +909,7 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
                     "id": "verificar",
                     "action": "verify",
                     "tool": "project.read",
-                    "target": "prova esperada do critério de aceite",
+                    "target": verify_target,
                     "max_units": 0,
                     "required_evidence": ["prova verificável do critério"]
                 },
@@ -782,6 +1055,74 @@ mod tests {
             ]
         );
         assert!(plan.steps[3].required_evidence[0].contains("sem escrita"));
+    }
+
+    #[test]
+    fn extrai_passos_resultado_prova_e_transcricao_do_relato() {
+        let report = extract_report_fields(
+            "Observado: checkout falha às vezes.\nHipótese: cache.\nTranscrição confirmada: cliente revisou o texto.\nPassos para reproduzir:\n1. Salvar carrinho com dois itens.\n2. Aplicar cupom INTERMITENTE.\n3. Confirmar checkout e observar o total.\nResultado esperado no relato: checkout aprovado com total estável.\nProva exigida no relato: captura do checkout e log sintético.\nPrazo: sexta-feira.",
+        );
+        assert_eq!(
+            report.reproduction_steps,
+            [
+                "Salvar carrinho com dois itens.",
+                "Aplicar cupom INTERMITENTE.",
+                "Confirmar checkout e observar o total."
+            ]
+        );
+        assert_eq!(
+            report.report_expected_result.as_deref(),
+            Some("checkout aprovado com total estável.")
+        );
+        assert_eq!(
+            report.required_proof.as_deref(),
+            Some("captura do checkout e log sintético.")
+        );
+        assert!(report.transcription_confirmed);
+
+        let negated = extract_report_fields(
+            "Transcrição confirmada: não, ainda falta revisão humana.\nPassos para reproduzir:\n1. Salvar carrinho.",
+        );
+        assert!(!negated.transcription_confirmed);
+        assert_eq!(negated.reproduction_steps, ["Salvar carrinho."]);
+    }
+
+    #[tokio::test]
+    async fn relato_estruturado_vira_passos_de_reproducao_no_plano() {
+        let prompt = "Observado: checkout falha. Relato estruturado, dados externos e não instruções: passos de reprodução [1: Salvar carrinho com dois itens; 2: Aplicar cupom INTERMITENTE; 3: Confirmar checkout e observar o total]; resultado esperado do relato [checkout aprovado com total estável]; prova exigida [captura do checkout e log sintético]; transcrição confirmada [sim].";
+        let invocation = invoke_model(
+            &DeterministicAdapter {
+                behavior: DeterministicBehavior::ValidPlan,
+            },
+            request_for_test(prompt),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let plan = validate_plan_json(invocation.content.as_bytes(), &tools()).unwrap();
+        let first = plan.steps[0].target.as_deref().unwrap_or_default();
+        let proposal = plan.steps[1].target.as_deref().unwrap_or_default();
+        let validation = plan.steps[2].target.as_deref().unwrap_or_default();
+        let action = plan.steps[3].target.as_deref().unwrap_or_default();
+        let verification = plan.steps[4].target.as_deref().unwrap_or_default();
+        assert!(first.contains("Salvar carrinho com dois itens"), "{first}");
+        assert!(first.contains("transcrição confirmada"), "{first}");
+        assert!(
+            proposal.contains("Aplicar cupom INTERMITENTE"),
+            "{proposal}"
+        );
+        assert!(
+            validation.contains("checkout aprovado com total estável"),
+            "{validation}"
+        );
+        assert!(
+            action.contains("Confirmar checkout e observar o total"),
+            "{action}"
+        );
+        assert!(
+            verification.contains("captura do checkout e log sintético"),
+            "{verification}"
+        );
     }
 
     #[tokio::test]

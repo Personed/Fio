@@ -1,7 +1,7 @@
 {
     "scenario": "provedor determin\u00edstico respondeu dois passos semanticamente repetidos; valida\u00e7\u00e3o recusou antes de criar plano ou executar ferramenta",
     "invocation": {
-        "id": "c114fe51-39e2-4a6d-a791-baedcf768302",
+        "id": "eac7c5a6-ce94-4f49-87f3-a0bad592df31",
         "plan": {},
         "status": "uncertain",
         "attempt": 1,

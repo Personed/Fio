@@ -1,0 +1,6 @@
+1:observe:project.read:condições do relato e estado autorizado do projeto; reprodução passo 1: Salvar carrinho com dois itens.; transcrição confirmada como relato autorizado
+2:propose:<none>:separar bug observado de hipótese; reproduzir passos autorizados: 1: Salvar carrinho com dois itens. → 2: Aplicar cupom INTERMITENTE. → 3: Confirmar checkout e observar o total.
+3:validate:project.read:resultado esperado do relato: checkout aprovado com total estável.; critérios e prova exigida
+4:act:project.read:reprodução controlada somente leitura: 1: Salvar carrinho com dois itens. → 2: Aplicar cupom INTERMITENTE. → 3: Confirmar checkout e observar o total.
+5:verify:project.read:prova esperada do critério de aceite: captura do checkout e log sintético da tentativa.
+

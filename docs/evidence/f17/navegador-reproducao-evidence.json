@@ -1,0 +1,43 @@
+{
+  "scope": "F17 reprodução/transcrição em navegador real com PostgreSQL e worker KVM",
+  "database": "fio_plan_repro_ui",
+  "plan_id": "df8f6ea9-4d7a-4cc3-9a37-418370163f78",
+  "invocation_id": "e0e843d1-cf7f-4d81-b9bb-14a3afd51e53",
+  "worker": {
+    "processed": true,
+    "outcome": "succeeded",
+    "microvm_id": "f6c4275d-a64e-407c-8ac1-5cfc1d08d149",
+    "destroyed": true
+  },
+  "checks": {
+    "extraction_reproduction_exact": true,
+    "report_expected_exact": true,
+    "required_proof_exact": true,
+    "transcription_confirmed": true,
+    "observed_bug_exact": true,
+    "hypothesis_separate": true,
+    "observe_has_step1": true,
+    "propose_has_all_steps": true,
+    "act_has_all_steps": true,
+    "validate_has_expected": true,
+    "verify_has_proof": true
+  },
+  "xss_dom": {
+    "rawTextVisible": true,
+    "scriptTagsWithAlert": 0,
+    "injectedButtons": 0,
+    "reproVisible": true,
+    "transcriptionVisible": true
+  },
+  "mobile_360": {
+    "innerWidth": 360,
+    "docScrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "overflowCount": 0,
+    "activeVisible": true
+  },
+  "console": "sem erro crítico; apenas vite connecting/connected e aviso React DevTools",
+  "questions_regression": "campo vazio bloqueou com erro contextual; resposta preenchida ativou plano",
+  "plan_status": "active revision 1",
+  "sanitization": "sem cookies/tokens; detalhes operacionais brutos não incluídos"
+}

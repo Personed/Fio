@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use fio_model::{ModelPlan, PlanStep, validate_plan_json};
+use fio_model::{ModelPlan, PlanStep, extract_report_fields, validate_plan_json};
 use serde::Deserialize;
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
@@ -166,6 +166,7 @@ fn extraction_json(
             "text": "Informe o prazo real ou confirme explicitamente que não há prazo.",
         }));
     }
+    let report = extract_report_fields(request_text);
     serde_json::json!({
         "outcome": clean_text(expected_outcome, 300),
         "deadline": deadline,
@@ -176,6 +177,10 @@ fn extraction_json(
         "observed_bug": observed,
         "cause_hypotheses": hypotheses,
         "ambiguities": ambiguities,
+        "reproduction_steps": report.reproduction_steps,
+        "report_expected_result": report.report_expected_result,
+        "required_proof": report.required_proof,
+        "transcription_confirmed": report.transcription_confirmed,
         "questions": questions,
         "source_title": clean_text(title, 160),
     })

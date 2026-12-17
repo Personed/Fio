@@ -142,6 +142,10 @@ type ExtracaoPlano = {
   observed_bug?: string | null;
   cause_hypotheses?: string[];
   ambiguities?: Array<{ marker: string; decision: string }>;
+  reproduction_steps?: string[];
+  report_expected_result?: string | null;
+  required_proof?: string | null;
+  transcription_confirmed?: boolean;
   questions?: PlanoPergunta[];
   source_title?: string;
 };
@@ -681,6 +685,10 @@ function SecaoPlanoObjetivo({
               <div><dt>Critérios</dt><dd>{textoLista(plano.extraction.acceptance_criteria)}</dd></div>
               {plano.extraction.observed_bug ? <div><dt>Bug observado</dt><dd>{plano.extraction.observed_bug}</dd></div> : null}
               {plano.extraction.cause_hypotheses?.length ? <div><dt>Hipóteses</dt><dd>{plano.extraction.cause_hypotheses.join('; ')}</dd></div> : null}
+              {plano.extraction.reproduction_steps?.length ? <div><dt>Passos para reproduzir</dt><dd>{plano.extraction.reproduction_steps.map((passo, indice) => `${indice + 1}. ${passo}`).join(' · ')}</dd></div> : null}
+              {plano.extraction.report_expected_result ? <div><dt>Resultado esperado no relato</dt><dd>{plano.extraction.report_expected_result}</dd></div> : null}
+              {plano.extraction.required_proof ? <div><dt>Prova exigida</dt><dd>{plano.extraction.required_proof}</dd></div> : null}
+              {plano.extraction.transcription_confirmed ? <div><dt>Transcrição</dt><dd>confirmada antes do envio</dd></div> : null}
             </dl>
             {plano.questions.length > 0 ? (
               <div className="aviso" role="note">

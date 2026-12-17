@@ -86,6 +86,13 @@ conn=http.client.HTTPConnection('127.0.0.1:4115')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
 request_text="""Observado: checkout falha às vezes após salvar o carrinho.
 Hipótese: cache de estoque desatualizado.
+Transcrição confirmada: cliente revisou o texto antes do envio.
+Passos para reproduzir:
+1. Salvar carrinho com dois itens.
+2. Aplicar cupom INTERMITENTE.
+3. Confirmar checkout e observar o total.
+Resultado esperado no relato: checkout aprovado com total estável.
+Prova exigida no relato: captura do checkout e log sintético da tentativa.
 Prazo: sexta-feira.
 Depende de: API de pagamento homologada."""
 payload={
@@ -228,7 +235,22 @@ assert ext['projects']==['octo-org/plano'], ext
 assert ext['max_cost']=={'amount':50,'currency':'USD'}, ext
 assert ext['acceptance_criteria']==['reproduzir e confirmar checkout'], ext
 assert ext['cause_hypotheses']==['cache de estoque desatualizado.'], ext
+assert ext['reproduction_steps']==['Salvar carrinho com dois itens.','Aplicar cupom INTERMITENTE.','Confirmar checkout e observar o total.'], ext
+assert ext['report_expected_result']=='checkout aprovado com total estável.', ext
+assert ext['required_proof']=='captura do checkout e log sintético da tentativa.', ext
+assert ext['transcription_confirmed'] is True, ext
 assert ext['ambiguities'] and plan['questions']
+first_target=plan['steps'][0]['target']
+proposal_target=plan['steps'][1]['target']
+validation_target=plan['steps'][2]['target']
+action_target=plan['steps'][3]['target']
+verification_target=plan['steps'][4]['target']
+assert 'Salvar carrinho com dois itens' in first_target, first_target
+assert 'transcrição confirmada' in first_target, first_target
+assert 'Aplicar cupom INTERMITENTE' in proposal_target, proposal_target
+assert 'checkout aprovado com total estável' in validation_target, validation_target
+assert 'Confirmar checkout e observar o total' in action_target, action_target
+assert 'captura do checkout e log sintético da tentativa' in verification_target, verification_target
 assert plan['cursor']=={}
 PY
 status=$(api_post "/v1/goals/$goal_id/plans" "{\"idempotency_key\":\"plano-rascunho\",\"model_invocation_id\":\"$invocation_id\"}" /tmp/fio-plan-repeat.json)
@@ -802,4 +824,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"
+echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"

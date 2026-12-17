@@ -180,7 +180,7 @@ assert body['revision']==current['revision']+1
 assert len(body['criterion_links'])==2
 assert body['criteria'][0]['description']=='edição offline preservada com revisão atualizada'
 assert all(link['fact_key']!='pull_request:12' for link in body['criterion_links'])
-print(json.dumps({'goal_id':goal_id,'revision':body['revision'],'links':len(body['criterion_links'])}))
+print(json.dumps({'goal_id':goal_id,'revision':body['revision'],'links':len(body['criterion_links']),'before_links':[link['fact_key'] for link in current['criterion_links']],'after_links':[link['fact_key'] for link in body['criterion_links']]}))
 PY
 
 # A revisão anterior preserva os dois PRs; a prova do critério afetado foi invalidada sem apagar o histórico.
@@ -194,6 +194,12 @@ old_links=$(printf '%s' "$proof_row" | awk '{print $1}')
 proof_state=$(printf '%s' "$proof_row" | awk '{print $2}')
 [[ "$old_links" == "2" ]]
 [[ "$proof_state" == "outdated" ]]
+python3 - <<'PYLINKS'
+import json
+result=json.load(open('/tmp/fio-delivery-patch.json'))
+print('vínculos antes da edição: ' + ','.join(result['before_links']))
+print('vínculos depois da edição: ' + ','.join(result['after_links']))
+PYLINKS
 echo "correção de critério/vínculo preservou revisão anterior e invalidou prova afetada"
 
 # Segundo espaço: mesmo título permitido, mas vínculo cruzado é recusado pela API e pelo RLS.

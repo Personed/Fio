@@ -964,6 +964,56 @@ struct NextPlanStep {
     seq: i32,
 }
 
+struct PlanReadAudit<'a> {
+    workspace_id: Uuid,
+    plan_id: Uuid,
+    step_id: Uuid,
+    goal_id: Uuid,
+    project_id: Option<Uuid>,
+    step_seq: i32,
+    target_present: bool,
+    decision: &'a str,
+    deny_reason: &'a str,
+    policy_revision: i32,
+    result: &'a str,
+    created_by_user_id: Uuid,
+}
+
+async fn insert_plan_read_audit_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    audit: &PlanReadAudit<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO tool_policy_audit (
+           workspace_id, id, tool_key, capability, grant_id, execution_id, project_id, goal_id,
+           client_key, phase, decision, deny_reason, policy_revision, grant_revision, reason,
+           result, context, created_by_user_id
+         ) VALUES ($1,$2,'project.read','read',NULL,NULL,$3,$4,'','execution',$5,$6,$7,NULL,
+                  'passo de plano autorizado',$8,$9,$10)",
+    )
+    .bind(audit.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(audit.project_id)
+    .bind(audit.goal_id)
+    .bind(audit.decision)
+    .bind(audit.deny_reason)
+    .bind(audit.policy_revision)
+    .bind(audit.result)
+    .bind(serde_json::json!({
+        "plan_id": audit.plan_id,
+        "step_id": audit.step_id,
+        "step_seq": audit.step_seq,
+        "arguments": {"target_present": audit.target_present},
+        "reservation_present": false,
+        "estimated_cost_amount": 0,
+        "operation_kind": "other",
+    }))
+    .bind(audit.created_by_user_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn enqueue_next_plan_step_tx(
     tx: &mut Transaction<'_, Postgres>,
     next: &NextPlanStep,
@@ -1055,6 +1105,15 @@ async fn process_plan_claim(
         tx.rollback().await.map_err(|error| error.to_string())?;
         return Ok(serde_json::json!({"processed": true, "outcome": "discarded_missing_step"}));
     };
+    let queue_attempts: i32 = sqlx::query_scalar(
+        "SELECT attempts FROM job_queue_index WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(claim.workspace_id)
+    .bind(claim.job_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or("trabalho de plano sem índice de fila")?;
 
     let mut terminal_error = String::new();
     let current_goal_version: Option<i32> =
@@ -1073,8 +1132,7 @@ async fn process_plan_claim(
         tx.rollback().await.map_err(|error| error.to_string())?;
         return Ok(serde_json::json!({"processed": true, "outcome": "stale_step_discarded"}));
     } else {
-        let attempts = step.get::<i32, _>("attempts") + 1;
-        if attempts > plan.get::<i32, _>("max_repetitions") {
+        if queue_attempts > plan.get::<i32, _>("max_repetitions") {
             terminal_error = "limite de repetições sem avanço atingido".into();
         }
         if let Some(activated_at) =
@@ -1134,32 +1192,88 @@ async fn process_plan_claim(
             if tool.as_deref() != Some("project.read") {
                 block_reason = Some("passo exige ferramenta fora da leitura autorizada".into());
             } else {
-                let project = sqlx::query(
-                    "SELECT p.name, p.status AS project_status, p.sync_state, i.status AS installation_status
-                     FROM goal_projects gp
-                     JOIN projects p ON p.workspace_id = gp.workspace_id AND p.id = gp.project_id
-                     JOIN installations i ON i.workspace_id = p.workspace_id AND i.id = p.installation_id
-                     WHERE gp.workspace_id = $1 AND gp.goal_id = $2
-                     ORDER BY gp.revision DESC, CASE WHEN gp.role = 'target' THEN 0 ELSE 1 END, p.name
-                     LIMIT 1",
+                let registry = sqlx::query(
+                    "SELECT enabled, pilot_allowed, registry_revision FROM tool_registry WHERE key = 'project.read'",
                 )
-                .bind(claim.workspace_id)
-                .bind(plan.get::<Uuid, _>("goal_id"))
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(|error| error.to_string())?;
-                if let Some(project) = project {
-                    result = serde_json::json!({
-                        "kind": "project_read",
-                        "project": project.get::<String, _>("name"),
-                        "project_status": project.get::<String, _>("project_status"),
-                        "sync_state": project.get::<String, _>("sync_state"),
-                        "installation_status": project.get::<String, _>("installation_status"),
-                        "evidence": "leitura persistida autorizada; nenhuma escrita executada",
-                    });
+                let policy_revision = registry
+                    .as_ref()
+                    .map(|row| row.get::<i32, _>("registry_revision"))
+                    .unwrap_or(0);
+                let registry_allowed = registry.as_ref().is_some_and(|row| {
+                    row.get::<bool, _>("enabled") && row.get::<bool, _>("pilot_allowed")
+                });
+                let mut audit_project_id = None;
+                let mut audit_decision = "denied";
+                let mut audit_deny = String::new();
+                let mut audit_result = "leitura negada antes do efeito";
+                if !registry_allowed {
+                    audit_deny = "tool_disabled".into();
+                    block_reason =
+                        Some("ferramenta project.read desabilitada ou fora do piloto".into());
                 } else {
-                    block_reason = Some("projeto autorizado ausente para leitura".into());
+                    let project = sqlx::query(
+                        "SELECT p.id, p.name, p.status AS project_status, p.sync_state, i.status AS installation_status
+                         FROM goal_projects gp
+                         JOIN projects p ON p.workspace_id = gp.workspace_id AND p.id = gp.project_id
+                         JOIN installations i ON i.workspace_id = p.workspace_id AND i.id = p.installation_id
+                         WHERE gp.workspace_id = $1 AND gp.goal_id = $2
+                         ORDER BY gp.revision DESC, CASE WHEN gp.role = 'target' THEN 0 ELSE 1 END, p.name
+                         LIMIT 1",
+                    )
+                    .bind(claim.workspace_id)
+                    .bind(plan.get::<Uuid, _>("goal_id"))
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                    if let Some(project) = project {
+                        audit_project_id = Some(project.get::<Uuid, _>("id"));
+                        if project.get::<String, _>("project_status") != "active" {
+                            audit_deny = "project_not_active".into();
+                            block_reason = Some("projeto autorizado não está ativo".into());
+                        } else if project.get::<String, _>("installation_status") != "active" {
+                            audit_deny = "installation_not_active".into();
+                            block_reason = Some("instalação do projeto não está ativa".into());
+                        } else {
+                            audit_decision = "allowed";
+                            audit_result = "leitura autorizada executada";
+                            result = serde_json::json!({
+                                "kind": "project_read",
+                                "project": project.get::<String, _>("name"),
+                                "project_status": project.get::<String, _>("project_status"),
+                                "sync_state": project.get::<String, _>("sync_state"),
+                                "installation_status": project.get::<String, _>("installation_status"),
+                                "evidence": "leitura persistida autorizada; nenhuma escrita executada",
+                            });
+                        }
+                    } else {
+                        audit_deny = "project_out_of_scope".into();
+                        block_reason = Some("projeto autorizado ausente para leitura".into());
+                    }
                 }
+                insert_plan_read_audit_tx(
+                    &mut tx,
+                    &PlanReadAudit {
+                        workspace_id: claim.workspace_id,
+                        plan_id,
+                        step_id,
+                        goal_id: plan.get::<Uuid, _>("goal_id"),
+                        project_id: audit_project_id,
+                        step_seq: step.get::<i32, _>("seq"),
+                        target_present: step
+                            .get::<Option<String>, _>("target")
+                            .is_some_and(|value| !value.trim().is_empty()),
+                        decision: audit_decision,
+                        deny_reason: &audit_deny,
+                        policy_revision,
+                        result: audit_result,
+                        created_by_user_id: plan.get::<Uuid, _>("created_by_user_id"),
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
             }
         }
         "propose" => {
@@ -1194,6 +1308,7 @@ async fn process_plan_claim(
         result = serde_json::json!({"kind": "blocked", "reason": reason});
     }
 
+    let block_message = block_reason.unwrap_or_default();
     sqlx::query(
         "UPDATE goal_plan_steps
          SET status = $3, attempts = attempts + 1, result = $4, last_error = $5,
@@ -1205,7 +1320,7 @@ async fn process_plan_claim(
     .bind(step_id)
     .bind(step_status)
     .bind(&result)
-    .bind(block_reason.unwrap_or_default())
+    .bind(&block_message)
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -1311,6 +1426,7 @@ async fn process_plan_claim(
         "plan_id": plan_id,
         "step_id": step_id,
         "step_status": step_status,
+        "reason": block_message,
     }))
 }
 

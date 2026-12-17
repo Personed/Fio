@@ -205,6 +205,8 @@ assert run['processed'] is True and run['outcome']=='succeeded', run
 PY
 step1=$(db_at_workspace "SELECT status || ':' || (result->>'kind') || ':' || (result->>'project') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=1")
 [[ "$step1" == "succeeded:project_read:octo-org/plano" ]]
+read_audit_count=$(db_at_workspace "SELECT count(*) FROM tool_policy_audit WHERE goal_id='$goal_id' AND tool_key='project.read' AND decision='allowed'")
+[[ "$read_audit_count" == "1" ]]
 cursor1=$(db_at_workspace "SELECT (cursor->>'seq') || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
 [[ "$cursor1" == "2:observe" ]]
 
@@ -280,9 +282,55 @@ expired_state=$(db_at_workspace "SELECT status || ':' || (SELECT status FROM goa
 expired_result=$(db_at_workspace "SELECT COALESCE((SELECT result->>'kind' FROM goal_plan_steps WHERE plan_id='$plan_current' AND seq=1),'') ")
 [[ "$expired_result" != "project_read" ]]
 
+status=$(api_post "/v1/goals/$goal_id/model-invocations" '{"idempotency_key":"plano-inferencia-repeticao","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation-repeticao.json)
+[[ "$status" == "201" ]]
+invocation_repeat=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation-repeticao.json"))["id"])')
+run_worker /tmp/fio-plan-worker-model-repeticao.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-model-repeticao.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+payload_policy=$(printf '{"idempotency_key":"plano-politica-revogada","model_invocation_id":"%s"}' "$invocation_repeat")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_policy" /tmp/fio-plan-policy-created.json)
+[[ "$status" == "201" ]]
+plan_policy=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-policy-created.json"))["id"])')
+status=$(api_post "/v1/goal-plans/$plan_policy/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-policy-active.json)
+[[ "$status" == "200" ]]
+db_at_workspace "UPDATE tool_registry SET enabled = false WHERE key = 'project.read'" >/dev/null
+run_worker /tmp/fio-plan-worker-policy-denied.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-policy-denied.json'))
+assert run['processed'] is True and run['outcome']=='blocked', run
+assert 'project.read desabilitada' in run['reason'], run
+PY
+policy_audit=$(db_at_workspace "SELECT decision || ':' || deny_reason FROM tool_policy_audit WHERE goal_id='$goal_id' AND tool_key='project.read' ORDER BY created_at DESC LIMIT 1")
+[[ "$policy_audit" == "denied:tool_disabled" ]]
+db_at_workspace "UPDATE tool_registry SET enabled = true WHERE key = 'project.read'" >/dev/null
+
+payload_repeat=$(printf '{"idempotency_key":"plano-repeticao","model_invocation_id":"%s"}' "$invocation_repeat")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_repeat" /tmp/fio-plan-repeat-created.json)
+[[ "$status" == "201" ]]
+plan_repeat=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-repeat-created.json"))["id"])')
+status=$(api_post "/v1/goal-plans/$plan_repeat/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste","max_repetitions":3}' /tmp/fio-plan-repeat-active.json)
+[[ "$status" == "200" ]]
+db_at_workspace "UPDATE job_queue_index queue SET attempts = 4 FROM jobs job WHERE queue.workspace_id = job.workspace_id AND queue.id = job.id AND job.kind = 'agent.plan_step' AND job.payload->>'plan_id' = '$plan_repeat'" >/dev/null
+run_worker /tmp/fio-plan-worker-repetition.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-repetition.json'))
+assert run['processed'] is True and run['outcome']=='blocked', run
+assert 'repetições sem avanço' in run['reason'], run
+PY
+repeat_state=$(db_at_workspace "SELECT status || ':' || (SELECT status FROM goal_plan_steps WHERE plan_id='$plan_repeat' AND seq=1) FROM goal_plans WHERE id='$plan_repeat'")
+[[ "$repeat_state" == "paused:blocked" ]]
+repeat_result=$(db_at_workspace "SELECT COALESCE((SELECT result->>'kind' FROM goal_plan_steps WHERE plan_id='$plan_repeat' AND seq=1),'') ")
+[[ "$repeat_result" != "project_read" ]]
+
 login test-github-user-other
 other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/plans" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · primeiro passo leu projeto · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo e isolamento"
+echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, corte por contador de repetições sem avanço e isolamento"

@@ -2,7 +2,7 @@
 
 ## Estado
 
-Aceito na implementação inicial da F17, com interface editável completa e ações de escrita ainda pendentes.
+Aceito na implementação inicial da F17, com interface editável inicial e ações de escrita ainda pendentes.
 
 ## Contexto
 
@@ -16,6 +16,8 @@ O modelo pode propor passos, mas não pode decidir autorização nem executar fe
 - Enfileirar um passo por vez. O worker não chama modelo para executar passos; esperas não consomem inferência.
 - Permitir inicialmente somente `project.read`. Qualquer ação fora da fronteira bloqueia e pausa, em vez de improvisar efeito.
 - Revalidar revisão do plano e versão do objetivo antes do efeito. Mudança expira a autorização.
+- Usar o contador de reivindicações da fila como limite duro de repetição sem progresso persistido. Ao exceder o teto, bloquear antes de qualquer leitura/ação.
+- Revalidar `project.read` no registry e registrar auditoria em cada tentativa de efeito. A comparação com a revisão do registry vigente na ativação ainda será adicionada.
 
 ## Alternativas consideradas
 
@@ -26,4 +28,4 @@ O modelo pode propor passos, mas não pode decidir autorização nem executar fe
 
 ## Consequências e retorno
 
-O ciclo fica auditável e recuperável, mas ainda não é o agente completo: interface, perguntas interativas, eventos automáticos e ações autorizadas precisam evoluir. A migração é aditiva. Antes de uso real, reversão é remover rotas/worker e não aplicar a migração. Depois de dados reais, não apagar planos; desligue workers, conclua ou pause planos ativos e preserve revisões para auditoria.
+O ciclo fica auditável e recuperável, mas ainda não é o agente completo: perguntas interativas, eventos automáticos, ciclos dinâmicos e ações autorizadas precisam evoluir. A migração é aditiva. Antes de uso real, reversão é remover rotas/worker e não aplicar a migração. Depois de dados reais, não apagar planos; desligue workers, conclua ou pause planos ativos e preserve revisões para auditoria.

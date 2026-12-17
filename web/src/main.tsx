@@ -401,6 +401,13 @@ function resumoResultadoPasso(result: Record<string, unknown>) {
   return [kind, project, summary].filter(Boolean).join(' · ') || 'sem resultado ainda';
 }
 
+function respostasAtivacao(notas: Record<string, unknown>) {
+  const respostas = notas.question_answers;
+  if (!respostas || typeof respostas !== 'object' || Array.isArray(respostas)) return [] as Array<[string, string]>;
+  return Object.entries(respostas as Record<string, unknown>)
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0);
+}
+
 function edicaoInicial(plano: Plano) {
   return {
     intent: plano.intent,
@@ -434,6 +441,7 @@ function SecaoPlanoObjetivo({
   const [edicao, setEdicao] = useState<{ intent: string; steps: EdicaoPasso[] }>({ intent: '', steps: [] });
   const [reconhecePerguntas, setReconhecePerguntas] = useState(false);
   const [notaResolucao, setNotaResolucao] = useState('');
+  const [respostasPerguntas, setRespostasPerguntas] = useState<Record<string, string>>({});
   const [duracaoMinutos, setDuracaoMinutos] = useState(15);
   const [repeticoes, setRepeticoes] = useState(3);
   const [motivoRetomada, setMotivoRetomada] = useState('condição externa confirmada pelo responsável');
@@ -448,6 +456,7 @@ function SecaoPlanoObjetivo({
     setRepeticoes(plano.max_repetitions);
     setReconhecePerguntas(false);
     setNotaResolucao('');
+    setRespostasPerguntas({});
     setMotivoCiclo('');
   }, [plano?.id, plano?.revision, plano?.status]);
 
@@ -531,14 +540,16 @@ function SecaoPlanoObjetivo({
       setErro('Revise a extração, as ambiguidades e os limites antes de ativar.');
       return;
     }
-    if (plano.questions.length > 0 && !notaResolucao.trim()) {
-      setErro('Explique como a ambiguidade foi resolvida antes de ativar.');
+    const pendente = plano.questions.find((pergunta) => !(respostasPerguntas[pergunta.key] || '').trim());
+    if (pendente) {
+      setErro(`Responda a pergunta essencial antes de ativar: ${pendente.text}`);
       return;
     }
     await executar('ativando plano', async () => {
       await api(`/v1/goal-plans/${plano.id}/activate`, mutacao('POST', {
         expected_revision: plano.revision,
         acknowledge_questions: reconhecePerguntas,
+        question_answers: Object.fromEntries(plano.questions.map((pergunta) => [pergunta.key, (respostasPerguntas[pergunta.key] || '').trim()])),
         resolution_note: notaResolucao.trim(),
         max_duration_ms: Math.min(60, Math.max(1, duracaoMinutos)) * 60000,
         max_repetitions: Math.min(100, Math.max(1, repeticoes)),
@@ -615,7 +626,7 @@ function SecaoPlanoObjetivo({
           <span>{plano ? `${plano.status} · revisão ${plano.revision}` : 'inferência explícita antes da primeira proposta'}</span>
         </div>
       </header>
-      {erro && <p className="erro" role="alert">{erro}</p>}
+      {erro && plano?.status !== 'draft' && <p className="erro" role="alert">{erro}</p>}
 
       <div className="inferencia-controle">
         <label htmlFor={`modelo-${objetivo.id}`}>Modelo explícito</label>
@@ -730,8 +741,20 @@ function SecaoPlanoObjetivo({
                   <input type="checkbox" checked={reconhecePerguntas} onChange={(event) => setReconhecePerguntas(event.target.checked)} />
                   Revisei extração, ambiguidades, passos e limites.
                 </label>
-                <label htmlFor={`resolucao-${plano.id}`}>Resolução das perguntas/ambiguidades</label>
-                <textarea id={`resolucao-${plano.id}`} rows={2} value={notaResolucao} onChange={(event) => setNotaResolucao(event.target.value)} placeholder={plano.questions.length ? 'Obrigatória enquanto houver decisão humana pendente' : 'Opcional quando não houver ambiguidade'} />
+                {plano.questions.map((pergunta) => (
+                  <label key={pergunta.key} htmlFor={`resposta-${plano.id}-${pergunta.key}`}>
+                    {pergunta.text}
+                    <textarea
+                      id={`resposta-${plano.id}-${pergunta.key}`}
+                      rows={2}
+                      value={respostasPerguntas[pergunta.key] || ''}
+                      onChange={(event) => setRespostasPerguntas((atual) => ({ ...atual, [pergunta.key]: event.target.value }))}
+                      placeholder="Resposta essencial limitada a esta revisão do plano"
+                    />
+                  </label>
+                ))}
+                <label htmlFor={`resolucao-${plano.id}`}>Nota adicional de resolução</label>
+                <textarea id={`resolucao-${plano.id}`} rows={2} value={notaResolucao} onChange={(event) => setNotaResolucao(event.target.value)} placeholder="Opcional; não substitui as respostas essenciais" />
                 <div className="duo">
                   <label htmlFor={`duracao-${plano.id}`}>Duração máxima em minutos
                     <input id={`duracao-${plano.id}`} type="number" min="1" max="60" value={duracaoMinutos} onChange={(event) => setDuracaoMinutos(Number(event.target.value))} />
@@ -749,7 +772,10 @@ function SecaoPlanoObjetivo({
               <dl>
                 <div><dt>Cursor</dt><dd>{typeof plano.cursor.cycle === 'string' ? plano.cursor.cycle : 'inicial'} · passo {String(plano.cursor.seq ?? '—')} · revisão {plano.revision}</dd></div>
                 <div><dt>Limites</dt><dd>{Math.round(plano.max_duration_ms / 60000)} min · até {plano.max_repetitions} repetições por passo</dd></div>
-                {typeof plano.activation_notes.resolution_note === 'string' && <div><dt>Resolução</dt><dd>{plano.activation_notes.resolution_note}</dd></div>}
+                {typeof plano.activation_notes.resolution_note === 'string' && plano.activation_notes.resolution_note && <div><dt>Resolução</dt><dd>{plano.activation_notes.resolution_note}</dd></div>}
+                {respostasAtivacao(plano.activation_notes).map(([chave, resposta]) => (
+                  <div key={chave}><dt>Resposta {chave}</dt><dd>{resposta}</dd></div>
+                ))}
                 {plano.interruption.reason && <div><dt>Interrupção/cancelamento</dt><dd>{plano.interruption.reason}{plano.interruption.resumed === true ? ' · retomado' : ''}</dd></div>}
               </dl>
               {cicloControlavel && (

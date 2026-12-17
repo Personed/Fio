@@ -1,0 +1,2 @@
+amb=active schema=1 by=d7f4fe18-6d89-40ea-8d68-1ede732c8c53 answers={"ambiguidade-do-pedido": "condição confirmada <script>alert(1)</script><button type=\"button\">invadir</button>"}
+missing=active schema=1 by=d7f4fe18-6d89-40ea-8d68-1ede732c8c53 answers={"prazo-ambiguo": "sem prazo fixo; urgência significa prioridade alta", "criterio-aceite-ausente": "relatório igual ao checkout em homologação"}

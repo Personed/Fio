@@ -1,0 +1,29 @@
+{
+  "worktree": "/tmp/fio-plan-worker",
+  "database": "fio_plan_questions_ui (reutilizado do cenário anterior; novo rascunho criado para reteste)",
+  "plan_id": "57028211-5da1-4514-bdf0-78035177433c",
+  "initial_status": "draft",
+  "empty_answer_dom": {
+    "error_count": 1,
+    "classes": [
+      "erro erro-contextual"
+    ],
+    "inside_activation": [
+      true
+    ],
+    "button_distance_px": 27.1953125,
+    "plan_status_text": "Plano assistidodraft · revisão 1"
+  },
+  "typed_answer": "condição confirmada no reteste da mensagem única",
+  "after_fill_activation": {
+    "status": "active",
+    "visible_answer": "condição confirmada no reteste da mensagem única",
+    "error_count": 0
+  },
+  "screenshots": {
+    "erro_unico_contextual": "/tmp/fio-error-single-artifacts/erro-unico-contextual.png",
+    "ativado_resposta_visivel": "/tmp/fio-error-single-artifacts/ativado-resposta-visivel.png"
+  },
+  "video": "/home/ubuntu/screencasts/rec-f17-error-single/rec-f17-error-single-edited.mp4",
+  "scope": "reteste rápido somente do erro único em draft e do fluxo básico de ativação"
+}

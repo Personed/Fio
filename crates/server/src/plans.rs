@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use fio_model::{ModelPlan, PlanStep, validate_plan_json};
 use serde::Deserialize;
 use sqlx::Row;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -35,6 +35,8 @@ pub struct ActivateGoalPlanRequest {
     acknowledge_questions: bool,
     #[serde(default)]
     resolution_note: String,
+    #[serde(default)]
+    question_answers: BTreeMap<String, String>,
     max_duration_ms: Option<i64>,
     max_repetitions: Option<i32>,
 }
@@ -98,6 +100,19 @@ fn extraction_json(
     criteria: Vec<String>,
 ) -> serde_json::Value {
     let lower = request_text.to_lowercase();
+    let deadline = line_field(request_text, &["prazo", "deadline"]);
+    let dependencies = line_field(
+        request_text,
+        &["dependências", "dependencias", "depende de"],
+    )
+    .map(|value| vec![value])
+    .unwrap_or_default();
+    let observed = line_field(request_text, &["observado", "bug observado"])
+        .unwrap_or_else(|| clean_text(request_text, 240));
+    let hypotheses = request_text
+        .lines()
+        .filter_map(|line| line_field(line, &["hipótese", "hipotese", "causa"]))
+        .collect::<Vec<_>>();
     let mut questions = Vec::new();
     let mut ambiguities = Vec::new();
     for marker in [
@@ -115,22 +130,47 @@ fn extraction_json(
         questions.push(serde_json::json!({
             "key": "ambiguidade-do-pedido",
             "kind": "human_decision",
+            "input": "text",
+            "essential": true,
             "text": "Confirmar a condição ambígua do relato antes de autorizar ações.",
         }));
     }
-    let observed = line_field(request_text, &["observado", "bug observado"])
-        .unwrap_or_else(|| clean_text(request_text, 240));
-    let hypotheses = request_text
-        .lines()
-        .filter_map(|line| line_field(line, &["hipótese", "hipotese", "causa"]))
-        .collect::<Vec<_>>();
+    if expected_outcome.trim().is_empty() {
+        questions.push(serde_json::json!({
+            "key": "resultado-ausente",
+            "kind": "missing_essential",
+            "input": "text",
+            "essential": true,
+            "text": "Informe o resultado esperado que permite distinguir sucesso de falha.",
+        }));
+    }
+    if criteria.is_empty() {
+        questions.push(serde_json::json!({
+            "key": "criterio-aceite-ausente",
+            "kind": "missing_essential",
+            "input": "text",
+            "essential": true,
+            "text": "Informe ao menos um critério de aceite verificável.",
+        }));
+    }
+    if deadline.is_none()
+        && ["urgente", "assim que possível", "quanto antes"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+    {
+        questions.push(serde_json::json!({
+            "key": "prazo-ambiguo",
+            "kind": "missing_essential",
+            "input": "text",
+            "essential": true,
+            "text": "Informe o prazo real ou confirme explicitamente que não há prazo.",
+        }));
+    }
     serde_json::json!({
         "outcome": clean_text(expected_outcome, 300),
-        "deadline": line_field(request_text, &["prazo", "deadline"]),
+        "deadline": deadline,
         "projects": project_names,
-        "dependencies": line_field(request_text, &["dependências", "dependencias", "depende de"])
-            .map(|value| vec![value])
-            .unwrap_or_default(),
+        "dependencies": dependencies,
         "max_cost": {"amount": budget_amount, "currency": budget_currency.trim()},
         "acceptance_criteria": criteria,
         "observed_bug": observed,
@@ -139,6 +179,88 @@ fn extraction_json(
         "questions": questions,
         "source_title": clean_text(title, 160),
     })
+}
+
+fn sanitize_question_answers(
+    questions: &serde_json::Value,
+    supplied: &BTreeMap<String, String>,
+) -> Result<serde_json::Value, Response> {
+    let required = questions
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("key").and_then(|key| key.as_str()))
+                .map(str::to_string)
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    if let Some(unknown) = supplied.keys().find(|key| !required.contains(*key)) {
+        let unknown = clean_text(unknown, 80);
+        return Err(error(
+            StatusCode::CONFLICT,
+            "unknown_question_answer",
+            &format!("a resposta `{unknown}` não pertence a uma pergunta essencial desta revisão"),
+        ));
+    }
+    let mut sanitized = serde_json::Map::new();
+    for key in required {
+        let answer = supplied
+            .get(&key)
+            .map(|value| clean_text(value, 240))
+            .unwrap_or_default();
+        if answer.is_empty() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "question_answer_required",
+                &format!("responda a pergunta essencial `{key}` antes de ativar"),
+            ));
+        }
+        sanitized.insert(key, serde_json::Value::String(answer));
+    }
+    Ok(serde_json::Value::Object(sanitized))
+}
+
+fn resolved_extraction_with_answers(
+    extraction: &serde_json::Value,
+    answers: &serde_json::Value,
+) -> serde_json::Value {
+    let mut resolved = extraction.clone();
+    let Some(object) = resolved.as_object_mut() else {
+        return resolved;
+    };
+    let Some(answers) = answers.as_object() else {
+        return resolved;
+    };
+    let mut applied = Vec::new();
+    for (key, value) in answers {
+        let Some(answer) = value.as_str() else {
+            continue;
+        };
+        match key.as_str() {
+            "resultado-ausente" => {
+                object.insert("outcome".into(), serde_json::json!(answer));
+                applied.push(key.clone());
+            }
+            "criterio-aceite-ausente" => {
+                object.insert("acceptance_criteria".into(), serde_json::json!([answer]));
+                applied.push(key.clone());
+            }
+            "prazo-ambiguo" => {
+                object.insert("deadline".into(), serde_json::json!(answer));
+                applied.push(key.clone());
+            }
+            "ambiguidade-do-pedido" => {
+                object.insert("ambiguity_resolution".into(), serde_json::json!(answer));
+                applied.push(key.clone());
+            }
+            _ => {}
+        }
+    }
+    if !applied.is_empty() {
+        object.insert("clarified_by_activation".into(), serde_json::json!(applied));
+    }
+    resolved
 }
 
 async fn known_tools(
@@ -1096,22 +1218,22 @@ pub async fn activate_goal_plan(
     }
     let questions = row.get::<serde_json::Value, _>("questions");
     let resolution_note = clean_text(&request.resolution_note, 240);
-    if questions.as_array().is_some_and(|items| !items.is_empty()) {
-        if !request.acknowledge_questions {
-            return error(
-                StatusCode::CONFLICT,
-                "questions_unacknowledged",
-                "há ambiguidades essenciais reservadas para decisão humana",
-            );
-        }
-        if resolution_note.is_empty() {
-            return error(
-                StatusCode::CONFLICT,
-                "resolution_note_required",
-                "registre como a ambiguidade foi resolvida antes de ativar",
-            );
-        }
+    let has_questions = questions.as_array().is_some_and(|items| !items.is_empty());
+    if has_questions && !request.acknowledge_questions {
+        return error(
+            StatusCode::CONFLICT,
+            "questions_unacknowledged",
+            "há perguntas essenciais reservadas para decisão humana",
+        );
     }
+    let question_answers = match sanitize_question_answers(&questions, &request.question_answers) {
+        Ok(answers) => answers,
+        Err(response) => return response,
+    };
+    let resolved_extraction = resolved_extraction_with_answers(
+        &row.get::<serde_json::Value, _>("extraction"),
+        &question_answers,
+    );
     let goal_id = row.get::<Uuid, _>("goal_id");
     if sqlx::query("SELECT pg_advisory_xact_lock(hashtext('goal-plan-active'), hashtext($1))")
         .bind(goal_id.to_string())
@@ -1256,7 +1378,13 @@ pub async fn activate_goal_plan(
     .bind(max_duration)
     .bind(max_repetitions)
     .bind(request.expected_revision)
-    .bind(serde_json::json!({"resolution_note": resolution_note}))
+    .bind(serde_json::json!({
+        "resolution_note": resolution_note,
+        "question_answers": question_answers,
+        "resolved_extraction": resolved_extraction,
+        "answer_schema_version": 1,
+        "answered_by_user_id": auth.user_id,
+    }))
     .bind(&tool_revisions)
     .fetch_optional(&mut *tx)
     .await;

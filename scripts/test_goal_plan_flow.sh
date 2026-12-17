@@ -234,7 +234,10 @@ status=$(api_post "/v1/goal-plans/$plan_id/activate" '{"expected_revision":1}' /
 grep -q questions_unacknowledged /tmp/fio-plan-activate-denied.json
 status=$(api_post "/v1/goal-plans/$plan_id/activate" '{"expected_revision":1,"acknowledge_questions":true}' /tmp/fio-plan-activate-sem-resposta.json)
 [[ "$status" == "409" ]]
-grep -q resolution_note_required /tmp/fio-plan-activate-sem-resposta.json
+grep -q question_answer_required /tmp/fio-plan-activate-sem-resposta.json
+status=$(api_post "/v1/goal-plans/$plan_id/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"pergunta-inexistente":"resposta fora da revisão"}}' /tmp/fio-plan-activate-resposta-desconhecida.json)
+[[ "$status" == "409" ]]
+grep -q unknown_question_answer /tmp/fio-plan-activate-resposta-desconhecida.json
 python3 - <<'PY'
 import json
 plan=json.load(open('/tmp/fio-plan-created.json'))
@@ -252,13 +255,18 @@ revision=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-patched.
 revision_count=$(curl -sS -H "Cookie: fio_session=$owner_session" "$base/v1/goal-plans/$plan_id/revisions" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$revision_count" == "2" ]]
 
-status=$(api_post "/v1/goal-plans/$plan_id/activate" '{"expected_revision":2,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste","max_duration_ms":900000,"max_repetitions":2}' /tmp/fio-plan-active.json)
+status=$(api_post "/v1/goal-plans/$plan_id/activate" '{"expected_revision":2,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste","max_duration_ms":900000,"max_repetitions":2}' /tmp/fio-plan-active.json)
 [[ "$status" == "200" ]]
 python3 - <<'PY'
 import json
 plan=json.load(open('/tmp/fio-plan-active.json'))
 assert plan['status']=='active'
 assert plan['cursor']['seq']==1 and plan['cursor']['step_key']=='ler'
+assert plan['activation_notes']['question_answers']['ambiguidade-do-pedido']=='condição intermitente confirmada como escopo de teste'
+assert plan['activation_notes']['answer_schema_version']==1
+assert plan['activation_notes']['answered_by_user_id']
+assert plan['activation_notes']['resolved_extraction']['ambiguity_resolution']=='condição intermitente confirmada como escopo de teste'
+assert 'ambiguidade-do-pedido' in plan['activation_notes']['resolved_extraction']['clarified_by_activation']
 PY
 job1=$(db_at_workspace "SELECT state FROM job_queue_index WHERE kind='agent.plan_step' ORDER BY created_at DESC LIMIT 1")
 [[ "$job1" == "pending" ]]
@@ -324,7 +332,7 @@ payload_lifecycle=$(printf '{"idempotency_key":"plano-ciclo-vida","model_invocat
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_lifecycle" /tmp/fio-plan-lifecycle-created.json)
 [[ "$status" == "201" ]]
 plan_lifecycle=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-lifecycle-created.json"))["id"])')
-status=$(api_post "/v1/goal-plans/$plan_lifecycle/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-lifecycle-active.json)
+status=$(api_post "/v1/goal-plans/$plan_lifecycle/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-lifecycle-active.json)
 [[ "$status" == "200" ]]
 status=$(api_post "/v1/goal-plans/$plan_lifecycle/interrupt" '{"expected_revision":1,"reason":""}' /tmp/fio-plan-interrupt-sem-motivo.json)
 [[ "$status" == "400" ]]
@@ -399,7 +407,7 @@ status=$(api_post "/v1/goals/$goal_id/plans" "{\"idempotency_key\":\"plano-expir
 [[ "$status" == "201" ]]
 plan_expired=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-expired-created.json"))["id"])')
 db_at_workspace "UPDATE goals SET version = version + 1 WHERE id='$goal_id'" >/dev/null
-status=$(api_post "/v1/goal-plans/$plan_expired/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-stale-activate.json)
+status=$(api_post "/v1/goal-plans/$plan_expired/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-stale-activate.json)
 [[ "$status" == "409" ]]
 grep -q stale_plan /tmp/fio-plan-stale-activate.json
 
@@ -416,7 +424,7 @@ payload_current=$(printf '{"idempotency_key":"plano-pos-edicao","model_invocatio
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_current" /tmp/fio-plan-current-created.json)
 [[ "$status" == "201" ]]
 plan_current=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-current-created.json"))["id"])')
-status=$(api_post "/v1/goal-plans/$plan_current/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-expired-active.json)
+status=$(api_post "/v1/goal-plans/$plan_current/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-expired-active.json)
 [[ "$status" == "200" ]]
 db_at_workspace "UPDATE goals SET version = version + 1 WHERE id='$goal_id'" >/dev/null
 run_worker /tmp/fio-plan-worker-expired.json
@@ -477,7 +485,7 @@ open('/tmp/fio-plan-event-patch.json','w').write(json.dumps(patch))
 PY
 status=$(api_patch "/v1/goal-plans/$plan_event" "$(cat /tmp/fio-plan-event-patch.json)" /tmp/fio-plan-event-patched.json)
 [[ "$status" == "200" ]]
-status=$(api_post "/v1/goal-plans/$plan_event/activate" '{"expected_revision":2,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-event-active.json)
+status=$(api_post "/v1/goal-plans/$plan_event/activate" '{"expected_revision":2,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-event-active.json)
 [[ "$status" == "200" ]]
 for event_step in 1 2 3 4 5 6; do
   run_worker "/tmp/fio-plan-worker-event-step${event_step}.json"
@@ -537,7 +545,7 @@ open('/tmp/fio-plan-event-failure-patch.json','w').write(json.dumps(patch))
 PY
 status=$(api_patch "/v1/goal-plans/$plan_event_failure" "$(cat /tmp/fio-plan-event-failure-patch.json)" /tmp/fio-plan-event-failure-patched.json)
 [[ "$status" == "200" ]]
-status=$(api_post "/v1/goal-plans/$plan_event_failure/activate" '{"expected_revision":2,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-event-failure-active.json)
+status=$(api_post "/v1/goal-plans/$plan_event_failure/activate" '{"expected_revision":2,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-event-failure-active.json)
 [[ "$status" == "200" ]]
 run_worker /tmp/fio-plan-worker-event-failure-wait.json
 python3 - <<'PY'
@@ -555,7 +563,7 @@ payload_policy=$(printf '{"idempotency_key":"plano-politica-revogada","model_inv
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_policy" /tmp/fio-plan-policy-created.json)
 [[ "$status" == "201" ]]
 plan_policy=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-policy-created.json"))["id"])')
-status=$(api_post "/v1/goal-plans/$plan_policy/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-policy-active.json)
+status=$(api_post "/v1/goal-plans/$plan_policy/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-policy-active.json)
 [[ "$status" == "200" ]]
 payload_activation_disabled=$(printf '{"idempotency_key":"plano-ativacao-ferramenta-desabilitada","model_invocation_id":"%s"}' "$invocation_repeat")
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_activation_disabled" /tmp/fio-plan-activation-disabled-created.json)
@@ -571,7 +579,7 @@ assert 'project.read desabilitada' in run['reason'], run
 PY
 policy_audit=$(db_at_workspace "SELECT decision || ':' || deny_reason FROM tool_policy_audit WHERE goal_id='$goal_id' AND tool_key='project.read' ORDER BY created_at DESC LIMIT 1")
 [[ "$policy_audit" == "denied:tool_disabled" ]]
-status=$(api_post "/v1/goal-plans/$plan_activation_disabled/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-activation-disabled.json)
+status=$(api_post "/v1/goal-plans/$plan_activation_disabled/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-activation-disabled.json)
 [[ "$status" == "409" ]]
 grep -q tool_unavailable /tmp/fio-plan-activation-disabled.json
 db_at_workspace "UPDATE tool_registry SET enabled = true WHERE key = 'project.read'" >/dev/null
@@ -580,7 +588,7 @@ payload_revision=$(printf '{"idempotency_key":"plano-revisao-ferramenta","model_
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_revision" /tmp/fio-plan-tool-revision-created.json)
 [[ "$status" == "201" ]]
 plan_tool_revision=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-tool-revision-created.json"))["id"])')
-status=$(api_post "/v1/goal-plans/$plan_tool_revision/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-tool-revision-active.json)
+status=$(api_post "/v1/goal-plans/$plan_tool_revision/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-tool-revision-active.json)
 [[ "$status" == "200" ]]
 python3 - <<'PY'
 import json
@@ -614,7 +622,7 @@ open('/tmp/fio-plan-boundary-patch.json','w').write(json.dumps(patch))
 PY
 status=$(api_patch "/v1/goal-plans/$plan_boundary" "$(cat /tmp/fio-plan-boundary-patch.json)" /tmp/fio-plan-boundary-patched.json)
 [[ "$status" == "200" ]]
-status=$(api_post "/v1/goal-plans/$plan_boundary/activate" '{"expected_revision":2,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-boundary-active.json)
+status=$(api_post "/v1/goal-plans/$plan_boundary/activate" '{"expected_revision":2,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-boundary-active.json)
 [[ "$status" == "200" ]]
 run_worker /tmp/fio-plan-worker-boundary.json
 python3 - <<'PY'
@@ -632,7 +640,7 @@ payload_repeat=$(printf '{"idempotency_key":"plano-repeticao","model_invocation_
 status=$(api_post "/v1/goals/$goal_id/plans" "$payload_repeat" /tmp/fio-plan-repeat-created.json)
 [[ "$status" == "201" ]]
 plan_repeat=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-repeat-created.json"))["id"])')
-status=$(api_post "/v1/goal-plans/$plan_repeat/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste","max_repetitions":3}' /tmp/fio-plan-repeat-active.json)
+status=$(api_post "/v1/goal-plans/$plan_repeat/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"ambiguidade-do-pedido":"condição intermitente confirmada como escopo de teste"},"resolution_note":"condição intermitente confirmada como escopo de teste","max_repetitions":3}' /tmp/fio-plan-repeat-active.json)
 [[ "$status" == "200" ]]
 db_at_workspace "UPDATE job_queue_index queue SET attempts = 4 FROM jobs job WHERE queue.workspace_id = job.workspace_id AND queue.id = job.id AND job.kind = 'agent.plan_step' AND job.payload->>'plan_id' = '$plan_repeat'" >/dev/null
 run_worker /tmp/fio-plan-worker-repetition.json
@@ -647,9 +655,62 @@ repeat_state=$(db_at_workspace "SELECT status || ':' || (SELECT status FROM goal
 repeat_result=$(db_at_workspace "SELECT COALESCE((SELECT result->>'kind' FROM goal_plan_steps WHERE plan_id='$plan_repeat' AND seq=1),'') ")
 [[ "$repeat_result" != "project_read" ]]
 
+OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" python3 - <<'PY' >/tmp/fio-plan-goal-missing.json
+import http.client,json,os
+conn=http.client.HTTPConnection('127.0.0.1:4115')
+cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
+payload={
+ 'idempotency_key':'objetivo-perguntas-faltantes','title':'Investigar divergência urgente','action':'investigar antes de agir',
+ 'success_condition':'divergência explicada em homologação','project_id':os.environ['PROJECT'],'priority':30,'budget_amount':5,
+ 'budget_currency':'USD','request_text':'Observado: relatório diverge do checkout. Preciso disso urgente.','expected_outcome':'Divergência explicada e confirmada.',
+ 'request_origin':'manual_paste','criteria':[],
+}
+conn.request('POST','/v1/goals',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['OWNER_CSRF']})
+r=conn.getresponse(); data=r.read().decode()
+if r.status != 201: raise SystemExit(f'criar objetivo incompleto: {r.status} {data}')
+print(json.dumps({'goal_id':json.loads(data)['id']}))
+PY
+goal_missing=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-goal-missing.json"))["goal_id"])')
+status=$(api_post "/v1/goals/$goal_missing/model-invocations" '{"idempotency_key":"inferencia-perguntas-faltantes","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation-missing.json)
+[[ "$status" == "201" ]]
+invocation_missing=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation-missing.json"))["id"])')
+run_worker /tmp/fio-plan-worker-model-missing.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-model-missing.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+payload_missing_plan=$(printf '{"idempotency_key":"plano-perguntas-faltantes","model_invocation_id":"%s"}' "$invocation_missing")
+status=$(api_post "/v1/goals/$goal_missing/plans" "$payload_missing_plan" /tmp/fio-plan-missing-created.json)
+[[ "$status" == "201" ]]
+plan_missing=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-missing-created.json"))["id"])')
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-plan-missing-created.json'))
+keys=[question['key'] for question in plan['questions']]
+assert keys==['criterio-aceite-ausente','prazo-ambiguo'], keys
+assert all(question['essential'] is True and question['input']=='text' for question in plan['questions'])
+assert 'resultado-ausente' not in keys
+PY
+status=$(api_post "/v1/goal-plans/$plan_missing/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"criterio-aceite-ausente":"relatório igual ao checkout em homologação"}}' /tmp/fio-plan-missing-one-answer.json)
+[[ "$status" == "409" ]]
+grep -q question_answer_required /tmp/fio-plan-missing-one-answer.json
+status=$(api_post "/v1/goal-plans/$plan_missing/activate" '{"expected_revision":1,"acknowledge_questions":true,"question_answers":{"criterio-aceite-ausente":"relatório igual ao checkout em homologação","prazo-ambiguo":"sem prazo fixo; urgência significa prioridade alta"}}' /tmp/fio-plan-missing-active.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-plan-missing-active.json'))
+answers=plan['activation_notes']['question_answers']
+assert answers['criterio-aceite-ausente']=='relatório igual ao checkout em homologação', answers
+assert answers['prazo-ambiguo']=='sem prazo fixo; urgência significa prioridade alta', answers
+resolved=plan['activation_notes']['resolved_extraction']
+assert resolved['acceptance_criteria']==['relatório igual ao checkout em homologação'], resolved
+assert resolved['deadline']=='sem prazo fixo; urgência significa prioridade alta', resolved
+PY
+
 login test-github-user-other
 other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/plans" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"
+echo "fluxo F17 validado: extração, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte por contador de repetições sem avanço e isolamento"

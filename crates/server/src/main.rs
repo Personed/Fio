@@ -255,7 +255,7 @@ async fn openapi() -> Json<serde_json::Value> {
                 "get": { "summary": "Lista revisões imutáveis do plano", "responses": { "200": { "description": "Revisões" } } }
             },
             "/v1/goal-plans/{plan_id}/activate": {
-                "post": { "summary": "Ativa plano revisado com limites, captura revisões de ferramentas e enfileira primeiro passo somente leitura", "responses": { "200": { "description": "Plano ativo" }, "409": { "description": "Revisão, ambiguidade, ferramenta indisponível ou plano ativo divergente" } } }
+                "post": { "summary": "Ativa plano revisado com respostas tipadas às perguntas essenciais, limites, captura de ferramentas e primeiro passo somente leitura", "responses": { "200": { "description": "Plano ativo" }, "409": { "description": "Revisão, ambiguidade, ferramenta indisponível ou plano ativo divergente" } } }
             },
             "/v1/goals/{goal_id}/model-invocations": {
                 "post": { "summary": "Autoriza inferência de modelo com reserva, fila durável e modelo explícito", "responses": { "201": { "description": "Invocação criada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Modelo, orçamento ou autorização indisponível" } } },

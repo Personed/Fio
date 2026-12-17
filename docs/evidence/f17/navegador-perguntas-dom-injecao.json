@@ -1,0 +1,1 @@
+{"result": {"type": "object", "value": {"answerText": "condição confirmada <script>alert(1)</script><button type=\"button\">invadir</button>", "answerHtml": "condição confirmada &lt;script&gt;alert(1)&lt;/script&gt;&lt;button type=\"button\"&gt;invadir&lt;/button&gt;", "scriptCount": 0, "invaderButtons": 0, "renderedAs": "DD"}}}

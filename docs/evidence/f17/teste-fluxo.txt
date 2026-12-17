@@ -1,0 +1,2 @@
+plano criado: 33cc09b5-709f-41ac-8850-dd7f2fa15bf1 · revisão editada 2 · primeiro passo leu projeto · espera persistida sem nova inferência
+fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo e isolamento

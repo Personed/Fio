@@ -109,6 +109,8 @@ fn invocation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "provider": row.get::<String, _>("provider"),
         "price_version": row.get::<String, _>("price_version"),
         "status": row.get::<String, _>("status"),
+        "goal_version": row.get::<Option<i32>, _>("goal_version"),
+        "goal_revision": row.get::<Option<i32>, _>("goal_revision"),
         "input_digest": row.get::<Option<String>, _>("input_digest"),
         "output_digest": row.get::<Option<String>, _>("output_digest"),
         "latency_ms": row.get::<Option<i64>, _>("latency_ms"),
@@ -122,6 +124,7 @@ fn invocation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "attempt": row.get::<i32, _>("attempt"),
         "retry_of": row.get::<Option<Uuid>, _>("retry_of"),
         "proposal": row.get::<serde_json::Value, _>("proposal"),
+        "plan": row.get::<serde_json::Value, _>("plan"),
         "created_at": row
             .get::<chrono::DateTime<chrono::Utc>, _>("created_at")
             .to_rfc3339(),
@@ -420,8 +423,8 @@ pub async fn create_model_invocation(
         "INSERT INTO model_invocations (
            workspace_id, id, goal_id, job_id, reservation_id, operation_key,
            selected_model, provider, price_version, status, currency, attempt, retry_of,
-           created_by_user_id
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,$12,$13)
+           goal_version, goal_revision, created_by_user_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,$12,$13,$14,$15)
          RETURNING *",
     )
     .bind(auth.workspace_id)
@@ -436,6 +439,8 @@ pub async fn create_model_invocation(
     .bind(&state.model_control.price_book.currency)
     .bind(attempt)
     .bind(request.retry_of)
+    .bind(goal.get::<i32, _>("version"))
+    .bind(goal.get::<i32, _>("revision"))
     .bind(auth.user_id)
     .fetch_optional(&mut *tx)
     .await;

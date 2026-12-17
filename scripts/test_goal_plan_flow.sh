@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+psql_bin="$(command -v psql || true)"
+[[ -n "$psql_bin" ]] || { echo "psql não encontrado" >&2; exit 1; }
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+  echo "KVM indisponível; prova real bloqueada sem fallback ao host" >&2
+  exit 2
+fi
+if [[ "$(id -u)" -ne 0 ]] && ! sudo -n true 2>/dev/null; then
+  echo "a prova com jailer exige sudo não interativo ou root" >&2
+  exit 2
+fi
+./scripts/dev_postgres.sh >/dev/null
+mkdir -p ops/firecracker
+./scripts/fetch_firecracker_assets.sh >/dev/null
+./scripts/prepare_agent_rootfs.sh >/dev/null
+: > ops/firecracker/empty-package.bin
+cargo build -q -p fio-server -p fio-orchestrator
+sudo -n -u postgres "$psql_bin" -d postgres -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<'SQL' || true
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE datname = 'fio_plan_flow_test' AND pid <> pg_backend_pid();
+DROP DATABASE IF EXISTS fio_plan_flow_test;
+CREATE DATABASE fio_plan_flow_test OWNER fio_migrator;
+SQL
+
+bind=127.0.0.1:4115
+base="http://${bind}"
+DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_plan_flow_test \
+MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_plan_flow_test \
+FIO_BIND="$bind" \
+FIO_AUTH_TEST_MODE=true \
+target/debug/fio-server >/tmp/fio-plan-flow-server.log 2>&1 &
+server_pid=$!
+cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; sudo rm -rf ops/jailer-plan-flow 2>/dev/null || true; }
+trap cleanup EXIT
+for attempt in $(seq 1 100); do
+  curl -fsS "$base/health/ready" >/dev/null 2>&1 && break
+  sleep 0.5
+  if [[ "$attempt" == 100 ]]; then cat /tmp/fio-plan-flow-server.log >&2; exit 1; fi
+done
+
+extract_header() { tr -d '\r' < /tmp/fio-plan-headers | sed -n "s/^$1: //p" | head -1; }
+login() {
+  local code="$1"
+  curl -sS -D /tmp/fio-plan-headers -o /dev/null "$base/v1/auth/github/start"
+  local location
+  location=$(extract_header location)
+  state=$(printf '%s' "$location" | sed -n 's/.*state=\([0-9a-f]\+\).*/\1/p')
+  curl -sS -D /tmp/fio-plan-headers -o /dev/null \
+    -H "Cookie: fio_auth_state=$state" \
+    "$base/v1/auth/github/callback?code=$code&state=$state"
+  session_cookie=$(tr -d '\r' < /tmp/fio-plan-headers | sed -n 's/^set-cookie: fio_session=\([^;]*\).*/\1/p' | head -1)
+  csrf_cookie=$(tr -d '\r' < /tmp/fio-plan-headers | sed -n 's/^set-cookie: fio_csrf=\([^;]*\).*/\1/p' | head -1)
+}
+json_field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" < /tmp/fio-plan-body; }
+
+login test-github-user
+owner_session="$session_cookie"; owner_csrf="$csrf_cookie"
+curl -sS -o /tmp/fio-plan-body -H "Cookie: fio_session=$owner_session" "$base/v1/auth/session"
+workspace=$(json_field workspace_id)
+user=$(json_field user_id)
+project=abababab-abab-abab-abab-abababababab
+installation=cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_plan_flow_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+INSERT INTO installations (workspace_id, id, provider, external_id, status)
+VALUES ('$workspace', '$installation', 'github', 'instalacao-plano', 'active');
+INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
+VALUES ('$workspace', '$project', '$installation', 'repo-plano', 'octo-org/plano', 'ready', 'active');
+COMMIT;
+SQL
+
+OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" python3 - <<'PY' >/tmp/fio-plan-goal.json
+import http.client,json,os
+conn=http.client.HTTPConnection('127.0.0.1:4115')
+cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
+request_text="""Observado: checkout falha às vezes após salvar o carrinho.
+Hipótese: cache de estoque desatualizado.
+Prazo: sexta-feira.
+Depende de: API de pagamento homologada."""
+payload={
+ 'idempotency_key':'plano-objetivo','title':'Corrigir checkout intermitente','action':'investigar antes de agir',
+ 'success_condition':'checkout confirmado em homologação','project_id':os.environ['PROJECT'],'priority':20,'budget_amount':50,
+ 'budget_currency':'USD','request_text':request_text,'expected_outcome':'Checkout salva e confirma sem erro intermitente.',
+ 'request_origin':'manual_paste','sources':[{'key':'pedido','kind':'conversation','version':'v1','origin':'manual_paste','digest':'e'*64,'metadata':{}}],
+ 'criteria':[{'key':'c1','description':'reproduzir e confirmar checkout','required':True,'expected_proof':{'kind':'check'},'review_policy':'required','source_versions':{'pedido':'v1'}}],
+}
+conn.request('POST','/v1/goals',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['OWNER_CSRF']})
+r=conn.getresponse(); data=r.read().decode()
+if r.status != 201: raise SystemExit(f'criar objetivo: {r.status} {data}')
+print(json.dumps({'goal_id':json.loads(data)['id']}))
+PY
+goal_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-goal.json"))["goal_id"])')
+
+api_post() {
+  local path="$1" payload="$2" out="$3"
+  curl -sS -o "$out" -w '%{http_code}' \
+    -X POST -H 'content-type: application/json' \
+    -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" \
+    -d "$payload" "$base$path"
+}
+api_patch() {
+  local path="$1" payload="$2" out="$3"
+  curl -sS -o "$out" -w '%{http_code}' \
+    -X PATCH -H 'content-type: application/json' \
+    -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" \
+    -d "$payload" "$base$path"
+}
+run_worker() {
+  local output="$1"
+  sudo rm -rf ops/jailer-plan-flow 2>/dev/null || rm -rf ops/jailer-plan-flow
+  sudo env \
+    DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_plan_flow_test \
+    FIO_CONTROL_SECRET=segredo-de-controle-sintetico-com-32bytes \
+    FIO_FC_WORKDIR=ops/jailer-plan-flow \
+    RUST_LOG=warn \
+    target/debug/fio-orchestrator --once >"$output"
+}
+db_at_workspace() {
+  PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_plan_flow_test -Atc \
+    "SELECT set_config('app.workspace_id', '$workspace', false); $1" | tail -1
+}
+
+status=$(api_post "/v1/goals/$goal_id/model-invocations" '{"idempotency_key":"plano-inferencia","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation.json)
+[[ "$status" == "201" ]]
+invocation_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation.json"))["id"])')
+run_worker /tmp/fio-plan-worker-model.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-model.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+plan_steps=$(db_at_workspace "SELECT jsonb_typeof(plan->'steps') || ':' || jsonb_array_length(plan->'steps') FROM model_invocations WHERE id='$invocation_id'")
+[[ "$plan_steps" == "array:2" ]]
+
+status=$(api_post "/v1/goals/$goal_id/plans" "{\"idempotency_key\":\"plano-rascunho\",\"model_invocation_id\":\"$invocation_id\"}" /tmp/fio-plan-created.json)
+[[ "$status" == "201" ]]
+plan_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-created.json"))["id"])')
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-plan-created.json'))
+assert plan['status']=='draft' and plan['revision']==1
+assert len(plan['steps'])==2
+ext=plan['extraction']
+assert ext['outcome']=='Checkout salva e confirma sem erro intermitente.', ext
+assert ext['deadline']=='sexta-feira.', ext
+assert ext['projects']==['octo-org/plano'], ext
+assert ext['max_cost']=={'amount':50,'currency':'USD'}, ext
+assert ext['acceptance_criteria']==['reproduzir e confirmar checkout'], ext
+assert ext['cause_hypotheses']==['cache de estoque desatualizado.'], ext
+assert ext['ambiguities'] and plan['questions']
+assert plan['cursor']=={}
+PY
+status=$(api_post "/v1/goals/$goal_id/plans" "{\"idempotency_key\":\"plano-rascunho\",\"model_invocation_id\":\"$invocation_id\"}" /tmp/fio-plan-repeat.json)
+[[ "$status" == "200" ]]
+repeat_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-repeat.json"))["id"])')
+[[ "$repeat_id" == "$plan_id" ]]
+other_uuid=00000000-0000-0000-0000-000000000001
+status=$(api_post "/v1/goals/$goal_id/plans" "{\"idempotency_key\":\"plano-rascunho\",\"model_invocation_id\":\"$other_uuid\"}" /tmp/fio-plan-conflict.json)
+[[ "$status" == "409" ]]
+grep -q idempotency_conflict /tmp/fio-plan-conflict.json
+
+status=$(api_post "/v1/goal-plans/$plan_id/activate" '{"expected_revision":1}' /tmp/fio-plan-activate-denied.json)
+[[ "$status" == "409" ]]
+grep -q questions_unacknowledged /tmp/fio-plan-activate-denied.json
+status=$(api_post "/v1/goal-plans/$plan_id/activate" '{"expected_revision":1,"acknowledge_questions":true}' /tmp/fio-plan-activate-sem-resposta.json)
+[[ "$status" == "409" ]]
+grep -q resolution_note_required /tmp/fio-plan-activate-sem-resposta.json
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-plan-created.json'))
+patch={'expected_revision':1,'intent':'ler o projeto autorizado antes de qualquer ação','steps':plan['plan']['steps']}
+open('/tmp/fio-plan-patch.json','w').write(json.dumps(patch))
+patch_wrong=dict(patch); patch_wrong['expected_revision']=99
+open('/tmp/fio-plan-patch-wrong.json','w').write(json.dumps(patch_wrong))
+PY
+status=$(api_patch "/v1/goal-plans/$plan_id" "$(cat /tmp/fio-plan-patch-wrong.json)" /tmp/fio-plan-patch-wrong-response.json)
+[[ "$status" == "409" ]]
+status=$(api_patch "/v1/goal-plans/$plan_id" "$(cat /tmp/fio-plan-patch.json)" /tmp/fio-plan-patched.json)
+[[ "$status" == "200" ]]
+revision=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-patched.json"))["revision"])')
+[[ "$revision" == "2" ]]
+revision_count=$(curl -sS -H "Cookie: fio_session=$owner_session" "$base/v1/goal-plans/$plan_id/revisions" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+[[ "$revision_count" == "2" ]]
+
+status=$(api_post "/v1/goal-plans/$plan_id/activate" '{"expected_revision":2,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste","max_duration_ms":900000,"max_repetitions":2}' /tmp/fio-plan-active.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-plan-active.json'))
+assert plan['status']=='active'
+assert plan['cursor']['seq']==1 and plan['cursor']['step_key']=='ler'
+PY
+job1=$(db_at_workspace "SELECT state FROM job_queue_index WHERE kind='agent.plan_step' ORDER BY created_at DESC LIMIT 1")
+[[ "$job1" == "pending" ]]
+
+run_worker /tmp/fio-plan-worker-step1.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-step1.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+step1=$(db_at_workspace "SELECT status || ':' || (result->>'kind') || ':' || (result->>'project') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=1")
+[[ "$step1" == "succeeded:project_read:octo-org/plano" ]]
+cursor1=$(db_at_workspace "SELECT (cursor->>'seq') || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
+[[ "$cursor1" == "2:observe" ]]
+
+run_worker /tmp/fio-plan-worker-step2.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-step2.json'))
+assert run['processed'] is True and run['outcome']=='waiting', run
+PY
+step2=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=2")
+[[ "$step2" == "waiting:waiting" ]]
+plan_state=$(db_at_workspace "SELECT status || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
+[[ "$plan_state" == "active:wait" ]]
+pending_steps=$(db_at_workspace "SELECT count(*) FROM job_queue_index WHERE kind='agent.plan_step' AND state='pending'")
+[[ "$pending_steps" == "0" ]]
+model_jobs=$(db_at_workspace "SELECT count(*) FROM job_queue_index WHERE kind='agent.model_inference'")
+[[ "$model_jobs" == "1" ]]
+
+status=$(api_post "/v1/goal-plans/$plan_id/resume" '{"expected_revision":2,"reason":"cliente confirmou a condição ambígua"}' /tmp/fio-plan-resume.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-resume.json'))
+assert run['status']=='completed', run
+PY
+step2_final=$(db_at_workspace "SELECT status || ':' || (result->>'kind') FROM goal_plan_steps WHERE plan_id='$plan_id' AND seq=2")
+[[ "$step2_final" == "succeeded:human_resume" ]]
+plan_final=$(db_at_workspace "SELECT status || ':' || (cursor->>'cycle') FROM goal_plans WHERE id='$plan_id'")
+[[ "$plan_final" == "completed:completed" ]]
+
+status=$(api_post "/v1/goals/$goal_id/model-invocations" '{"idempotency_key":"plano-inferencia-expirada","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation-expirada.json)
+[[ "$status" == "201" ]]
+invocation_expired=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation-expirada.json"))["id"])')
+run_worker /tmp/fio-plan-worker-model-expirada.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-model-expirada.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+status=$(api_post "/v1/goals/$goal_id/plans" "{\"idempotency_key\":\"plano-expirado\",\"model_invocation_id\":\"$invocation_expired\"}" /tmp/fio-plan-expired-created.json)
+[[ "$status" == "201" ]]
+plan_expired=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-expired-created.json"))["id"])')
+db_at_workspace "UPDATE goals SET version = version + 1 WHERE id='$goal_id'" >/dev/null
+status=$(api_post "/v1/goal-plans/$plan_expired/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-stale-activate.json)
+[[ "$status" == "409" ]]
+grep -q stale_plan /tmp/fio-plan-stale-activate.json
+
+status=$(api_post "/v1/goals/$goal_id/model-invocations" '{"idempotency_key":"plano-inferencia-pos-edicao","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation-pos-edicao.json)
+[[ "$status" == "201" ]]
+invocation_current=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation-pos-edicao.json"))["id"])')
+run_worker /tmp/fio-plan-worker-model-pos-edicao.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-model-pos-edicao.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+payload_current=$(printf '{"idempotency_key":"plano-pos-edicao","model_invocation_id":"%s"}' "$invocation_current")
+status=$(api_post "/v1/goals/$goal_id/plans" "$payload_current" /tmp/fio-plan-current-created.json)
+[[ "$status" == "201" ]]
+plan_current=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-current-created.json"))["id"])')
+status=$(api_post "/v1/goal-plans/$plan_current/activate" '{"expected_revision":1,"acknowledge_questions":true,"resolution_note":"condição intermitente confirmada como escopo de teste"}' /tmp/fio-plan-expired-active.json)
+[[ "$status" == "200" ]]
+db_at_workspace "UPDATE goals SET version = version + 1 WHERE id='$goal_id'" >/dev/null
+run_worker /tmp/fio-plan-worker-expired.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-expired.json'))
+assert run['processed'] is True and run['outcome']=='blocked', run
+assert 'autorização expirou' in run['reason'], run
+PY
+expired_state=$(db_at_workspace "SELECT status || ':' || (SELECT status FROM goal_plan_steps WHERE plan_id='$plan_current' AND seq=1) FROM goal_plans WHERE id='$plan_current'")
+[[ "$expired_state" == "paused:blocked" ]]
+expired_result=$(db_at_workspace "SELECT COALESCE((SELECT result->>'kind' FROM goal_plan_steps WHERE plan_id='$plan_current' AND seq=1),'') ")
+[[ "$expired_result" != "project_read" ]]
+
+login test-github-user-other
+other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/plans" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+[[ "$other_count" == "0" ]]
+
+echo "plano criado: $plan_id · revisão editada 2 · primeiro passo leu projeto · espera persistida sem nova inferência"
+echo "fluxo F17 validado: extração, ambiguidade, edição versionada, ativação limitada, cursor/reinício do worker, leitura autorizada, retomada da espera, recusa de plano vencido, expiração por versão do objetivo e isolamento"

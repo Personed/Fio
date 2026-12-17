@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const JOB_KIND: &str = "agent.model_inference";
+const PLAN_JOB_KIND: &str = "agent.plan_step";
 
 #[derive(Clone)]
 struct WorkerConfig {
@@ -454,6 +455,7 @@ struct SuccessReceipt {
     input_digest: String,
     output_digest: String,
     provider_operation_id: Option<String>,
+    plan: serde_json::Value,
     proposal: serde_json::Value,
     microvm_id: Uuid,
 }
@@ -504,6 +506,13 @@ fn parse_success(output: &AgentRunOutput) -> Result<SuccessReceipt, String> {
             .get("provider_operation_id")
             .and_then(|value| value.as_str())
             .map(str::to_string),
+        plan: serde_json::to_value(
+            output
+                .model_plan
+                .as_ref()
+                .ok_or("execução sem plano validado")?,
+        )
+        .map_err(|_| "não serializou plano validado".to_string())?,
         proposal: serde_json::json!({
             "kind": output.proposal.proposal_kind,
             "summary": output.proposal.summary,
@@ -627,7 +636,7 @@ async fn finish_success(
         "UPDATE model_invocations
          SET status = 'succeeded', input_digest = $3, output_digest = $4,
              latency_ms = $5, input_units = $6, output_units = $7, usage_unit = $8,
-             estimated_cost_amount = $9, microvm_id = $10, proposal = $11,
+             estimated_cost_amount = $9, microvm_id = $10, proposal = $11, plan = $12,
              error_kind = NULL, finished_at = now()
          WHERE workspace_id = $1 AND id = $2 AND status = 'running'",
     )
@@ -642,6 +651,7 @@ async fn finish_success(
     .bind(receipt.estimated_cost)
     .bind(receipt.microvm_id)
     .bind(&receipt.proposal)
+    .bind(&receipt.plan)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -902,6 +912,408 @@ async fn process_claim(
     }
 }
 
+fn payload_i64(payload: &serde_json::Value, key: &str) -> Result<i64, String> {
+    payload
+        .get(key)
+        .and_then(|value| value.as_i64())
+        .ok_or_else(|| format!("payload sem inteiro válido em {key}"))
+}
+
+async fn finish_plan_job_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    worker_id: &str,
+    claim: &JobClaim,
+    reason: &str,
+) -> Result<bool, sqlx::Error> {
+    let finished = sqlx::query(
+        "UPDATE job_queue_index
+         SET state = 'done', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND state = 'running'
+           AND lease_owner = $3 AND lease_generation = $4",
+    )
+    .bind(claim.workspace_id)
+    .bind(claim.job_id)
+    .bind(worker_id)
+    .bind(claim.lease_generation)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if finished != 1 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
+         VALUES ($1,$2,$3,'running','done',$4)",
+    )
+    .bind(claim.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(claim.job_id)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
+struct NextPlanStep {
+    workspace_id: Uuid,
+    plan_id: Uuid,
+    goal_id: Uuid,
+    revision: i32,
+    goal_version: i32,
+    step_id: Uuid,
+    seq: i32,
+}
+
+async fn enqueue_next_plan_step_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    next: &NextPlanStep,
+) -> Result<(), sqlx::Error> {
+    let job_id = Uuid::new_v4();
+    let operation_key = format!(
+        "plan-step:{}:r{}:seq{}",
+        next.plan_id, next.revision, next.seq
+    );
+    let payload = serde_json::json!({
+        "plan_id": next.plan_id,
+        "goal_id": next.goal_id,
+        "expected_goal_version": next.goal_version,
+        "expected_plan_revision": next.revision,
+        "step_id": next.step_id,
+        "step_seq": next.seq,
+    });
+    sqlx::query(
+        "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
+         VALUES ($1,$2,'agent.plan_step',$3,$4)",
+    )
+    .bind(next.workspace_id)
+    .bind(job_id)
+    .bind(&operation_key)
+    .bind(&payload)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO job_queue_index
+         (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+         VALUES ($1,$2,'agent.plan_step','pending',75,$3,1)",
+    )
+    .bind(next.workspace_id)
+    .bind(job_id)
+    .bind(unix_seconds())
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO work_transitions (workspace_id, id, job_id, to_state, reason)
+         VALUES ($1,$2,$3,'pending','próximo passo persistido do plano ativo')",
+    )
+    .bind(next.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(job_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn process_plan_claim(
+    pool: &PgPool,
+    worker_id: &str,
+    claim: &JobClaim,
+) -> Result<serde_json::Value, String> {
+    let payload = load_job_payload(pool, claim.workspace_id, claim.job_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or("trabalho de plano sem payload")?;
+    let plan_id = parse_uuid(&payload, "plan_id")?;
+    let step_id = parse_uuid(&payload, "step_id")?;
+    let expected_revision = payload_i64(&payload, "expected_plan_revision")? as i32;
+    let expected_goal_version = payload_i64(&payload, "expected_goal_version")? as i32;
+
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    set_workspace_context(&mut tx, claim.workspace_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let plan =
+        sqlx::query("SELECT * FROM goal_plans WHERE workspace_id = $1 AND id = $2 FOR UPDATE")
+            .bind(claim.workspace_id)
+            .bind(plan_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+    let Some(plan) = plan else {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({"processed": true, "outcome": "discarded_missing_plan"}));
+    };
+    let step = sqlx::query(
+        "SELECT * FROM goal_plan_steps WHERE workspace_id = $1 AND id = $2 AND plan_id = $3 FOR UPDATE",
+    )
+    .bind(claim.workspace_id)
+    .bind(step_id)
+    .bind(plan_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(step) = step else {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({"processed": true, "outcome": "discarded_missing_step"}));
+    };
+
+    let mut terminal_error = String::new();
+    let current_goal_version: Option<i32> =
+        sqlx::query_scalar("SELECT version FROM goals WHERE workspace_id = $1 AND id = $2")
+            .bind(claim.workspace_id)
+            .bind(plan.get::<Uuid, _>("goal_id"))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+    if plan.get::<String, _>("status") != "active"
+        || plan.get::<i32, _>("revision") != expected_revision
+        || current_goal_version != Some(expected_goal_version)
+    {
+        terminal_error = "plano ou objetivo mudou; autorização expirou".into();
+    } else if step.get::<String, _>("status") != "pending" {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({"processed": true, "outcome": "stale_step_discarded"}));
+    } else {
+        let attempts = step.get::<i32, _>("attempts") + 1;
+        if attempts > plan.get::<i32, _>("max_repetitions") {
+            terminal_error = "limite de repetições sem avanço atingido".into();
+        }
+        if let Some(activated_at) =
+            plan.get::<Option<chrono::DateTime<chrono::Utc>>, _>("activated_at")
+        {
+            let elapsed_ms = (chrono::Utc::now() - activated_at).num_milliseconds();
+            if elapsed_ms > plan.get::<i64, _>("max_duration_ms") {
+                terminal_error = "duração máxima do plano atingida".into();
+            }
+        }
+    }
+
+    if !terminal_error.is_empty() {
+        sqlx::query(
+            "UPDATE goal_plan_steps
+             SET status = 'blocked', attempts = attempts + 1, last_error = $3, finished_at = now(), updated_at = now()
+             WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(claim.workspace_id)
+        .bind(step_id)
+        .bind(&terminal_error)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "UPDATE goal_plans
+             SET status = 'paused', updated_at = now()
+             WHERE workspace_id = $1 AND id = $2 AND status = 'active'",
+        )
+        .bind(claim.workspace_id)
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        let finished = finish_plan_job_tx(&mut tx, worker_id, claim, &terminal_error)
+            .await
+            .map_err(|error| error.to_string())?;
+        if finished {
+            tx.commit().await.map_err(|error| error.to_string())?;
+        } else {
+            tx.rollback().await.map_err(|error| error.to_string())?;
+        }
+        return Ok(serde_json::json!({
+            "processed": true,
+            "outcome": if finished { "blocked" } else { "stale_result_discarded" },
+            "reason": terminal_error,
+        }));
+    }
+
+    let action = step.get::<String, _>("action");
+    let tool = step.get::<Option<String>, _>("tool");
+    let mut step_status = "succeeded";
+    let mut result = serde_json::json!({});
+    let mut block_reason: Option<String> = None;
+    match action.as_str() {
+        "observe" | "validate" | "verify" => {
+            if tool.as_deref() != Some("project.read") {
+                block_reason = Some("passo exige ferramenta fora da leitura autorizada".into());
+            } else {
+                let project = sqlx::query(
+                    "SELECT p.name, p.status AS project_status, p.sync_state, i.status AS installation_status
+                     FROM goal_projects gp
+                     JOIN projects p ON p.workspace_id = gp.workspace_id AND p.id = gp.project_id
+                     JOIN installations i ON i.workspace_id = p.workspace_id AND i.id = p.installation_id
+                     WHERE gp.workspace_id = $1 AND gp.goal_id = $2
+                     ORDER BY gp.revision DESC, CASE WHEN gp.role = 'target' THEN 0 ELSE 1 END, p.name
+                     LIMIT 1",
+                )
+                .bind(claim.workspace_id)
+                .bind(plan.get::<Uuid, _>("goal_id"))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
+                if let Some(project) = project {
+                    result = serde_json::json!({
+                        "kind": "project_read",
+                        "project": project.get::<String, _>("name"),
+                        "project_status": project.get::<String, _>("project_status"),
+                        "sync_state": project.get::<String, _>("sync_state"),
+                        "installation_status": project.get::<String, _>("installation_status"),
+                        "evidence": "leitura persistida autorizada; nenhuma escrita executada",
+                    });
+                } else {
+                    block_reason = Some("projeto autorizado ausente para leitura".into());
+                }
+            }
+        }
+        "propose" => {
+            if tool.is_some() {
+                block_reason =
+                    Some("proposta não pode carregar ferramenta de efeito nesta fatia".into());
+            } else {
+                result = serde_json::json!({
+                    "kind": "proposal_recorded",
+                    "summary": "proposta estruturada registrada; autorização e ação permanecem no controle",
+                });
+            }
+        }
+        "wait" => {
+            step_status = "waiting";
+            result = serde_json::json!({
+                "kind": "waiting",
+                "wait_condition": step.get::<Option<String>, _>("wait_condition"),
+                "summary": "espera persistida sem inferência ociosa; retomada depende de evento ou decisão",
+            });
+        }
+        "act" => {
+            block_reason =
+                Some("ação ainda não autorizada/executável nesta fatia somente leitura".into());
+        }
+        _ => {
+            block_reason = Some("tipo de passo desconhecido".into());
+        }
+    }
+    if let Some(reason) = &block_reason {
+        step_status = "blocked";
+        result = serde_json::json!({"kind": "blocked", "reason": reason});
+    }
+
+    sqlx::query(
+        "UPDATE goal_plan_steps
+         SET status = $3, attempts = attempts + 1, result = $4, last_error = $5,
+             started_at = COALESCE(started_at, now()), finished_at = CASE WHEN $3 IN ('succeeded','failed','blocked','skipped') THEN now() ELSE finished_at END,
+             updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND status = 'pending'",
+    )
+    .bind(claim.workspace_id)
+    .bind(step_id)
+    .bind(step_status)
+    .bind(&result)
+    .bind(block_reason.unwrap_or_default())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    let mut outcome = step_status.to_string();
+    if step_status == "waiting" {
+        let cursor = serde_json::json!({
+            "seq": step.get::<i32, _>("seq"),
+            "step_id": step_id,
+            "step_key": step.get::<String, _>("step_key"),
+            "cycle": "wait",
+            "revision": expected_revision,
+        });
+        sqlx::query(
+            "UPDATE goal_plans SET cursor = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(claim.workspace_id)
+        .bind(plan_id)
+        .bind(&cursor)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    } else if step_status == "blocked" {
+        sqlx::query(
+            "UPDATE goal_plans SET status = 'paused', updated_at = now() WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(claim.workspace_id)
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    } else {
+        let next = sqlx::query(
+            "SELECT id, seq, step_key FROM goal_plan_steps
+             WHERE workspace_id = $1 AND plan_id = $2 AND status = 'pending'
+             ORDER BY seq LIMIT 1",
+        )
+        .bind(claim.workspace_id)
+        .bind(plan_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if let Some(next) = next {
+            let next_id = next.get::<Uuid, _>("id");
+            let next_seq = next.get::<i32, _>("seq");
+            let cursor = serde_json::json!({
+                "seq": next_seq,
+                "step_id": next_id,
+                "step_key": next.get::<String, _>("step_key"),
+                "cycle": "observe",
+                "revision": expected_revision,
+            });
+            sqlx::query(
+                "UPDATE goal_plans SET cursor = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2",
+            )
+            .bind(claim.workspace_id)
+            .bind(plan_id)
+            .bind(&cursor)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            enqueue_next_plan_step_tx(
+                &mut tx,
+                &NextPlanStep {
+                    workspace_id: claim.workspace_id,
+                    plan_id,
+                    goal_id: plan.get::<Uuid, _>("goal_id"),
+                    revision: expected_revision,
+                    goal_version: expected_goal_version,
+                    step_id: next_id,
+                    seq: next_seq,
+                },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        } else {
+            sqlx::query(
+                "UPDATE goal_plans
+                 SET status = 'completed', completed_at = now(), cursor = $3, updated_at = now()
+                 WHERE workspace_id = $1 AND id = $2",
+            )
+            .bind(claim.workspace_id)
+            .bind(plan_id)
+            .bind(serde_json::json!({"cycle": "completed", "revision": expected_revision}))
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            outcome = "completed".into();
+        }
+    }
+
+    let finished = finish_plan_job_tx(&mut tx, worker_id, claim, "passo do plano reconciliado")
+        .await
+        .map_err(|error| error.to_string())?;
+    if finished {
+        tx.commit().await.map_err(|error| error.to_string())?;
+    } else {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+    }
+    Ok(serde_json::json!({
+        "processed": true,
+        "outcome": if finished { outcome } else { "stale_result_discarded".into() },
+        "plan_id": plan_id,
+        "step_id": step_id,
+        "step_status": step_status,
+    }))
+}
+
 async fn process_once(pool: &PgPool, config: &WorkerConfig) -> Result<serde_json::Value, String> {
     let orchestrator = FirecrackerOrchestrator::new(config.firecracker.clone());
     let claims = claim_jobs_for_kinds(
@@ -910,14 +1322,25 @@ async fn process_once(pool: &PgPool, config: &WorkerConfig) -> Result<serde_json
         1,
         unix_seconds(),
         45,
-        &[JOB_KIND.to_string()],
+        &[JOB_KIND.to_string(), PLAN_JOB_KIND.to_string()],
     )
     .await
     .map_err(|error| error.to_string())?;
     let Some(claim) = claims.first() else {
         return Ok(serde_json::json!({"processed": false}));
     };
-    process_claim(pool, config, &orchestrator, claim).await
+    let kind: String =
+        sqlx::query_scalar("SELECT kind FROM job_queue_index WHERE workspace_id = $1 AND id = $2")
+            .bind(claim.workspace_id)
+            .bind(claim.job_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+    if kind == PLAN_JOB_KIND {
+        process_plan_claim(pool, &config.worker_id, claim).await
+    } else {
+        process_claim(pool, config, &orchestrator, claim).await
+    }
 }
 
 #[tokio::main]

@@ -148,6 +148,40 @@ async fn apply_use_stable_choice_tx(
     let Some(dependent) = dependent else {
         return Ok(());
     };
+    let event_key = format!("choice:use-stable:{expected_revision}");
+    let plan_affected = crate::plans::apply_dependency_signal_to_plan_waits_tx(
+        tx,
+        workspace_id,
+        dependent_goal_id,
+        predecessor_goal_id,
+        criterion_key,
+        "owner_choice",
+        &event_key,
+        "use_stable",
+    )
+    .await?;
+    if plan_affected > 0 {
+        insert_dependency_event(
+            tx,
+            workspace_id,
+            predecessor_goal_id,
+            dependent_goal_id,
+            criterion_key,
+            &event_key,
+            "choice_applied",
+            "escolha do dono aplicada: usar a versão estável nesta entrega e registrar a correção para a próxima",
+            serde_json::json!({
+                "release_mode": "use_stable",
+                "preserved_revision": expected_revision,
+                "revision_vector": revision_vector,
+                "actor_user_id": actor_user_id,
+                "plan_steps_resumed": plan_affected,
+                "model_invocations": 0,
+            }),
+        )
+        .await?;
+        return Ok(());
+    }
     if dependent.get::<String, _>("state") != "waiting_event" {
         return Ok(());
     }
@@ -165,7 +199,6 @@ async fn apply_use_stable_choice_tx(
     if !matches {
         return Ok(());
     }
-    let event_key = format!("choice:use-stable:{expected_revision}");
     let inserted = insert_dependency_event(
         tx,
         workspace_id,
@@ -270,6 +303,17 @@ async fn apply_wait_fix_hold_tx(
     )
     .await?;
     if dependent.get::<String, _>("state") != "ready" {
+        return Ok(());
+    }
+    let active_plan = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM goal_plans
+         WHERE workspace_id = $1 AND goal_id = $2 AND status = 'active' LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(dependent_goal_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if active_plan.is_some() {
         return Ok(());
     }
     let new_version = dependent.get::<i32, _>("version") + 1;
@@ -887,6 +931,40 @@ pub(crate) async fn apply_dependency_signal_tx(
         let Some(dependent) = dependent else {
             continue;
         };
+        let plan_affected = crate::plans::apply_dependency_signal_to_plan_waits_tx(
+            tx,
+            workspace_id,
+            dependent_goal_id,
+            predecessor_goal_id,
+            criterion_key,
+            signal_type,
+            signal_key,
+            &release_mode,
+        )
+        .await?;
+        if plan_affected > 0 {
+            insert_dependency_event(
+                tx,
+                workspace_id,
+                predecessor_goal_id,
+                dependent_goal_id,
+                criterion_key,
+                signal_key,
+                "released",
+                "prova compatível recebida; plano dependente retomado sem chamada de modelo",
+                serde_json::json!({
+                    "signal_type": signal_type,
+                    "result": result,
+                    "source_event_id": source_event_id,
+                    "release_mode": release_mode,
+                    "revision_vector": revision_vector,
+                    "plan_steps_resumed": plan_affected,
+                    "model_invocations": 0,
+                }),
+            )
+            .await?;
+            continue;
+        }
         if dependent.get::<String, _>("state") != "waiting_event" {
             if release_mode == "use_stable" {
                 insert_dependency_event(

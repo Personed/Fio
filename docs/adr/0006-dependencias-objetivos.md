@@ -17,7 +17,7 @@ F20 precisa retomar entregas entre projetos sem transferir fatos, mensagens, dec
 ## Consequências
 
 - A primeira fatia cobre vínculos, prevenção de ciclos, idempotência, escopo de fatos, revisão exata, dois modos iniciais, continuidade após queda/reinício/repetição e remoção durável do vínculo quando o acesso ao projeto é revogado.
-- A interface permite revisar vínculos/eventos e registrar a escolha do dono por predecessor/critério/modo. Ainda não há integração com passos/planos do agente, avaliação retroativa de prova recebida antes do vínculo, fluxo completo de nova falha/correção em múltiplas revisões nem propagação de correção comum por clientes.
+- A interface permite revisar vínculos/eventos e registrar a escolha do dono por predecessor/critério/modo. Passos `wait` de planos ativos com condição `goal_dependency` correspondente são retomados sem mudar a versão do objetivo. Ainda não há avaliação retroativa de prova recebida antes do vínculo, fluxo completo de nova falha/correção em múltiplas revisões nem propagação de correção comum por clientes.
 - O vetor de revisão é um marcador estático de serviço/protocolo nesta fatia; versões operacionais detalhadas por aplicativo/cliente continuam pendentes.
 - Nenhuma mensagem, decisão ou permissão é transferida entre projetos ou clientes.
 

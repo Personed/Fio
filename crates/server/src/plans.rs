@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use fio_model::{ModelPlan, PlanStep, extract_report_fields, validate_plan_json};
+use fio_model::{ModelPlan, PlanAction, PlanStep, extract_report_fields, validate_plan_json};
 use serde::Deserialize;
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
@@ -309,6 +309,86 @@ fn validate_editable_plan(
         )
     })?;
     Ok(plan)
+}
+
+fn dependency_step_key(predecessor_goal_id: Uuid, criterion_key: &str) -> String {
+    let criterion = criterion_key
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(24)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    format!(
+        "dep-{}-{}",
+        predecessor_goal_id.simple(),
+        if criterion.is_empty() {
+            "criterio"
+        } else {
+            &criterion
+        }
+    )
+    .chars()
+    .take(80)
+    .collect()
+}
+
+fn inject_dependency_wait_steps(
+    mut steps: Vec<PlanStep>,
+    dependencies: &[(Uuid, String, i32)],
+) -> Vec<PlanStep> {
+    for (predecessor_goal_id, criterion_key, expected_revision) in dependencies {
+        let wait_condition = serde_json::json!({
+            "type": "event",
+            "event": "goal_dependency",
+            "predecessor_goal_id": predecessor_goal_id,
+            "criterion_key": criterion_key,
+        })
+        .to_string();
+        let step_key = dependency_step_key(*predecessor_goal_id, criterion_key);
+        let already_present = steps.iter().any(|step| {
+            step.wait_condition.as_deref() == Some(wait_condition.as_str()) || step.id == step_key
+        });
+        if already_present {
+            continue;
+        }
+        let position = steps
+            .iter()
+            .position(|step| step.action == PlanAction::Act)
+            .or_else(|| {
+                steps
+                    .iter()
+                    .position(|step| step.action == PlanAction::Verify)
+            })
+            .or_else(|| {
+                steps
+                    .iter()
+                    .position(|step| step.action == PlanAction::Wait)
+            })
+            .unwrap_or(steps.len());
+        steps.insert(
+            position,
+            PlanStep {
+                id: step_key,
+                action: PlanAction::Wait,
+                tool: None,
+                target: Some(
+                    "aguardar prova compatível da dependência antes de qualquer efeito".into(),
+                ),
+                expected_revision: Some(expected_revision.to_string()),
+                max_units: 0,
+                required_evidence: vec!["prova compatível da dependência persistida".into()],
+                wait_condition: Some(wait_condition),
+            },
+        );
+    }
+    steps
 }
 
 fn step_insert_values(step: &PlanStep, seq: usize) -> serde_json::Value {
@@ -620,6 +700,108 @@ pub(crate) async fn complete_waiting_plan_step_tx(
     }
 }
 
+fn dependency_wait_parts(value: Option<&str>) -> Option<(Uuid, String)> {
+    let parsed: serde_json::Value = serde_json::from_str(value?).ok()?;
+    if parsed.get("type").and_then(|item| item.as_str()) != Some("event")
+        || parsed.get("event").and_then(|item| item.as_str()) != Some("goal_dependency")
+    {
+        return None;
+    }
+    let predecessor_goal_id = parsed
+        .get("predecessor_goal_id")
+        .and_then(|item| item.as_str())
+        .and_then(|item| Uuid::parse_str(item).ok())?;
+    let criterion_key = parsed
+        .get("criterion_key")
+        .and_then(|item| item.as_str())
+        .map(str::trim)
+        .filter(|item| !item.is_empty() && item.len() <= 120)?
+        .to_string();
+    Some((predecessor_goal_id, criterion_key))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn apply_dependency_signal_to_plan_waits_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    dependent_goal_id: Uuid,
+    predecessor_goal_id: Uuid,
+    criterion_key: &str,
+    signal_type: &str,
+    signal_key: &str,
+    release_mode: &str,
+) -> Result<usize, sqlx::Error> {
+    let candidates = sqlx::query(
+        "SELECT gp.id AS plan_id, gps.id AS step_id, gps.wait_condition
+         FROM goal_plan_steps gps
+         JOIN goal_plans gp
+           ON gp.workspace_id = gps.workspace_id AND gp.id = gps.plan_id
+         JOIN goals g
+           ON g.workspace_id = gp.workspace_id AND g.id = gp.goal_id
+         JOIN LATERAL (
+           SELECT revision FROM goal_revisions current_revision
+           WHERE current_revision.workspace_id = g.workspace_id
+             AND current_revision.goal_id = g.id
+           ORDER BY revision DESC LIMIT 1
+         ) current_goal ON true
+         WHERE gps.workspace_id = $1
+           AND gp.goal_id = $2
+           AND gps.status = 'waiting'
+           AND gp.status = 'active'
+           AND g.version = gp.goal_version
+           AND current_goal.revision = gp.goal_revision
+           AND gps.wait_condition LIKE '%goal_dependency%'
+         ORDER BY gp.id, gps.seq
+         FOR UPDATE OF gp, gps",
+    )
+    .bind(workspace_id)
+    .bind(dependent_goal_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut affected = 0;
+    for candidate in candidates {
+        let wait_condition = candidate.get::<Option<String>, _>("wait_condition");
+        let matches_wait = dependency_wait_parts(wait_condition.as_deref()).is_some_and(
+            |(wait_predecessor, wait_criterion)| {
+                wait_predecessor == predecessor_goal_id && wait_criterion == criterion_key
+            },
+        );
+        if !matches_wait {
+            continue;
+        }
+        let plan_id = candidate.get::<Uuid, _>("plan_id");
+        let step_id = candidate.get::<Uuid, _>("step_id");
+        let result = serde_json::json!({
+            "kind": "dependency_resume",
+            "summary": "dependência específica comprovada; continuação enfileirada sem nova inferência",
+            "proof": {
+                "event": "goal_dependency",
+                "predecessor_goal_id": predecessor_goal_id,
+                "dependent_goal_id": dependent_goal_id,
+                "criterion_key": criterion_key,
+                "signal_type": signal_type,
+                "signal_key": signal_key,
+                "release_mode": release_mode,
+                "model_invocations": 0,
+            },
+        });
+        if complete_waiting_plan_step_tx(
+            tx,
+            workspace_id,
+            plan_id,
+            step_id,
+            result,
+            "passo retomado após prova de dependência entre objetivos",
+        )
+        .await?
+        .is_some()
+        {
+            affected += 1;
+        }
+    }
+    Ok(affected)
+}
+
 fn check_wait_parts(value: Option<&str>) -> Option<(Uuid, String, String)> {
     let parsed: serde_json::Value = serde_json::from_str(value?).ok()?;
     if parsed.get("type").and_then(|item| item.as_str()) != Some("event")
@@ -904,6 +1086,38 @@ pub async fn create_goal_plan(
             );
         }
     };
+    let dependency_rows = sqlx::query(
+        "SELECT predecessor_goal_id, criterion_key, expected_revision
+         FROM dependencies
+         WHERE workspace_id = $1 AND dependent_goal_id = $2 AND status = 'active' AND release_mode = 'wait_fix'
+         ORDER BY created_at, predecessor_goal_id, criterion_key",
+    )
+    .bind(auth.workspace_id)
+    .bind(goal_id)
+    .fetch_all(&mut *tx)
+    .await;
+    let Ok(dependency_rows) = dependency_rows else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let dependencies = dependency_rows
+        .iter()
+        .map(|row| {
+            (
+                row.get::<Uuid, _>("predecessor_goal_id"),
+                row.get::<String, _>("criterion_key"),
+                row.get::<i32, _>("expected_revision"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let augmented_steps = inject_dependency_wait_steps(model_plan.steps.clone(), &dependencies);
+    let model_plan = match validate_editable_plan(&model_plan.intent, &augmented_steps, &tools) {
+        Ok(plan) => plan,
+        Err(response) => return response,
+    };
+    let stored_plan_value = match serde_json::to_value(&model_plan) {
+        Ok(value) => value,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
     let project_names = sqlx::query(
         "SELECT p.name FROM goal_projects gp
          JOIN projects p ON p.workspace_id = gp.workspace_id AND p.id = gp.project_id
@@ -968,7 +1182,7 @@ pub async fn create_goal_plan(
     .bind(&model_plan.intent)
     .bind(&extraction)
     .bind(&questions)
-    .bind(&plan_value)
+    .bind(&stored_plan_value)
     .bind(DEFAULT_MAX_DURATION_MS)
     .bind(DEFAULT_MAX_REPETITIONS)
     .bind(auth.user_id)
@@ -988,7 +1202,7 @@ pub async fn create_goal_plan(
     .bind(&model_plan.intent)
     .bind(&extraction)
     .bind(&questions)
-    .bind(&plan_value)
+    .bind(&stored_plan_value)
     .bind(auth.user_id)
     .execute(&mut *tx)
     .await;
@@ -1240,6 +1454,48 @@ pub async fn activate_goal_plan(
         &question_answers,
     );
     let goal_id = row.get::<Uuid, _>("goal_id");
+    let dependency_rows = sqlx::query(
+        "SELECT predecessor_goal_id, criterion_key
+         FROM dependencies
+         WHERE workspace_id = $1 AND dependent_goal_id = $2 AND status = 'active' AND release_mode = 'wait_fix'",
+    )
+    .bind(auth.workspace_id)
+    .bind(goal_id)
+    .fetch_all(&mut *tx)
+    .await;
+    let Ok(dependency_rows) = dependency_rows else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    for dependency in dependency_rows {
+        let wait_condition = serde_json::json!({
+            "type": "event",
+            "event": "goal_dependency",
+            "predecessor_goal_id": dependency.get::<Uuid, _>("predecessor_goal_id"),
+            "criterion_key": dependency.get::<String, _>("criterion_key"),
+        })
+        .to_string();
+        let wait_exists = sqlx::query_scalar::<_, i32>(
+            "SELECT 1 FROM goal_plan_steps
+             WHERE workspace_id = $1 AND plan_id = $2 AND action = 'wait' AND wait_condition = $3
+             LIMIT 1",
+        )
+        .bind(auth.workspace_id)
+        .bind(plan_id)
+        .bind(&wait_condition)
+        .fetch_optional(&mut *tx)
+        .await;
+        match wait_exists {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return error(
+                    StatusCode::CONFLICT,
+                    "dependency_wait_missing",
+                    "a dependência ativa exige passo de espera correspondente antes da ativação",
+                );
+            }
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    }
     if sqlx::query("SELECT pg_advisory_xact_lock(hashtext('goal-plan-active'), hashtext($1))")
         .bind(goal_id.to_string())
         .execute(&mut *tx)
@@ -1983,5 +2239,51 @@ pub async fn list_goal_plan_revisions(
             Json(output).into_response()
         }
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inject_dependency_wait_steps_before_effect_and_idempotent() {
+        let predecessor = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let steps = vec![
+            PlanStep {
+                id: "observar".into(),
+                action: PlanAction::Observe,
+                tool: Some("project.read".into()),
+                target: None,
+                expected_revision: None,
+                max_units: 0,
+                required_evidence: vec![],
+                wait_condition: None,
+            },
+            PlanStep {
+                id: "agir".into(),
+                action: PlanAction::Act,
+                tool: Some("project.read".into()),
+                target: None,
+                expected_revision: None,
+                max_units: 0,
+                required_evidence: vec![],
+                wait_condition: None,
+            },
+        ];
+        let dependencies = [(predecessor, "correção crítica".to_string(), 2)];
+        let injected = inject_dependency_wait_steps(steps.clone(), &dependencies);
+        assert_eq!(injected.len(), 3);
+        assert_eq!(injected[1].action, PlanAction::Wait);
+        assert!(injected[1].id.len() <= 80);
+        assert!(
+            injected[1]
+                .wait_condition
+                .as_deref()
+                .unwrap_or_default()
+                .contains("goal_dependency")
+        );
+        let repeated = inject_dependency_wait_steps(injected, &dependencies);
+        assert_eq!(repeated.len(), 3);
     }
 }

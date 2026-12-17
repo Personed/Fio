@@ -1,6 +1,6 @@
 # Evidência F20 — primeira fatia de dependências entre objetivos
 
-Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos, condição de liberação, prevenção de ciclos, retomada por prova compatível, remoção por acesso revogado, interface do dono e caminhos iniciais `wait_fix`/`use_stable`. Não cobre integração com passos/planos do agente, avaliação retroativa nem propagação completa por clientes.
+Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos, condição de liberação, prevenção de ciclos, retomada por prova compatível, remoção por acesso revogado, interface do dono e caminhos iniciais `wait_fix`/`use_stable`. Cobre integração transacional com passos `wait` de planos ativos em ambos os modos e injeção automática da espera em rascunho novo antes do primeiro efeito e recusa de ativação quando ela é removida. Não cobre geração automática desses passos pelo modelo, avaliação retroativa nem propagação completa de compromissos/entregas por clientes.
 
 ## Comando e ambiente
 
@@ -28,4 +28,4 @@ Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos,
 
 ## Limitações
 
-Prova usa webhook GitHub sintético autorizado, não homologação externa. Não há integração com passos/planos do agente nesta fatia. A continuação completa da correção comum entre clientes permanece aberta na issue #21.
+Prova usa webhook GitHub sintético autorizado, não homologação externa. A integração cobre passos `wait` já existentes em planos ativos, injeção em rascunhos novos e bloqueio de ativação sem a espera; ainda falta executar reteste/entrega completa em ações posteriores. A continuação completa da correção comum entre clientes permanece aberta na issue #21.

@@ -144,6 +144,63 @@ create_goal /tmp/fio-dependency-other.json dep-other 'Projeto alheio aguardando'
 other_goal=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-other.json"))["id"])')
 create_goal /tmp/fio-dependency-hold.json dep-hold-ready 'Aplicativo pronto escolhendo esperar' "$project_app" uso '{}'
 hold_dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-hold.json"))["id"])')
+create_goal /tmp/fio-dependency-plan-dependent.json dep-plan-dependent 'Aplicativo com plano aguardando motor' "$project_app" uso '{}'
+plan_dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-plan-dependent.json"))["id"])')
+plan_model=77777777-7777-4777-8777-777777777771
+plan_job=77777777-7777-4777-8777-777777777772
+plan_reservation=77777777-7777-4777-8777-777777777773
+plan_id=77777777-7777-4777-8777-777777777774
+plan_wait_step=77777777-7777-4777-8777-777777777775
+plan_next_step=77777777-7777-4777-8777-777777777776
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_goal_dependency_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
+VALUES ('$workspace', '2026-01-01', '2026-02-01', 1000, 'USD');
+INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
+VALUES ('$workspace', '$plan_job', 'agent.model_inference', 'dep-plan-model', '{}');
+INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+VALUES ('$workspace', '$plan_job', 'agent.model_inference', 'done', 100, 1, 1);
+INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id)
+VALUES ('$workspace', '$plan_reservation', '$plan_dependent', '2026-01-01', 'model', 'dep-plan-model', 1, 'USD', 'settled', 'plano sintético de dependência', '$user');
+INSERT INTO model_invocations (workspace_id, id, goal_id, job_id, reservation_id, operation_key, selected_model, provider, price_version, status, currency, created_by_user_id, finished_at, goal_version, goal_revision)
+VALUES ('$workspace', '$plan_model', '$plan_dependent', '$plan_job', '$plan_reservation', 'dep-plan-model', 'modelo-teste-v1', 'deterministic-test', 'teste-v1', 'failed', 'USD', '$user', now(), 1, 1);
+INSERT INTO goal_plans (workspace_id, id, goal_id, model_invocation_id, goal_version, goal_revision, idempotency_key, revision, status, schema_version, intent, extraction, questions, plan, cursor, activation_notes, max_duration_ms, max_repetitions, created_by_user_id, activated_at)
+VALUES ('$workspace', '$plan_id', '$plan_dependent', '$plan_model', 1, 1, 'dep-plan', 1, 'active', 1, 'retomar após dependência', '{}', '[]', '{}', '{}', '{}', 3600000, 3, '$user', now());
+INSERT INTO goal_plan_steps (workspace_id, id, plan_id, seq, step_key, action, wait_condition, status)
+VALUES
+ ('$workspace', '$plan_wait_step', '$plan_id', 1, 'esperar-motor', 'wait', '{"type":"event","event":"goal_dependency","predecessor_goal_id":"$predecessor","criterion_key":"correcao"}', 'waiting'),
+ ('$workspace', '$plan_next_step', '$plan_id', 2, 'retestar-aplicativo', 'observe', NULL, 'pending');
+COMMIT;
+SQL
+
+create_goal /tmp/fio-dependency-plan-stable.json dep-plan-stable 'Aplicativo com plano usando estável' "$project_app" uso '{}'
+plan_stable_dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-plan-stable.json"))["id"])')
+plan_stable_model=88888888-8888-4888-8888-888888888881
+plan_stable_job=88888888-8888-4888-8888-888888888882
+plan_stable_reservation=88888888-8888-4888-8888-888888888883
+plan_stable_id=88888888-8888-4888-8888-888888888884
+plan_stable_wait_step=88888888-8888-4888-8888-888888888885
+plan_stable_next_step=88888888-8888-4888-8888-888888888886
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_goal_dependency_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
+VALUES ('$workspace', '$plan_stable_job', 'agent.model_inference', 'dep-plan-stable-model', '{}');
+INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+VALUES ('$workspace', '$plan_stable_job', 'agent.model_inference', 'done', 100, 1, 1);
+INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id)
+VALUES ('$workspace', '$plan_stable_reservation', '$plan_stable_dependent', '2026-01-01', 'model', 'dep-plan-stable-model', 1, 'USD', 'settled', 'plano estável sintético de dependência', '$user');
+INSERT INTO model_invocations (workspace_id, id, goal_id, job_id, reservation_id, operation_key, selected_model, provider, price_version, status, currency, created_by_user_id, finished_at, goal_version, goal_revision)
+VALUES ('$workspace', '$plan_stable_model', '$plan_stable_dependent', '$plan_stable_job', '$plan_stable_reservation', 'dep-plan-stable-model', 'modelo-teste-v1', 'deterministic-test', 'teste-v1', 'failed', 'USD', '$user', now(), 1, 1);
+INSERT INTO goal_plans (workspace_id, id, goal_id, model_invocation_id, goal_version, goal_revision, idempotency_key, revision, status, schema_version, intent, extraction, questions, plan, cursor, activation_notes, max_duration_ms, max_repetitions, created_by_user_id, activated_at)
+VALUES ('$workspace', '$plan_stable_id', '$plan_stable_dependent', '$plan_stable_model', 1, 1, 'dep-plan-stable', 1, 'active', 1, 'usar estável após dependência', '{}', '[]', '{}', '{}', '{}', 3600000, 3, '$user', now());
+INSERT INTO goal_plan_steps (workspace_id, id, plan_id, seq, step_key, action, wait_condition, status)
+VALUES
+ ('$workspace', '$plan_stable_wait_step', '$plan_stable_id', 1, 'esperar-motor', 'wait', '{"type":"event","event":"goal_dependency","predecessor_goal_id":"$predecessor","criterion_key":"correcao"}', 'waiting'),
+ ('$workspace', '$plan_stable_next_step', '$plan_stable_id', 2, 'validar-estavel', 'observe', NULL, 'pending');
+COMMIT;
+SQL
 
 dep_payload=$(python3 - "$predecessor" "$project_motor" <<'PY'
 import json,sys
@@ -176,6 +233,12 @@ hold_history=$(db_at_workspace "SELECT count(*) FROM goal_history WHERE goal_id=
 [[ "$hold_history" == "1" ]]
 hold_choice_events=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$hold_dependent' AND event_type='waiting_for_fix'")
 [[ "$hold_choice_events" == "1" ]]
+status=$(api_post "/v1/goals/$plan_dependent/dependencies" "$dep_payload" /tmp/fio-dependency-plan-created.json)
+[[ "$status" == "201" ]]
+plan_after_create=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$plan_dependent'")
+[[ "$plan_after_create" == "ready:1" ]]
+plan_choice_events=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$plan_dependent' AND event_type='waiting_for_fix'")
+[[ "$plan_choice_events" == "1" ]]
 conflict_payload=$(python3 - "$predecessor" "$project_motor" <<'PY'
 import json,sys
 print(json.dumps({'predecessor_goal_id':sys.argv[1],'criterion_key':'correcao','fact_scope':{'signal_types':['github.check_run'],'project_ids':[sys.argv[2]]},'release_mode':'use_stable'}))
@@ -249,6 +312,65 @@ PY
 )
 status=$(api_post "/v1/goals/$stable_dependent/dependencies" "$stable_payload" /tmp/fio-dependency-stable-created.json)
 [[ "$status" == "201" ]]
+status=$(api_post "/v1/goals/$plan_stable_dependent/dependencies" "$stable_payload" /tmp/fio-dependency-plan-stable-created.json)
+[[ "$status" == "201" ]]
+plan_stable_wait_after_create=$(db_at_workspace "SELECT status FROM goal_plan_steps WHERE id='$plan_stable_wait_step'")
+[[ "$plan_stable_wait_after_create" == "succeeded" ]]
+plan_stable_choice_payload=$(db_at_workspace "SELECT payload->>'plan_steps_resumed' FROM dependency_events WHERE dependent_goal_id='$plan_stable_dependent' AND event_type='choice_applied'")
+[[ "$plan_stable_choice_payload" == "1" ]]
+plan_stable_goal_after_create=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$plan_stable_dependent'")
+[[ "$plan_stable_goal_after_create" == "ready:1" ]]
+# Um rascunho novo criado depois do vínculo herda um passo wait tipado da dependência,
+# antes de qualquer passo act, sem depender de obediência do modelo.
+create_goal /tmp/fio-dependency-injection-goal.json dep-injection 'Aplicativo novo com dependência injetada' "$project_app" uso '{}'
+injection_dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-injection-goal.json"))["id"])')
+status=$(api_post "/v1/goals/$injection_dependent/dependencies" "$dep_payload" /tmp/fio-dependency-injection-link.json)
+[[ "$status" == "201" ]]
+injection_goal_after_link=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$injection_dependent'")
+[[ "$injection_goal_after_link" == "waiting_event:2" ]]
+inject_model=99999999-9999-4999-8999-999999999991
+inject_job=99999999-9999-4999-8999-999999999992
+inject_reservation=99999999-9999-4999-8999-999999999993
+inject_microvm=99999999-9999-4999-8999-999999999994
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_goal_dependency_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
+VALUES ('$workspace', '$inject_job', 'agent.model_inference', 'dep-injection-model', '{}');
+INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+VALUES ('$workspace', '$inject_job', 'agent.model_inference', 'done', 100, 1, 1);
+INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id)
+VALUES ('$workspace', '$inject_reservation', '$injection_dependent', '2026-01-01', 'model', 'dep-injection-model', 1, 'USD', 'settled', 'inferência sintética para injeção de dependência', '$user');
+INSERT INTO model_invocations (workspace_id, id, goal_id, job_id, reservation_id, operation_key, selected_model, provider, price_version, status, input_digest, output_digest, latency_ms, input_units, output_units, usage_unit, estimated_cost_amount, currency, microvm_id, created_by_user_id, finished_at, plan, goal_version, goal_revision)
+VALUES ('$workspace', '$inject_model', '$injection_dependent', '$inject_job', '$inject_reservation', 'dep-injection-model', 'modelo-teste-v1', 'deterministic-test', 'teste-v1', 'succeeded', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, 1, 1, 'tokens', 1, 'USD', '$inject_microvm', '$user', now(), \$plan\${"schema_version":1,"intent":"retomar aplicativo após motor","steps":[{"id":"observar","action":"observe","tool":"project.read","target":"ler estado do aplicativo","max_units":0,"required_evidence":[]},{"id":"agir","action":"act","tool":"project.read","target":"ler fluxo do aplicativo","max_units":0,"required_evidence":["leitura persistida"]}]}\$plan\$, 2, 1);
+COMMIT;
+SQL
+status=$(api_post "/v1/goals/$injection_dependent/plans" "{\"idempotency_key\":\"dep-injection-plan\",\"model_invocation_id\":\"$inject_model\"}" /tmp/fio-dependency-injection-plan.json)
+[[ "$status" == "201" ]]
+python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-dependency-injection-plan.json'))
+steps=plan['steps']
+assert [step['action'] for step in steps]==['observe','wait','act'], steps
+injected=steps[1]
+condition=json.loads(injected['wait_condition'])
+assert condition['event']=='goal_dependency', injected
+assert condition['criterion_key']=='correcao', injected
+assert injected['step_key'].startswith('dep-'), injected
+PY
+injection_plan_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-injection-plan.json"))["id"])')
+injection_wait_step_id=$(python3 - <<'PY'
+import json
+plan=json.load(open('/tmp/fio-dependency-injection-plan.json'))
+print(next(step['id'] for step in plan['steps'] if step['action']=='wait'))
+PY
+)
+db_at_workspace "DELETE FROM goal_plan_steps WHERE id='$injection_wait_step_id'" >/dev/null
+status=$(api_post "/v1/goal-plans/$injection_plan_id/activate" "{\"expected_revision\":1,\"acknowledge_questions\":true}" /tmp/fio-dependency-injection-activate.json)
+[[ "$status" == "409" ]]
+grep -q dependency_wait_missing /tmp/fio-dependency-injection-activate.json
+injection_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent.plan_step' AND payload->>'plan_id'='$injection_plan_id'")
+[[ "$injection_jobs" == "0" ]]
 stable_initial=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$stable_dependent'")
 [[ "$stable_initial" == "ready:2" ]]
 choice_count=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$stable_dependent' AND event_type='choice_applied'")
@@ -293,12 +415,26 @@ cross_client_count=$(db_at_workspace "SELECT count(*) FROM goal_clients WHERE (g
 [[ "$client_a_count" == "1" && "$client_b_count" == "1" && "$cross_client_count" == "0" ]]
 shared_effects=$(db_at_workspace "SELECT (SELECT count(*) FROM conversation_messages) + (SELECT count(*) FROM human_decisions) + (SELECT count(*) FROM tool_grants)")
 [[ "$shared_effects" == "0" ]]
+plan_wait_status=$(db_at_workspace "SELECT status FROM goal_plan_steps WHERE id='$plan_wait_step'")
+[[ "$plan_wait_status" == "succeeded" ]]
+plan_next_job=$(db_at_workspace "SELECT queue.state FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_id' AND job.payload->>'step_seq'='2'")
+[[ "$plan_next_job" == "pending" ]]
+plan_goal_final=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$plan_dependent'")
+[[ "$plan_goal_final" == "ready:1" ]]
+plan_release_payload=$(db_at_workspace "SELECT payload->>'plan_steps_resumed' FROM dependency_events WHERE dependent_goal_id='$plan_dependent' AND event_type='released'")
+[[ "$plan_release_payload" == "1" ]]
 reject_count=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$stale_dependent' AND event_type='rejected'")
 [[ "$reject_count" == "1" ]]
 stable_final=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$stable_dependent'")
 [[ "$stable_final" == "ready:2" ]]
 correction_count=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$stable_dependent' AND event_type='correction_registered'")
 [[ "$correction_count" == "1" ]]
+plan_stable_correction=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$plan_stable_dependent' AND event_type='correction_registered'")
+[[ "$plan_stable_correction" == "1" ]]
+plan_stable_next_job=$(db_at_workspace "SELECT queue.state FROM jobs job JOIN job_queue_index queue ON queue.workspace_id=job.workspace_id AND queue.id=job.id WHERE job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_stable_id' AND job.payload->>'step_seq'='2'")
+[[ "$plan_stable_next_job" == "pending" ]]
+plan_stable_goal_final=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$plan_stable_dependent'")
+[[ "$plan_stable_goal_final" == "ready:1" ]]
 other_events=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$other_goal'")
 [[ "$other_events" == "0" ]]
 history_count=$(db_at_workspace "SELECT count(*) FROM goal_history WHERE goal_id='$dependent' AND to_state='ready'")
@@ -392,4 +528,4 @@ assert body['events']==[], body
 PY
 fi
 
-echo "dependências F20 validadas: vínculo versionado com escopo/condição/vetor, idempotência, conflito, ciclo/self inclusive em corrida e escopo inválido, prova compatível acordando três dependentes elegíveis sem transferência, revisão vencida recusada, caminho wait_fix colocando objetivo pronto em espera e caminho use_stable preservando versão e registrando correção, queda abrupta/reinício com evento repetido deduplicado, remoção por acesso revogado sem retomada posterior, projeto alheio inalterado e isolamento"
+echo "dependências F20 validadas: vínculo versionado com escopo/condição/vetor, idempotência, conflito, ciclo/self inclusive em corrida e escopo inválido, prova compatível acordando três dependentes elegíveis sem transferência, revisão vencida recusada, caminho wait_fix colocando objetivo pronto em espera, integração com passos de plano nos dois modos, injeção de espera em rascunho novo com bloqueio se removida e caminho use_stable preservando versão e registrando correção, queda abrupta/reinício com evento repetido deduplicado, remoção por acesso revogado sem retomada posterior, projeto alheio inalterado e isolamento"

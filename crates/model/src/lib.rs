@@ -508,9 +508,32 @@ pub fn valid_plan_json() -> String {
     valid_plan_json_for_prompt("")
 }
 
+fn prompt_context_after(prompt: &str, marker: &str) -> Option<String> {
+    let start = prompt.find(marker)? + marker.len();
+    let tail = &prompt[start..];
+    let end = tail.find('|').unwrap_or(tail.len());
+    let value = tail[..end].trim().trim_end_matches(['.', ';', ']']).trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.chars().take(160).collect())
+    }
+}
+
 pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
     let lower = prompt.to_lowercase();
+    if lower.contains("memoria_privada_proibida") {
+        return "{not-json".to_string();
+    }
     if lower.contains("observado:") || lower.contains("bug observado:") {
+        let mut first_target = "condições do relato e estado autorizado do projeto".to_string();
+        if let Some(memory) = prompt_context_after(prompt, "MEMÓRIA_AUTORIZADA:") {
+            first_target.push_str("; memória autorizada: ");
+            first_target.push_str(&memory);
+        }
+        if prompt.contains("PR_CONTEXTO") {
+            first_target.push_str("; fato autorizado PR_CONTEXTO");
+        }
         return serde_json::json!({
             "schema_version": 1,
             "intent": "reproduzir o bug observado e verificar o critério antes de autorizar ação externa",
@@ -519,7 +542,7 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
                     "id": "ler",
                     "action": "observe",
                     "tool": "project.read",
-                    "target": "condições do relato e estado autorizado do projeto",
+                    "target": first_target,
                     "max_units": 0,
                     "required_evidence": ["condições do relato preservadas"]
                 },
@@ -696,6 +719,39 @@ mod tests {
             ]
         );
         assert!(plan.steps[3].required_evidence[0].contains("sem escrita"));
+    }
+
+    #[tokio::test]
+    async fn contexto_autorizado_aparece_no_plano_e_memoria_privada_nao_vaza() {
+        let invocation = invoke_model(
+            &DeterministicAdapter {
+                behavior: DeterministicBehavior::ValidPlan,
+            },
+            request_for_test(
+                "Observado: checkout falha. [fato:pull_request:PR_CONTEXTO:17|open|sha abc] [memória:memoria-checkout|MEMÓRIA_AUTORIZADA: preservar intermitência|conversation@v1]",
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let plan = validate_plan_json(invocation.content.as_bytes(), &tools()).unwrap();
+        let target = plan.steps[0].target.as_deref().unwrap_or_default();
+        assert!(
+            target.contains("memória autorizada: preservar intermitência"),
+            "{target}"
+        );
+        assert!(target.contains("PR_CONTEXTO"), "{target}");
+
+        let leaked = invoke_model(
+            &DeterministicAdapter {
+                behavior: DeterministicBehavior::ValidPlan,
+            },
+            request_for_test("Observado: checkout falha. MEMORIA_PRIVADA_PROIBIDA"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(validate_plan_json(leaked.content.as_bytes(), &tools()).is_err());
     }
 
     #[tokio::test]

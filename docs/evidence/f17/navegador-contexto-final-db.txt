@@ -1,0 +1,5 @@
+c1ca642d-b212-40ca-801b-cb3322e023ac
+plan=3db16806-f150-435d-b17f-a583bbb80201 status=active cursor={"seq": 2, "cycle": "propose", "step_id": "2d95983d-cb11-4f0f-997e-84546e812556", "revision": 1, "step_key": "propor"}
+step1=observe:succeeded:tool=project.read:attempts=1:error=:result=project_read
+audit_count=1 decisions=project.read:allowed
+invocation_digest=a1b2b3bfe3193011c6dcd15f28bc90478259c124e41497748550ba9e2ec782f8 private_in_plan=false

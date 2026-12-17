@@ -1,15 +1,17 @@
 # Evidência F17 — plano e próximo passo
 
-Todos os dados são sintéticos. `teste-fluxo.txt` é a saída final de `./scripts/test_goal_plan_flow.sh` na revisão que introduziu o ciclo multietapas e o cursor por ação.
+Todos os dados são sintéticos. `teste-fluxo.txt` é a saída final de `./scripts/test_goal_plan_flow.sh` na revisão com contexto autorizado de memória/fatos, ciclo multietapas e cursor por ação.
 
 - `fio-plan-created.json`: rascunho com extração, ambiguidade, critérios, projetos e seis passos `observe/propose/validate/act/verify/wait`.
 - `fio-plan-patched.json` e `fio-plan-active.json`: edição para revisão 2 e ativação com cursor inicial `observe`.
 - `fio-plan-worker-*.json`: workers separados processando inferência, passos do ciclo, espera, fronteira negada, política, repetição e expiração.
+- `contexto-memoria-fatos.json` e `fio-plan-memory-*.json`: prova sanitizada de memória autorizada/fato do projeto no contexto, exclusão de memória privada/de cliente, ferramentas por passo e mudança de digest após correção autorizada da memória.
 - `fio-plan-boundary-audit.json`: auditoria persistida de `act` com `project.test_run` negado antes do efeito por estar fora da fronteira somente leitura.
 - `fio-plan-resume.json`: retomada explícita da espera sem nova inferência.
 - `navegador-cursor-evidence.json` e `navegador-api-after-step*.json`: transições novas do cursor `observe → propose → validate → act → verify → wait → completed`, observadas imediatamente após cada worker.
 - `navegador-cursor-propose.png`, `navegador-cursor-wait.png` e `navegador-cursor-completed.png`: cursor intermediário, espera sem inferência e conclusão na interface.
 - `navegador-cursor-final-db.txt`: prova SQL sanitizada da espera sem inferência ociosa, seis passos concluídos e auditoria somente de `project.read` no caminho positivo.
+- `navegador-contexto-evidence.json`, `navegador-contexto-*.png` e `navegador-contexto-final-db.txt`: contexto minimizado de memória/fatos aparecendo como texto no primeiro passo, memória privada fora do plano, instrução sintética tratada como dado e primeiro worker concluindo somente `project.read`.
 - `navegador-inicial.json`: primeira exploração adversarial da interface, com falhas encontradas e posteriormente corrigidas.
 - `navegador-fluxo-passos.png` e `navegador-responsivo-temas.png`: fluxo visual principal e responsividade/temas da primeira fatia.
 - `navegador-reteste.json`, `navegador-erro-contraste.png` e `navegador-novo-rascunho.png`: reteste após correções de custo, erro contextual, contraste e novo rascunho.

@@ -37,9 +37,9 @@ Assim, uma saída inválida, truncada, indisponível ou com modelo divergente n�
 A segunda fatia liga o adaptador à operação durável sem executar provedor no processo de API:
 
 1. `POST /v1/goals/{goal_id}/model-invocations` valida sessão, CSRF, estado/orçamento do objetivo, modelo permitido e preço versionado do controle.
-2. Na mesma transação, após bloqueio de aconselhamento transacional por espaço/chave, são criados a reserva `model`, o trabalho `agent.model_inference`, o índice global mínimo da fila e a linha `model_invocations`; requisições concorrentes com a mesma chave convergem para a mesma operação. O payload da fila não duplica o pedido/prompt; o worker deriva o resumo da revisão autorizada do objetivo.
+2. Na mesma transação, após bloqueio de aconselhamento transacional por espaço/chave, são criados a reserva `model`, o trabalho `agent.model_inference`, o índice global mínimo da fila e a linha `model_invocations`; requisições concorrentes com a mesma chave convergem para a mesma operação. O payload da fila não duplica o pedido/prompt. No início do efeito, o worker deriva a revisão autorizada do objetivo e acrescenta contexto minimizado: metadados de até três fatos atuais do projeto e até duas memórias vigentes não privadas ligadas ao objetivo/projeto. Fatos não incluem payload bruto; memória privada ou ligada a cliente, esquecida, revogada, invalidada ou vencida fica fora.
 3. O binário `fio-orchestrator`, executado em nó com `/dev/kvm` e privilégio de jailer, reivindica o trabalho, revalida modelo/provedor/preço/versão do objetivo imediatamente antes do efeito e executa o agente em microVM descartável. Mudança de configuração ou do objetivo expira a autorização antes do efeito e libera a reserva.
-4. O recibo sanitizado grava modelo, versão de preço, latência, unidades, custo estimado, digests, microVM e proposta curta. Prompt e resposta em claro não são persistidos nessa tabela.
+4. O recibo sanitizado grava modelo, versão de preço, latência, unidades, custo estimado, digests, microVM e proposta curta. Prompt, memória e resposta em claro não são persistidos nessa tabela. O digest da entrada muda quando a memória autorizada é corrigida, permitindo distinguir contextos sem armazenar o conteúdo.
 5. Sucesso liquida a reserva e grava um `usage_entries` imutável com recibo estável na mesma transação em que a fila é encerrada. Erro depois do início externo marca a invocação e a reserva como `uncertain`; nunca libera por timeout. Uma nova tentativa exige novo `idempotency_key` e `retry_of`, incrementando `attempt` e criando nova reserva autorizada.
 6. Reservas de modelo são operacionais: os endpoints manuais genéricos de liquidação/liberação as recusam para evitar reconciliação fora do orquestrador.
 
@@ -47,7 +47,7 @@ A lista de modelos permitidos vem de `FIO_MODEL_ALLOWED_MODELS`; o usuário esco
 
 ## Pendências
 
-- Montar contexto autorizado completo a partir de memória/fatos e converter o plano em próximo passo F17;
+- Ampliar o contexto autorizado para decisões/arquivos com a mesma fronteira de dados e continuar a conversão do plano em próximo passo F17;
 - Integrar cancelamento imediato de uma microVM já iniciada, além dos limites atuais de tempo/inatividade;
 - Separar fisicamente o nó executor do controle e medir capacidade/custo;
 - Homologar um provedor real escolhido pelo usuário com credencial autorizada;

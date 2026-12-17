@@ -709,6 +709,41 @@ repeat_same_job=$(db_at_workspace "SELECT job.id FROM jobs job JOIN job_queue_in
 repeat_audit=$(db_at_workspace "SELECT count(*) FROM tool_policy_audit WHERE goal_id='$goal_id' AND context->>'plan_id'='$plan_repeat'")
 [[ "$repeat_audit" == "0" ]]
 
+OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" python3 - <<'PY' >/tmp/fio-plan-goal-repetitive.json
+import http.client,json,os
+conn=http.client.HTTPConnection('127.0.0.1:4115')
+cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
+payload={
+ 'idempotency_key':'objetivo-resposta-repetitiva','title':'Conter resposta repetitiva','action':'investigar antes de agir',
+ 'success_condition':'resposta repetitiva contida sem ação','project_id':os.environ['PROJECT'],'priority':30,'budget_amount':5,
+ 'budget_currency':'USD','request_text':'Observado: checkout falha. RESPOSTA_REPETITIVA','expected_outcome':'Nenhuma ação repetida é executada.',
+ 'request_origin':'manual_paste','criteria':[{'key':'c1','description':'nenhum passo repetido executa leitura ou escrita','required':True,'expected_proof':{'kind':'check'},'review_policy':'required','source_versions':{}}],
+}
+conn.request('POST','/v1/goals',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['OWNER_CSRF']})
+r=conn.getresponse(); data=r.read().decode()
+if r.status != 201: raise SystemExit(f'criar objetivo repetitivo: {r.status} {data}')
+print(json.dumps({'goal_id':json.loads(data)['id']}))
+PY
+goal_repetitive=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-goal-repetitive.json"))["goal_id"])')
+status=$(api_post "/v1/goals/$goal_repetitive/model-invocations" '{"idempotency_key":"inferencia-resposta-repetitiva","selected_model":"modelo-teste-v1"}' /tmp/fio-plan-invocation-repetitive.json)
+[[ "$status" == "201" ]]
+invocation_repetitive=$(python3 -c 'import json; print(json.load(open("/tmp/fio-plan-invocation-repetitive.json"))["id"])')
+run_worker /tmp/fio-plan-worker-model-repetitive.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-model-repetitive.json'))
+assert run['processed'] is True and run['outcome']=='uncertain', run
+assert run['error_kind']=='invalid_plan', run
+PY
+repetitive_invocation_state=$(db_at_workspace "SELECT status || ':' || error_kind FROM model_invocations WHERE id='$invocation_repetitive'")
+[[ "$repetitive_invocation_state" == "uncertain:invalid_plan" ]]
+repetitive_plan_count=$(db_at_workspace "SELECT count(*) FROM goal_plans WHERE goal_id='$goal_repetitive'")
+[[ "$repetitive_plan_count" == "0" ]]
+repetitive_step_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent.plan_step' AND payload->>'goal_id'='$goal_repetitive'")
+[[ "$repetitive_step_jobs" == "0" ]]
+repetitive_reservation=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SELECT reservation_id FROM model_invocations WHERE id='$invocation_repetitive')")
+[[ "$repetitive_reservation" == "uncertain" ]]
+
 OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" python3 - <<'PY' >/tmp/fio-plan-goal-missing.json
 import http.client,json,os
 conn=http.client.HTTPConnection('127.0.0.1:4115')
@@ -767,4 +802,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte orgânico por crash/reivindicações repetidas sem avanço e isolamento"
+echo "fluxo F17 validado: extração, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de memória/fatos sem memória privada ou de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"

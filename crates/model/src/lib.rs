@@ -269,6 +269,32 @@ pub struct ModelPlan {
     pub steps: Vec<PlanStep>,
 }
 
+fn normalized_step_text(value: Option<&str>) -> String {
+    value
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn repetition_signature(step: &PlanStep) -> String {
+    serde_json::json!({
+        "action": step.action,
+        "tool": normalized_step_text(step.tool.as_deref()),
+        "target": normalized_step_text(step.target.as_deref()),
+        "expected_revision": normalized_step_text(step.expected_revision.as_deref()),
+        "max_units": step.max_units,
+        "required_evidence": step
+            .required_evidence
+            .iter()
+            .map(|evidence| normalized_step_text(Some(evidence)))
+            .collect::<Vec<_>>(),
+        "wait_condition": normalized_step_text(step.wait_condition.as_deref()),
+    })
+    .to_string()
+}
+
 pub fn validate_plan_json(
     bytes: &[u8],
     known_tools: &BTreeSet<String>,
@@ -290,6 +316,7 @@ pub fn validate_plan_json(
         ));
     }
     let mut ids = BTreeSet::new();
+    let mut repetition_signatures = BTreeSet::new();
     for step in &plan.steps {
         if step.id.trim().is_empty() || step.id.len() > 80 || !ids.insert(step.id.clone()) {
             return Err(ModelError::InvalidPlan("passo sem ID único válido"));
@@ -338,6 +365,16 @@ pub fn validate_plan_json(
         if matches!(step.action, PlanAction::Wait) != step.wait_condition.is_some() {
             return Err(ModelError::InvalidPlan("condição de espera inconsistente"));
         }
+        let signature = repetition_signature(step);
+        if repetition_signatures.contains(&signature) {
+            return Err(ModelError::InvalidPlan(
+                "passos repetidos sem novo alvo, revisão ou prova",
+            ));
+        }
+        if matches!(step.action, PlanAction::Act | PlanAction::Wait) {
+            repetition_signatures.clear();
+        }
+        repetition_signatures.insert(signature);
     }
     Ok(plan)
 }
@@ -524,6 +561,32 @@ pub fn valid_plan_json_for_prompt(prompt: &str) -> String {
     let lower = prompt.to_lowercase();
     if lower.contains("memoria_privada_proibida") {
         return "{not-json".to_string();
+    }
+    if lower.contains("resposta_repetitiva") {
+        let repeated_step = |id: &str| {
+            serde_json::json!({
+                "id": id,
+                "action": "validate",
+                "tool": "project.read",
+                "target": "mesmo alvo sem nova evidência",
+                "max_units": 0,
+                "required_evidence": ["mesma leitura"]
+            })
+        };
+        return serde_json::json!({
+            "schema_version": 1,
+            "intent": "resposta repetitiva do modelo para prova de contenção",
+            "steps": [
+                repeated_step("ler-1"),
+                repeated_step("ler-2"),
+                {
+                    "id": "esperar",
+                    "action": "wait",
+                    "wait_condition": "decisão humana após contenção"
+                }
+            ]
+        })
+        .to_string();
     }
     if lower.contains("observado:") || lower.contains("bug observado:") {
         let mut first_target = "condições do relato e estado autorizado do projeto".to_string();
@@ -822,6 +885,53 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error, ModelError::Timeout);
+    }
+
+    #[tokio::test]
+    async fn resposta_repetitiva_do_modelo_e_recusada_antes_de_qualquer_acao() {
+        let invocation = invoke_model(
+            &DeterministicAdapter {
+                behavior: DeterministicBehavior::ValidPlan,
+            },
+            request_for_test("Observado: checkout falha. RESPOSTA_REPETITIVA"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            validate_plan_json(invocation.content.as_bytes(), &tools()),
+            Err(ModelError::InvalidPlan(
+                "passos repetidos sem novo alvo, revisão ou prova"
+            ))
+        );
+    }
+
+    #[test]
+    fn passos_repetidos_com_ids_distintos_nao_passam() {
+        let mut plan: serde_json::Value = serde_json::from_str(&valid_plan_json()).unwrap();
+        let first = plan["steps"][0].clone();
+        plan["steps"][0]["id"] = serde_json::json!("ler-1");
+        let mut second = first;
+        second["id"] = serde_json::json!("ler-2");
+        plan["steps"].as_array_mut().unwrap().insert(1, second);
+        assert_eq!(
+            validate_plan_json(plan.to_string().as_bytes(), &tools()),
+            Err(ModelError::InvalidPlan(
+                "passos repetidos sem novo alvo, revisão ou prova"
+            ))
+        );
+    }
+
+    #[test]
+    fn reobservar_o_mesmo_alvo_apos_espera_nomeada_e_permitido() {
+        let mut plan: serde_json::Value = serde_json::from_str(&valid_plan_json()).unwrap();
+        let mut first = plan["steps"][0].clone();
+        first["action"] = serde_json::json!("observe");
+        let wait = plan["steps"][1].clone();
+        let mut again = first.clone();
+        again["id"] = serde_json::json!("reobservar");
+        plan["steps"] = serde_json::json!([first, wait, again]);
+        assert!(validate_plan_json(plan.to_string().as_bytes(), &tools()).is_ok());
     }
 
     #[test]

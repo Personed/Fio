@@ -1,0 +1,74 @@
+{
+  "worktree": "/tmp/fio-plan-worker",
+  "database": "fio_plan_invalid_ui",
+  "browser": "Chrome real em 127.0.0.1:4300",
+  "primary_goal": {
+    "invalid_goal_id": "a2c9ed92-0f20-41d8-b75a-34fcd984a4bc",
+    "xss_goal_id": "eec8956e-2202-427d-ab06-d1ae03bd2ce8"
+  },
+  "worker": {
+    "detail": "<redigido: detalhe operacional/kernel omitido; ver outcome/error_kind>",
+    "error_kind": "invalid_plan",
+    "outcome": "uncertain",
+    "processed": true
+  },
+  "invalid_plan_ui": {
+    "sectionText": "Nenhum plano assistido criado.\nPlano assistido\ninferência explícita antes da primeira proposta\nModelo explícito\nGerar inferência\n\nInferência uncertain · modelo-teste-v1 · tentativa 1 · resposta inválida ou repetitiva contida antes de qualquer ação\n\nAutorizar nova tentativa da inferência 2",
+    "buttons": [
+      {
+        "text": "Gerar inferência",
+        "disabled": false,
+        "visible": true
+      },
+      {
+        "text": "Autorizar nova tentativa da inferência 2",
+        "disabled": false,
+        "visible": true
+      }
+    ],
+    "hasInvalidMessage": true,
+    "leaks": {
+      "kernel": false,
+      "respostaRepetitivaMarker": false
+    },
+    "createDraftButton": false,
+    "retryButtons": [
+      {
+        "text": "Autorizar nova tentativa da inferência 2",
+        "disabled": false,
+        "visible": true
+      }
+    ],
+    "scriptCount": 0,
+    "injectedButtons": 0
+  },
+  "xss_dom": {
+    "articleFound": true,
+    "textIncludesRaw": true,
+    "scriptTagsWithAlert": 0,
+    "injectedButtons": 0,
+    "articleHtmlSample": "<div class=\"sr-only\" aria-live=\"polite\">Entrega HTML &lt;script&gt;alert(1)&lt;/script&gt;&lt;button type=\"button\"&gt;invadir&lt;/button&gt;: pronta para iniciar. Próxima ação: iniciar execução dentro do orçamento.</div><header class=\"bloco-topo\"><div><strong>Entrega · HTML &lt;script&gt;alert(1)&lt;/script&gt;&lt;button type=\"button\"&gt;invadir&lt;/button&gt;. </strong><span>pronta para iniciar · revisão 1 · versão 1</span></div><span class=\"cursor-projecao\">cursor v1.r1.s4f53cda18c2…</span></h"
+  },
+  "mobile_360": {
+    "innerWidth": 360,
+    "docScrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "overflowCount": 0,
+    "invalidVisible": true,
+    "retryVisible": true
+  },
+  "backend_db": "goals=2\ninvocations=1:states=uncertain:invalid_plan:attempt1\nplans=0\nstep_jobs=0\nmodel_jobs=1\nreservations=uncertain\n",
+  "console": "sem erro crítico; somente logs de desenvolvimento Vite/React DevTools e reconexões causadas por reinícios de servidor durante preparação",
+  "screenshots": {
+    "html_no_formulario_como_texto": "/tmp/fio-invalid-artifacts/html-no-formulario-como-texto.png",
+    "inferencia_uncertain_segura": "/tmp/fio-invalid-artifacts/inferencia-uncertain-segura.png",
+    "retry_explicito_sem_rascunho": "/tmp/fio-invalid-artifacts/retry-explicito-sem-rascunho.png",
+    "html_renderizado_como_texto": "/tmp/fio-invalid-artifacts/html-renderizado-como-texto.png",
+    "mobile_360_invalid": "/tmp/fio-invalid-artifacts/mobile-360-invalid.png"
+  },
+  "video": "/home/ubuntu/screencasts/rec-f17-invalid-plan/rec-f17-invalid-plan-edited.mp4",
+  "notes": [
+    "não houve clique na retentativa; contagem permaneceu uma invocação/tentativa 1",
+    "artefato do worker tem detail redigido para evitar log/kernel bruto"
+  ]
+}

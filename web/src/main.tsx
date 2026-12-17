@@ -201,8 +201,7 @@ type InvocacaoModelo = {
   provider: string;
   price_version: string;
   status: string;
-  error_code?: string | null;
-  error_message?: string | null;
+  error_kind?: string | null;
   latency_ms?: number | null;
   estimated_cost_amount?: number | null;
   attempt: number;
@@ -399,6 +398,20 @@ function resumoResultadoPasso(result: Record<string, unknown>) {
   const kind = typeof result.kind === 'string' ? result.kind : '';
   const project = typeof result.project === 'string' ? result.project : '';
   return [kind, project, summary].filter(Boolean).join(' · ') || 'sem resultado ainda';
+}
+
+function erroInferencia(invocacao: InvocacaoModelo) {
+  const kind = invocacao.error_kind || '';
+  const mensagens: Record<string, string> = {
+    invalid_plan: 'resposta inválida ou repetitiva contida antes de qualquer ação',
+    output_truncated: 'saída truncada do modelo; nenhuma ação executada',
+    model_mismatch: 'provedor trocou o modelo selecionado; execução recusada',
+    model_unavailable: 'modelo selecionado indisponível; nenhum modelo substituto foi usado',
+    executor_unavailable: 'executor Firecracker/KVM indisponível; não houve fallback no host',
+    authorization_expired: 'autorização expirou antes do efeito',
+    execution_error: 'falha de execução; resultado preservado para reconciliação',
+  };
+  return kind ? mensagens[kind] || `falha tipada ${kind}` : '';
 }
 
 function respostasAtivacao(notas: Record<string, unknown>) {
@@ -640,7 +653,7 @@ function SecaoPlanoObjetivo({
           <p className="invocacao-estado">
             Inferência {invocacaoRecente.status} · {invocacaoRecente.selected_model} · tentativa {invocacaoRecente.attempt}
             {typeof invocacaoRecente.estimated_cost_amount === 'number' ? ` · custo ${invocacaoRecente.estimated_cost_amount}` : ''}
-            {invocacaoRecente.error_message ? ` · ${invocacaoRecente.error_message}` : ''}
+            {erroInferencia(invocacaoRecente) ? ` · ${erroInferencia(invocacaoRecente)}` : ''}
           </p>
         ) : <p className="invocacao-estado">Nenhuma inferência registrada neste objetivo.</p>}
         {ultimaFalha && (

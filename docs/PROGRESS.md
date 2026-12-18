@@ -4,7 +4,7 @@ Este arquivo é o ponto de retomada operacional da missão. Ele registra o que j
 
 **Atualizado em:** 17 de dezembro de 2026
 **Base obrigatória:** `710aa74d35f8774677a3be3854886ce148c39a00` — planejamento v0.2
-**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) → PR #76 (F09) → PR #77 (F11) → PR #78 (F12) → PR #79 (F14) → PR #80 (F16) → PR #81 (F18) → PR #82 (F23) → PR #83 (F50) → PR #84 (F15) → PR #85 (F24) → PR #86 (F48) → PR #87 (F49) → PR #88 (F15 ledger) → PR #89 (F17) → PR #90 (F19) → PR #91 (F20) → PR #92 (F21) → PR #93 (F26) → PR #94 (F24 artefatos) → PR #95 (F55 runtime) → PR #96 (F55/V29) sobre `main`
+**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) → PR #76 (F09) → PR #77 (F11) → PR #78 (F12) → PR #79 (F14) → PR #80 (F16) → PR #81 (F18) → PR #82 (F23) → PR #83 (F50) → PR #84 (F15) → PR #85 (F24) → PR #86 (F48) → PR #87 (F49) → PR #88 (F15 ledger) → PR #89 (F17) → PR #90 (F19) → PR #91 (F20) → PR #92 (F21) → PR #93 (F26) → PR #94 (F24 artefatos) → PR #95 (F55 runtime) → PR #96 (F55/V29) → PR #97 (F26/V29 evidências) sobre `main`
 **Estado geral:** fundação M0, primeira experiência M1 e infraestrutura inicial de M2 em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade concluída e versionada.
 
 ## Regras operacionais em vigor
@@ -208,13 +208,21 @@ Evidência: `./scripts/test_kvm_project.sh`, `just check`, `just test` e `just e
 
 Limitações: aplicativo e servidor são sintéticos; a rede offline usa rotas Playwright `fulfill/abort`, não TCP externo nem backend real; não há importação de repositório, código real de cliente, persistência automática em F26 nem manifestos ligados a objetivos/fila. A issue #56 deve permanecer aberta.
 
+### F26/V29 · [#27](https://github.com/Personed/Fio/issues/27) · PR [#97](https://github.com/Personed/Fio/pull/97)
+
+Implementado: validação real de importação dos artefatos F55/V29 para F26 em PostgreSQL isolado. `scripts/test_evidence_v29_import.sh` cria um objetivo e um manifesto por critério C1–C4, usando digest da fixture e manifestos base/candidata. Assertions e descrição textual entram como mídia de cliente sanitizada; PNG/WebM ficam como originais técnicos internos. A prova confere digest/tamanho/estado, repetição idempotente de manifesto/objeto, listagem, disponibilidade, link curto interno, igualdade byte a byte do vídeo de conflito e recusa de acesso cruzado. O teste entrou em `just test` e ganhou a receita `just test-evidence-v29`. O exercício revelou e corrigiu uma sobre-remoção da sanitização: datas ISO e versões técnicas eram tratadas como telefone; telefone continua removido, enquanto `2026-02-10` e `1.66.1` são preservados.
+
+Evidência: `./scripts/test_evidence_v29_import.sh`, `./scripts/test_evidence_storage.sh`, `just check`, `just test` e `just e2e` passaram na árvore `ae6e1a6`. Não houve nova execução KVM porque o PR usa os artefatos já gerados em microVM no PR #96 e altera somente persistência/apresentação de evidências.
+
+Limitações: importação ainda manual/API controlada, sem chamada automática do executor; não há superseding, backend externo replicado, restauração/backup de mídia, projeção de cliente nem sanitização binária. As issues #27 e #56 devem permanecer abertas.
+
 ## CI da pilha
 
-No último estado observado, os PRs #66–#96 estavam abertos na pilha; o PR #93 passou no CI em `45c6dd0` (`verify`, job 154917550824); o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#97 estavam abertos na pilha; o PR #93 passou no CI em `45c6dd0` (`verify`, job 154917550824); o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#96.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#97.
 2. Persistir artefatos F24/F55 em F26 e integrar geração/importação de evidências às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
 3. Evoluir F55 para aplicativo/repositório real e persistência/manifestos em objetivos; evoluir F24 para pacotes/dependências por fonte autorizada e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
@@ -233,7 +241,7 @@ No último estado observado, os PRs #66–#96 estavam abertos na pilha; o PR #93
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

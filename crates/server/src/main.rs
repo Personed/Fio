@@ -610,7 +610,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .and_then(|value| value.parse::<i64>().ok())
             .filter(|value| *value >= 0)
-            .unwrap_or(10000),
+            .unwrap_or(30),
     };
     let scheduler_config = fio_adapters::scheduler::SchedulerConfig {
         worker_id: format!("api-{address}"),

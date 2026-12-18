@@ -19,6 +19,7 @@ DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_cost_test \
 MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_cost_test \
 FIO_BIND="$bind" \
 FIO_AUTH_TEST_MODE=true \
+FIO_DEFAULT_WORKSPACE_COST_LIMIT=100 \
 target/debug/fio-server >/tmp/fio-cost-flow.log 2>&1 &
 server_pid=$!
 cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; }

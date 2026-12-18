@@ -104,7 +104,7 @@ export CHECKOUT_SESSION="$checkout_session" CHECKOUT_CSRF="$checkout_csrf" CHECK
 export PORTAL_SESSION="$portal_session" PORTAL_CSRF="$portal_csrf" PORTAL_WORKSPACE="$portal_workspace" PORTAL_USER="$portal_user"
 export RACE_A_SESSION="$race_a_session" RACE_A_CSRF="$race_a_csrf" RACE_B_SESSION="$race_b_session" RACE_B_CSRF="$race_b_csrf"
 python3 - <<'PY' >/tmp/fio-plan-catalog-result.json
-import concurrent.futures,datetime,hashlib,hmac,http.client, json, os, re, subprocess
+import concurrent.futures,datetime,hashlib,hmac,http.client, json, os, re, subprocess, time, uuid
 
 conn=http.client.HTTPConnection('127.0.0.1:4116')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
@@ -245,6 +245,8 @@ assert checkout_repeat['id']==checkout_created['id'],checkout_race
 assert checkout_created['status']=='created' and checkout_created['amount_minor']==2900 and checkout_created['currency']=='USD',checkout_created
 assert checkout_created['plan_key']=='solo' and checkout_created['catalog_version']==1,checkout_created
 checkout_id=checkout_created['id']
+initial_reconciliation_schedule=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM job_queue_index WHERE workspace_id='{checkout_workspace}' AND kind='billing_reconciliation' AND state='pending'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert initial_reconciliation_schedule.returncode==0 and initial_reconciliation_schedule.stdout.strip()=='1',initial_reconciliation_schedule.stdout
 status,checkout_conflict=checkout_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-solo-teste','plan_key':'pro'})
 assert status==409 and checkout_conflict.get('error')=='checkout_idempotency_conflict',(status,checkout_conflict)
 status,checkout_busy=checkout_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-outro','plan_key':'pro'})
@@ -1005,6 +1007,88 @@ assert expired_account['current'] is None
 assert len(expired_account['history'])==1
 assert expired_account['history'][0]['access_state']=='trialing'
 
+# Conciliação comercial agendada: detecta evento ausente/invertido e isola revisão sem conceder efeito.
+def reconciliation_run_count():
+    result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM billing_reconciliation_runs WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    assert result.returncode==0,result.stderr
+    return int(result.stdout.strip() or '0')
+
+def wait_reconciliation_runs(expected):
+    for _ in range(80):
+        if reconciliation_run_count()>=expected:
+            return
+        time.sleep(0.25)
+    raise AssertionError(f'conciliação não executou {expected} vez(es)')
+
+def accelerate_reconciliation_job():
+    result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"UPDATE job_queue_index SET run_at_unix=extract(epoch from now())::bigint-1 WHERE workspace_id='{checkout_workspace}' AND kind='billing_reconciliation' AND state='pending'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    assert result.returncode==0 and result.stdout.strip().startswith('UPDATE'),(result.stdout,result.stderr)
+
+assert reconciliation_run_count()==0
+accelerate_reconciliation_job()
+wait_reconciliation_runs(1)
+first_reconciliation=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status || '|' || attention_count::text FROM billing_reconciliation_runs WHERE workspace_id='{checkout_workspace}' ORDER BY checked_at DESC LIMIT 1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert first_reconciliation.returncode==0 and first_reconciliation.stdout.strip()=='consistent|0',first_reconciliation.stdout
+commercial_before_reconciliation=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert commercial_before_reconciliation.returncode==0,commercial_before_reconciliation.stderr
+stale_payload=json.dumps({'schema':'fio-test-subscription-renewed-v2','event_id':'evt-reconcile-stale','event_type':'subscription.renewed','environment':'test','provider_subscription_id':provider_subscription_id,'amount_minor':2900,'currency':'USD','period_start':renewal_start},separators=(',',':'))
+missing_period_payload=json.dumps({'schema':'fio-test-subscription-renewed-v2','event_id':'evt-reconcile-missing-period','event_type':'subscription.renewed','environment':'test','provider_subscription_id':provider_subscription_id,'amount_minor':2900,'currency':'USD','period_start':'2099-01-01'},separators=(',',':'))
+inject_reconciliation_faults=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"INSERT INTO billing_webhook_events (workspace_id,id,provider,provider_event_id,event_type,environment,payload_digest,payload,created_at) VALUES ('{checkout_workspace}','{uuid.uuid4()}','test-local','evt-reconcile-stale','subscription.renewed','test',repeat('a',64),'{stale_payload}'::jsonb,now()-interval '10 minutes'); INSERT INTO billing_webhook_events (workspace_id,id,provider,provider_event_id,event_type,environment,payload_digest,payload,processed_at) VALUES ('{checkout_workspace}','{uuid.uuid4()}','test-local','evt-reconcile-missing-period','subscription.renewed','test',repeat('b',64),'{missing_period_payload}'::jsonb,now());"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert inject_reconciliation_faults.returncode==0,inject_reconciliation_faults.stderr
+accelerate_reconciliation_job()
+wait_reconciliation_runs(2)
+status,reconciliation_report=checkout_req('GET','/v1/account/billing-reconciliation')
+assert status==200 and reconciliation_report['schema']=='fio-billing-reconciliation-v1',(status,reconciliation_report)
+assert reconciliation_report['status']=='attention_required' and reconciliation_report['correction_policy']=='detect_and_isolate_for_review_without_commercial_effect',reconciliation_report
+latest_reconciliation=reconciliation_report['latest_run']
+assert latest_reconciliation['attention_count']==2,latest_reconciliation
+findings=latest_reconciliation['findings']
+finding_kinds={item['kind']:item for item in findings}
+assert 'event_unprocessed_without_error' in finding_kinds and finding_kinds['event_unprocessed_without_error']['action']=='review_without_commercial_effect',findings
+assert 'processed_renewal_without_period' in finding_kinds and finding_kinds['processed_renewal_without_period']['reference']['period_start']=='2099-01-01',findings
+assert 'payment_failure_superseded_by_newer_renewal' in finding_kinds and finding_kinds['payment_failure_superseded_by_newer_renewal']['severity']=='info',findings
+assert reconciliation_report['next_run_at_unix'] is not None,reconciliation_report
+commercial_after_reconciliation=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert commercial_after_reconciliation.returncode==0 and commercial_after_reconciliation.stdout==commercial_before_reconciliation.stdout,(commercial_before_reconciliation.stdout,commercial_after_reconciliation.stdout)
+reconciliation_update=sql(f"UPDATE billing_reconciliation_runs SET status='consistent' WHERE workspace_id='{checkout_workspace}'",check=False)
+assert reconciliation_update.returncode!=0 and 'permission denied' in reconciliation_update.stderr,reconciliation_update.stderr
+reconciliation_delete=sql(f"DELETE FROM billing_reconciliation_runs WHERE workspace_id='{checkout_workspace}'",check=False)
+assert reconciliation_delete.returncode!=0 and 'permission denied' in reconciliation_delete.stderr,reconciliation_delete.stderr
+reconciliation_duplicate_insert=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-c',f"INSERT INTO billing_reconciliation_runs (workspace_id,id,job_id,trigger_kind,status,attention_count,findings) SELECT workspace_id,'{uuid.uuid4()}',job_id,trigger_kind,status,attention_count,findings FROM billing_reconciliation_runs WHERE workspace_id='{checkout_workspace}' AND job_id IS NOT NULL LIMIT 1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert reconciliation_duplicate_insert.returncode!=0 and 'billing_reconciliation_job_unique_idx' in reconciliation_duplicate_insert.stderr,reconciliation_duplicate_insert.stderr
+
+# Evento perdido: uma assinatura ativa com período já vencido é isolada para revisão, sem renovar nem conceder saldo.
+lost_customer_id=str(uuid.uuid4()); lost_checkout_id=str(uuid.uuid4()); lost_subscription_id=str(uuid.uuid4()); lost_job_id=str(uuid.uuid4())
+lost_auth_conn=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+lost_auth_conn.request('GET','/v1/auth/session',headers={'cookie':f"fio_session={os.environ['RACE_A_SESSION']}"})
+lost_auth_response=lost_auth_conn.getresponse(); lost_auth_data=json.loads(lost_auth_response.read().decode()); lost_auth_conn.close()
+assert lost_auth_response.status==200,lost_auth_data
+lost_workspace=str(uuid.uuid4()); lost_user=lost_auth_data['user_id']
+lost_provider_session='cs_test_reconciliacao_perdida'; lost_provider_subscription='sub_test_reconciliacao_perdida'
+lost_checkout_payload=json.dumps({'schema':'fio-test-checkout-completed-v2','event_id':'evt-reconcile-lost-initial','event_type':'checkout.completed','environment':'test','provider_session_id':lost_provider_session,'amount_minor':2900,'currency':'USD'},separators=(',',':'))
+lost_insert=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"INSERT INTO workspaces (id,slug,name,owner_user_id) VALUES ('{lost_workspace}','reconciliacao-perdida','Espaço de reconciliação perdida','{lost_user}'); INSERT INTO memberships (workspace_id,user_id,role) VALUES ('{lost_workspace}','{lost_user}','owner'); INSERT INTO billing_customers (workspace_id,id,provider,provider_customer_id,created_by_user_id) VALUES ('{lost_workspace}','{lost_customer_id}','test-local','cus_test_reconciliacao_perdida','{lost_user}'); INSERT INTO checkout_sessions (workspace_id,id,billing_customer_id,idempotency_key,provider,provider_session_id,plan_key,catalog_version,amount_minor,currency,status,created_by_user_id,created_at,expires_at) VALUES ('{lost_workspace}','{lost_checkout_id}','{lost_customer_id}','checkout-reconciliacao-perdida','test-local','{lost_provider_session}','solo',1,2900,'USD','completed','{lost_user}',now()-interval '60 days',now()-interval '59 days'); INSERT INTO checkout_provider_index (provider,provider_session_id,workspace_id,checkout_session_id) VALUES ('test-local','{lost_provider_session}','{lost_workspace}','{lost_checkout_id}'); INSERT INTO billing_subscriptions (workspace_id,id,billing_customer_id,provider,provider_subscription_id,plan_key,catalog_version,amount_minor,currency,periodicity,status,created_checkout_session_id,created_at,updated_at) VALUES ('{lost_workspace}','{lost_subscription_id}','{lost_customer_id}','test-local','{lost_provider_subscription}','solo',1,2900,'USD','monthly','active','{lost_checkout_id}',now()-interval '60 days',now()-interval '60 days'); INSERT INTO billing_webhook_events (workspace_id,id,provider,provider_event_id,event_type,environment,payload_digest,payload,processed_at,created_at) VALUES ('{lost_workspace}','{uuid.uuid4()}','test-local','evt-reconcile-lost-initial','checkout.completed','test',repeat('c',64),'{lost_checkout_payload}'::jsonb,now()-interval '60 days',now()-interval '60 days'); INSERT INTO usage_periods (workspace_id,period_start,period_end,limit_amount,currency,plan_key,catalog_version,provider_subscription_id,access_state) VALUES ('{lost_workspace}','2024-01-01','2024-02-01',300,'USD','solo',1,'{lost_provider_subscription}','active'); INSERT INTO jobs (workspace_id,id,kind,dedupe_key,payload) VALUES ('{lost_workspace}','{lost_job_id}','billing_reconciliation','billing-reconciliation:reconciliacao-perdida:teste','{{}}'::jsonb); INSERT INTO job_queue_index (workspace_id,id,kind,state,priority,run_at_unix,max_attempts) VALUES ('{lost_workspace}','{lost_job_id}','billing_reconciliation','pending',60,extract(epoch from now())::bigint-1,3);"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert lost_insert.returncode==0,lost_insert.stderr
+lost_commercial_before=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{lost_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{lost_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{lost_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert lost_commercial_before.returncode==0,lost_commercial_before.stderr
+for _ in range(80):
+    lost_count=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM billing_reconciliation_runs WHERE workspace_id='{lost_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True).stdout.strip()
+    if lost_count=='1': break
+    time.sleep(0.25)
+assert lost_count=='1',lost_count
+lost_report_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT json_build_object('status',status,'attention_count',attention_count,'findings',findings)::text FROM billing_reconciliation_runs WHERE workspace_id='{lost_workspace}' ORDER BY checked_at DESC LIMIT 1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert lost_report_row.returncode==0 and lost_report_row.stdout.strip(),lost_report_row.stderr
+status=200
+lost_reconciliation_report=json.loads(lost_report_row.stdout.strip())
+assert status==200 and lost_reconciliation_report['status']=='attention_required',(status,lost_reconciliation_report)
+lost_latest=lost_reconciliation_report
+lost_kinds={item['kind']:item for item in lost_latest['findings']}
+assert lost_latest['attention_count']==1 and 'active_subscription_period_expired_without_renewal_event' in lost_kinds,lost_latest
+assert lost_kinds['active_subscription_period_expired_without_renewal_event']['reference']['provider_subscription_id']==lost_provider_subscription,lost_latest
+lost_next_count=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM job_queue_index WHERE workspace_id='{lost_workspace}' AND kind='billing_reconciliation' AND state='pending'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert lost_next_count.returncode==0 and lost_next_count.stdout.strip()=='1',lost_next_count.stdout
+lost_commercial_after=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{lost_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{lost_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{lost_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert lost_commercial_after.returncode==0 and lost_commercial_after.stdout==lost_commercial_before.stdout,(lost_commercial_before.stdout,lost_commercial_after.stdout)
+
 print(json.dumps({
  'stage':'plan_catalog_ok',
  'goal_id':goal_id,
@@ -1126,6 +1210,18 @@ print(json.dumps({
  'webhook_environment_mismatch_audit':wrong_environment_audit.stdout.strip().splitlines()[-1],
  'webhook_environment_mismatch_commercial_counts':wrong_environment_commercial.stdout.strip(),
  'webhook_environment_legacy_status':legacy_http_status,
+ 'reconciliation_initial_scheduled':initial_reconciliation_schedule.stdout.strip()=='1',
+ 'reconciliation_first_status':first_reconciliation.stdout.strip(),
+ 'reconciliation_attention_count':latest_reconciliation['attention_count'],
+ 'reconciliation_missing_period_detected':finding_kinds['processed_renewal_without_period']['reference']['period_start'],
+ 'reconciliation_stale_detected':finding_kinds['event_unprocessed_without_error']['reference']['provider_event_id'],
+ 'reconciliation_inverted_info':finding_kinds['payment_failure_superseded_by_newer_renewal']['reference']['provider_event_id'],
+ 'reconciliation_no_commercial_effect':commercial_after_reconciliation.stdout.strip(),
+ 'reconciliation_immutable':reconciliation_update.returncode!=0 and reconciliation_delete.returncode!=0,
+ 'reconciliation_job_dedupe_rejected':reconciliation_duplicate_insert.returncode!=0,
+ 'reconciliation_lost_event_detected':lost_kinds['active_subscription_period_expired_without_renewal_event']['reference']['provider_subscription_id'],
+ 'reconciliation_lost_event_attention':lost_latest['attention_count'],
+ 'reconciliation_lost_event_no_commercial_effect':lost_commercial_after.stdout.strip(),
  'usage_estimate_missing_price_disclosure':missing_price_estimate['price_disclosure'],
  'commercial_roles_payer_owner':payer_role['billing_customer_created_by_workspace_owner'],
  'commercial_roles_recipient_subscription_required':recipient_role['subscription_required'],

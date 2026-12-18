@@ -1,0 +1,17 @@
+{
+  "schema": "fio-billing-reconciliation-evidence-v1",
+  "regression_scope": "scripts/test_plan_catalog.sh no banco PostgreSQL real fio_plan_catalog_test",
+  "initial_scheduled": true,
+  "first_status": "consistent|0",
+  "attention_count": 2,
+  "stale_event_detected": "evt-reconcile-stale",
+  "missing_period_detected": "2099-01-01",
+  "inverted_failure_info": "evt-payment-failure-depois-recuperacao",
+  "lost_event_detected": "sub_test_reconciliacao_perdida",
+  "lost_event_attention": 1,
+  "no_commercial_effect": "1|3|0",
+  "lost_event_no_commercial_effect": "1|1|0",
+  "immutable": true,
+  "job_dedupe_rejected": true,
+  "meaning": "a agenda durável executa conciliação recorrente, detecta evento parado, efeito ausente, falha invertida e evento perdido, e os isola para revisão sem criar assinatura, período ou lançamento de custo"
+}

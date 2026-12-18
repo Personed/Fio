@@ -1,6 +1,6 @@
 use fio_guest_protocol::{
     PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES, PROJECT_PROTOCOL_VERSION,
-    PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame, ProjectResult,
+    PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame, ProjectPackageFormat, ProjectResult,
     ProjectResultAuthFields, ProjectWorkContext, compute_project_auth, encode_frame,
     frame_payload_length,
 };
@@ -151,8 +151,174 @@ fn read_payload(stream: &mut UnixStream, context: &ProjectWorkContext) -> Result
     Ok(payload)
 }
 
+fn valid_path_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn valid_package_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 128 && path.split('/').all(valid_path_component)
+}
+
+fn tar_number(field: &[u8]) -> Result<u64, String> {
+    let end = field
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(field.len());
+    let text = std::str::from_utf8(&field[..end])
+        .map_err(|_| "campo octal do pacote não é texto".to_string())?
+        .trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    if text.len() > 21 || !text.bytes().all(|byte| matches!(byte, b'0'..=b'7')) {
+        return Err("campo octal do pacote inválido".into());
+    }
+    u64::from_str_radix(text, 8).map_err(|_| "campo octal excede o limite".into())
+}
+
+fn tar_text(field: &[u8]) -> Result<String, String> {
+    let end = field
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(field.len());
+    std::str::from_utf8(&field[..end])
+        .map(str::to_string)
+        .map_err(|_| "nome do pacote não é UTF-8".into())
+}
+
+fn validate_tar_checksum(header: &[u8]) -> Result<(), String> {
+    let stored = tar_number(&header[148..156])?;
+    let calculated = header
+        .iter()
+        .enumerate()
+        .map(|(index, byte)| {
+            if (148..156).contains(&index) {
+                u32::from(b' ')
+            } else {
+                u32::from(*byte)
+            }
+        })
+        .sum::<u32>();
+    if u64::from(calculated) != stored {
+        return Err("checksum do pacote diverge".into());
+    }
+    Ok(())
+}
+
+fn extract_tar_static(payload: &[u8], entry_name: &str) -> Result<(), String> {
+    if !valid_package_path(entry_name) {
+        return Err("caminho de entrada do pacote inseguro".into());
+    }
+    let mut offset = 0_usize;
+    let mut seen_end = false;
+    let mut file_count = 0_u32;
+    let mut extracted_bytes = 0_u64;
+    let mut entry_found = false;
+    let mut paths = std::collections::BTreeSet::new();
+    while offset.saturating_add(512) <= payload.len() {
+        let header = &payload[offset..offset + 512];
+        if header.iter().all(|byte| *byte == 0) {
+            if !payload[offset..].iter().all(|byte| *byte == 0) {
+                return Err("dado não nulo após o fim do pacote".into());
+            }
+            seen_end = true;
+            break;
+        }
+        validate_tar_checksum(header)?;
+        let mut name = tar_text(&header[0..100])?;
+        let prefix = tar_text(&header[345..500])?;
+        if !prefix.is_empty() {
+            name = format!("{prefix}/{name}");
+        }
+        let typeflag = header[156];
+        if typeflag == b'5' {
+            while name.ends_with('/') {
+                name.pop();
+            }
+        }
+        if !valid_package_path(&name) || !paths.insert(name.clone()) {
+            return Err("caminho de pacote inseguro ou repetido".into());
+        }
+        let mode = tar_number(&header[100..108])? & 0o777;
+        let size = tar_number(&header[124..136])?;
+        if size > PROJECT_PAYLOAD_MAX_BYTES
+            || extracted_bytes.saturating_add(size) > PROJECT_PAYLOAD_MAX_BYTES
+        {
+            return Err("conteúdo extraído excede o limite do pacote".into());
+        }
+        extracted_bytes = extracted_bytes.saturating_add(size);
+        let data_start = offset
+            .checked_add(512)
+            .ok_or_else(|| "pacote excede offset".to_string())?;
+        let data_end = data_start
+            .checked_add(
+                usize::try_from(size).map_err(|_| "arquivo do pacote grande demais".to_string())?,
+            )
+            .ok_or_else(|| "arquivo do pacote excede offset".to_string())?;
+        if data_end > payload.len() {
+            return Err("arquivo do pacote truncado".into());
+        }
+        let target = format!("/work/{name}");
+        file_count = file_count.saturating_add(1);
+        if file_count > 64 {
+            return Err("pacote excede o limite de arquivos".into());
+        }
+        match typeflag {
+            0 | b'0' => {
+                if let Some(parent) = std::path::Path::new(&target).parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|error| format!("criar diretório do pacote: {error}"))?;
+                }
+                std::fs::write(&target, &payload[data_start..data_end])
+                    .map_err(|error| format!("extrair arquivo do pacote: {error}"))?;
+                let mut permissions = std::fs::metadata(&target)
+                    .map_err(|error| format!("metadados do arquivo extraído: {error}"))?
+                    .permissions();
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(u32::try_from(mode).unwrap_or(0o500));
+                std::fs::set_permissions(&target, permissions)
+                    .map_err(|error| format!("permissões do arquivo extraído: {error}"))?;
+                if name == entry_name {
+                    entry_found = mode & 0o111 != 0;
+                }
+            }
+            b'5' => {
+                if size != 0 {
+                    return Err("diretório do pacote com conteúdo".into());
+                }
+                std::fs::create_dir_all(&target)
+                    .map_err(|error| format!("criar diretório declarado do pacote: {error}"))?;
+            }
+            _ => return Err("pacote contém tipo não permitido".into()),
+        }
+        let padded = size
+            .checked_add(511)
+            .ok_or_else(|| "arquivo excede padding".to_string())?
+            / 512
+            * 512;
+        offset = data_start
+            .checked_add(usize::try_from(padded).map_err(|_| "padding grande demais".to_string())?)
+            .ok_or_else(|| "pacote excede offset final".to_string())?;
+    }
+    if !seen_end {
+        return Err("pacote sem bloco final".into());
+    }
+    if !entry_found {
+        return Err("entrada executável ausente ou sem permissão de execução".into());
+    }
+    Ok(())
+}
+
 fn valid_entry_name(name: &str) -> bool {
     !name.is_empty()
+        && name != "."
+        && name != ".."
         && name.len() <= 64
         && name
             .bytes()
@@ -179,18 +345,24 @@ fn execute_payload(
     if payload.is_empty() || payload.len() as u64 > PROJECT_PAYLOAD_MAX_BYTES {
         return Err("payload fora do limite contratado".into());
     }
-    if !valid_entry_name(&context.entry_name) {
-        return Err("nome de entrada inseguro".into());
-    }
     let program = format!("/work/{}", context.entry_name);
-    std::fs::write(&program, payload).map_err(|error| format!("gravar payload: {error}"))?;
-    let mut permissions = std::fs::metadata(&program)
-        .map_err(|error| format!("permissões do payload: {error}"))?
-        .permissions();
-    use std::os::unix::fs::PermissionsExt;
-    permissions.set_mode(0o500);
-    std::fs::set_permissions(&program, permissions)
-        .map_err(|error| format!("marcar payload executável: {error}"))?;
+    match context.package_format {
+        ProjectPackageFormat::Executable => {
+            if !valid_entry_name(&context.entry_name) {
+                return Err("nome de entrada inseguro".into());
+            }
+            std::fs::write(&program, payload)
+                .map_err(|error| format!("gravar payload: {error}"))?;
+            let mut permissions = std::fs::metadata(&program)
+                .map_err(|error| format!("permissões do payload: {error}"))?
+                .permissions();
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o500);
+            std::fs::set_permissions(&program, permissions)
+                .map_err(|error| format!("marcar payload executável: {error}"))?;
+        }
+        ProjectPackageFormat::TarStatic => extract_tar_static(payload, &context.entry_name)?,
+    }
     let stdout_file = OpenOptions::new()
         .create(true)
         .truncate(true)

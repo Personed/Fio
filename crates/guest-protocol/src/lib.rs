@@ -54,6 +54,13 @@ pub enum GuestFrame {
     Proposal(AgentProposal),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectPackageFormat {
+    Executable,
+    TarStatic,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectWorkContext {
     pub operation_id: Uuid,
@@ -62,6 +69,7 @@ pub struct ProjectWorkContext {
     pub credential_token: String,
     pub credential_expires_at_unix: u64,
     pub entry_name: String,
+    pub package_format: ProjectPackageFormat,
     pub payload_digest: String,
     pub payload_bytes: u64,
     pub protocol_version: u16,

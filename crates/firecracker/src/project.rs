@@ -2,7 +2,7 @@ use crate::contract::{WorkKind, WorkRequest, issue_credential, microvm_spec_from
 use crate::{DestroyReceipt, FirecrackerError, FirecrackerOrchestrator, MicroVm, Result};
 use fio_guest_protocol::{
     PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES, PROJECT_PROTOCOL_VERSION,
-    PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame, ProjectResult,
+    PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame, ProjectPackageFormat, ProjectResult,
     ProjectResultAuthFields, ProjectWorkContext, compute_project_auth, encode_frame,
     frame_payload_length,
 };
@@ -30,6 +30,7 @@ pub struct ProjectRunInput {
     pub control_secret: Vec<u8>,
     pub payload: Vec<u8>,
     pub entry_name: String,
+    pub package_format: ProjectPackageFormat,
     pub wall_timeout: Duration,
     pub cpu_seconds: u64,
     pub max_processes: u64,
@@ -161,8 +162,29 @@ async fn exchange_with_project(
     }
 }
 
-/// Executa um payload de projeto em microVM exclusiva e sempre a destrói antes de retornar.
-/// Esta fatia aceita um executável pequeno para prova de isolamento; dependências completas entram depois.
+fn valid_path_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn valid_entry_for_format(entry_name: &str, package_format: ProjectPackageFormat) -> bool {
+    match package_format {
+        ProjectPackageFormat::Executable => valid_path_component(entry_name),
+        ProjectPackageFormat::TarStatic => {
+            !entry_name.is_empty()
+                && entry_name.len() <= 128
+                && entry_name.split('/').all(valid_path_component)
+        }
+    }
+}
+
+/// Executa um pacote de projeto em microVM exclusiva e sempre a destrói antes de retornar.
+/// Formatos contratados: executável único estático ou pacote tar sem compressão com arquivos fixados pelo digest.
 pub async fn run_project_once(
     orchestrator: &FirecrackerOrchestrator,
     input: ProjectRunInput,
@@ -177,13 +199,7 @@ pub async fn run_project_once(
             "payload de projeto fora do limite contratado".into(),
         ));
     }
-    if input.entry_name.is_empty()
-        || input.entry_name.len() > 64
-        || !input
-            .entry_name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-    {
+    if !valid_entry_for_format(&input.entry_name, input.package_format) {
         return Err(FirecrackerError::InvalidSpec(
             "nome de entrada inseguro".into(),
         ));
@@ -231,6 +247,7 @@ pub async fn run_project_once(
         credential_token: credential.token.clone(),
         credential_expires_at_unix: credential.expires_at_unix,
         entry_name: input.entry_name,
+        package_format: input.package_format,
         payload_digest: payload_digest.clone(),
         payload_bytes: input.payload.len() as u64,
         protocol_version: PROJECT_PROTOCOL_VERSION,

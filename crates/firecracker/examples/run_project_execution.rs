@@ -4,6 +4,7 @@ use fio_firecracker::contract::{
 };
 use fio_firecracker::project::{ProjectRunInput, run_project_once};
 use fio_firecracker::{FirecrackerConfig, FirecrackerOrchestrator};
+use fio_guest_protocol::ProjectPackageFormat;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -52,6 +53,7 @@ fn work_request(
     kernel: &Path,
     rootfs: &Path,
     payload_digest: String,
+    entry_name: &str,
 ) -> Result<WorkRequest, Box<dyn std::error::Error>> {
     let now = now_unix();
     Ok(WorkRequest {
@@ -65,7 +67,7 @@ fn work_request(
         kernel_digest: sha256_file_hex(kernel)?,
         rootfs_digest: sha256_file_hex(rootfs)?,
         commands: vec![CommandSpec {
-            program: "probe".into(),
+            program: entry_name.to_string(),
             args: vec![],
             working_dir: "/work".into(),
             allowed_env_keys: vec![],
@@ -103,15 +105,25 @@ async fn run_probe(
     digest_override: Option<String>,
 ) -> Result<fio_firecracker::project::ProjectRunOutput, Box<dyn std::error::Error>> {
     let (kernel, rootfs) = paths();
-    let payload = std::fs::read(format!("ops/probes/{probe}.bin"))?;
+    let package = probe.starts_with("package");
+    let payload = std::fs::read(format!(
+        "ops/probes/{probe}.{}",
+        if package { "tar" } else { "bin" }
+    ))?;
     let payload_digest = hex::encode(Sha256::digest(&payload));
     let workspace_id = Uuid::new_v4();
+    let entry_name = if package {
+        "package_success.bin".to_string()
+    } else {
+        "probe".to_string()
+    };
     let work = work_request(
         workspace_id,
         &operation_key,
         &kernel,
         &rootfs,
         digest_override.unwrap_or(payload_digest),
+        &entry_name,
     )?;
     Ok(run_project_once(
         orchestrator,
@@ -120,7 +132,12 @@ async fn run_probe(
             work,
             control_secret: b"project-runtime-proof-secret".to_vec(),
             payload,
-            entry_name: "probe".into(),
+            entry_name,
+            package_format: if package {
+                ProjectPackageFormat::TarStatic
+            } else {
+                ProjectPackageFormat::Executable
+            },
             wall_timeout,
             cpu_seconds,
             max_processes: 16,
@@ -138,9 +155,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "success".into());
     let orchestrator = orchestrator();
     match mode.as_str() {
-        "success" | "large" | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
+        "success" | "large" | "package" | "package-bad" | "package-link" | "package-checksum"
+        | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
             let (probe, wall, cpu_seconds) = match mode.as_str() {
                 "large" => ("large_success", Duration::from_secs(2), 5),
+                "package" => ("package", Duration::from_secs(2), 5),
+                "package-bad" => ("package_bad", Duration::from_secs(2), 5),
+                "package-link" => ("package_link", Duration::from_secs(2), 5),
+                "package-checksum" => ("package_checksum", Duration::from_secs(2), 5),
                 "timeout" => ("loop", Duration::from_millis(500), 5),
                 "cpu" => ("loop", Duration::from_secs(5), 1),
                 "fork" => ("fork_saturation", Duration::from_millis(700), 5),
@@ -220,6 +242,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &kernel,
                 &rootfs,
                 payload_digest,
+                "probe",
             )?;
             let mut spec = microvm_spec_from_work(&work, workspace_id, kernel, rootfs)?;
             spec.init_path = Some("/fio-project".into());

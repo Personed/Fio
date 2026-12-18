@@ -1,6 +1,10 @@
 {
   "success_exit": 42,
   "large_streamed_exit": 43,
+  "package_exit": 44,
+  "package_traversal_rejected": true,
+  "package_link_rejected": true,
+  "package_checksum_rejected": true,
   "agent_project_concurrent_distinct": true,
   "sequence_distinct_microvms": true,
   "timeout_destroyed": true,

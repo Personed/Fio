@@ -164,6 +164,77 @@ buffer:
   .zero 4096
 ASM
 
+write_probe package_success <<'ASM'
+.intel_syntax noprefix
+.global _start
+_start:
+  mov rax, 257
+  mov rdi, -100
+  lea rsi, [rip + path]
+  xor rdx, rdx
+  xor r10, r10
+  syscall
+  test rax, rax
+  js open_missing
+  mov rdi, rax
+  mov rax, 0
+  lea rsi, [rip + buffer]
+  mov rdx, 1
+  syscall
+  cmp rax, 1
+  jne read_missing
+  cmp byte ptr [rip + buffer], 55
+  jne wrong_answer
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + message]
+  mov rdx, 11
+  syscall
+  mov rax, 60
+  mov rdi, 44
+  syscall
+open_missing:
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + open_message]
+  mov rdx, 18
+  syscall
+  mov rax, 60
+  mov rdi, 21
+  syscall
+read_missing:
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + read_message]
+  mov rdx, 18
+  syscall
+  mov rax, 60
+  mov rdi, 22
+  syscall
+wrong_answer:
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + wrong_message]
+  mov rdx, 14
+  syscall
+  mov rax, 60
+  mov rdi, 23
+  syscall
+message:
+  .ascii "package-ok\n"
+open_message:
+  .ascii "package-open-miss\n"
+read_message:
+  .ascii "package-read-miss\n"
+wrong_message:
+  .ascii "package-wrong\n"
+path:
+  .asciz "data/answer.txt"
+.section .data
+buffer:
+  .zero 1
+ASM
+
 write_probe network <<'ASM'
 .intel_syntax noprefix
 .global _start
@@ -211,4 +282,34 @@ address:
   .byte 2, 0, 0, 80, 10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0
 ASM
 
-sha256sum "$out"/*.bin
+package_dir="$out/package-tree"
+rm -rf "$package_dir"
+mkdir -p "$package_dir/data"
+cp "$out/package_success.bin" "$package_dir/package_success.bin"
+printf '7' >"$package_dir/data/answer.txt"
+tar --format=ustar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner   -cf "$out/package.tar" -C "$package_dir" package_success.bin data
+tar -tf "$out/package.tar" | grep -q '^data/answer.txt$'
+python3 - "$out/package_bad.tar" "$out/package_link.tar" "$out/package.tar" "$out/package_checksum.tar" <<'PYTAR'
+import io, shutil, sys, tarfile
+bad_path, link_path, valid_path, checksum_path = sys.argv[1:5]
+with tarfile.open(bad_path, "w", format=tarfile.USTAR_FORMAT) as archive:
+    info = tarfile.TarInfo("../evil")
+    payload = b"x"
+    info.size = len(payload)
+    info.mode = 0o400
+    archive.addfile(info, io.BytesIO(payload))
+with tarfile.open(link_path, "w", format=tarfile.USTAR_FORMAT) as archive:
+    info = tarfile.TarInfo("data/passwd-link")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/passwd"
+    archive.addfile(info)
+shutil.copyfile(valid_path, checksum_path)
+with open(checksum_path, "r+b") as archive:
+    archive.seek(10)
+    original = archive.read(1)
+    archive.seek(10)
+    archive.write(bytes([original[0] ^ 1]))
+PYTAR
+rm -rf "$package_dir"
+
+sha256sum "$out"/*.bin "$out/package.tar" "$out/package_bad.tar" "$out/package_link.tar" "$out/package_checksum.tar"

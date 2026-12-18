@@ -26,7 +26,7 @@ Não existe fallback para execução de código de cliente no host. Se KVM, Fire
 
 A serialização de assinatura é JSON canônico com chaves ordenadas. Digitais têm 64 caracteres hexadecimais. Pedido vencido, versão divergente, limite ausente, imagem sem digest ou variável com nome de segredo/token é recusado antes do aceite.
 
-Na versão 2, o transporte inicial de código de projeto não exige que todo o payload caiba no quadro de contexto. O contexto declara `payload_digest`, `payload_bytes` e `protocol_version = 2`; o controle envia chunks ordenados de até 16 KiB por vsock até 1 MiB. O convidado rejeita sequência divergente, tamanho excedente e digest final divergente antes de executar. Isso amplia pacotes sem abrir rede, montar diretório do host ou persistir resíduo.
+Na versão 2, o transporte inicial de código de projeto não exige que todo o payload caiba no quadro de contexto. O contexto declara `payload_digest`, `payload_bytes` e `protocol_version = 2`; o controle envia chunks ordenados de até 16 KiB por vsock até 1 MiB. O convidado rejeita sequência divergente, tamanho excedente e digest final divergente antes de executar. Isso amplia pacotes sem abrir rede, montar diretório do host ou persistir resíduo. O formato `tar_static` aceita somente diretórios e arquivos regulares sem links, com até 64 entradas, caminhos confinados sem absoluto/`..`, checksum tar válido e conteúdo total dentro do teto digestado. Dependências assim ficam fixadas pelo digest do pacote autorizado; fontes externas/gerenciadores ainda exigem política própria.
 
 ## Credencial e canal
 

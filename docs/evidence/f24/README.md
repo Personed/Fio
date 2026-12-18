@@ -7,6 +7,8 @@ Data UTC da coleta: 2026-12-18. Comando completo: `just test-kvm`; a parte F24 u
 - Agente e projeto executaram concorrentes com microVMs distintas; ambos foram destruídos.
 - `success`: código 42 e `probe-ok` dentro da microVM, com digest/HMAC validados e destruição registrada.
 - `large_success`: payload de 209.528 bytes transportado em chunks vsock, montado no convidado, digest revalidado dentro da microVM, código 43 e `large-ok`, com destruição registrada.
+- `package`: pacote tar estático digestado contendo executável e `data/answer.txt`; a dependência foi extraída sem rede/host e lida dentro da microVM, produzindo código 44 e `package-ok`.
+- `package-bad`: caminho `../evil` em pacote tar foi rejeitado antes da execução, sem criar efeito e com destruição registrada; symlink e checksum tar corrompido também foram rejeitados.
 - `sequence`: duas execuções usaram microVMs distintas e ambas foram destruídas.
 - `timeout`: processo em loop foi encerrado pelo timeout de parede e a microVM foi destruída.
 - `cpu`: processo terminou antes do timeout de parede ao atingir `RLIMIT_CPU`.
@@ -21,4 +23,4 @@ Data UTC da coleta: 2026-12-18. Comando completo: `just test-kvm`; a parte F24 u
 
 ## Limitação
 
-Não houve código real de cliente, pacote de dependências completo/manifesto de fontes autorizadas, integração com fila/objetivos ou reconciliação monetária. A prova é operacional de isolamento e transporte, não homologação de projeto externo.
+Não houve código real de cliente, manifesto de fontes autorizadas, gerenciador de dependências, integração com fila/objetivos ou reconciliação monetária. A prova é operacional de isolamento e transporte, não homologação de projeto externo.

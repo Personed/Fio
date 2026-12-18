@@ -95,7 +95,7 @@ export EXPIRED_SESSION="$expired_session" EXPIRED_CSRF="$expired_csrf" EXPIRED_P
 export CHECKOUT_SESSION="$checkout_session" CHECKOUT_CSRF="$checkout_csrf" CHECKOUT_WORKSPACE="$checkout_workspace" CHECKOUT_USER="$checkout_user"
 export RACE_A_SESSION="$race_a_session" RACE_A_CSRF="$race_a_csrf" RACE_B_SESSION="$race_b_session" RACE_B_CSRF="$race_b_csrf"
 python3 - <<'PY' >/tmp/fio-plan-catalog-result.json
-import concurrent.futures,hashlib,hmac,http.client, json, os, re, subprocess
+import concurrent.futures,datetime,hashlib,hmac,http.client, json, os, re, subprocess
 
 conn=http.client.HTTPConnection('127.0.0.1:4116')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
@@ -215,6 +215,11 @@ def checkout_event(event_id,session,amount=2900,currency='USD'):
     raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
     signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
     return raw,signature
+def renewal_event(event_id,subscription,period_start,amount=2900,currency='USD'):
+    payload={'schema':'fio-test-subscription-renewed-v1','event_id':event_id,'event_type':'subscription.renewed','provider_subscription_id':subscription,'amount_minor':amount,'currency':currency,'period_start':period_start}
+    raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
+    signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
+    return raw,signature
 raw_event,event_signature=checkout_event('evt-checkout-1',checkout_created['provider_session_id'])
 status,unsigned_event=webhook_post(raw_event)
 assert status==401,(status,unsigned_event)
@@ -231,13 +236,54 @@ assert status==200 and second_delivery['subscription_replay'] is True,(status,se
 raw_mismatch,mismatch_signature=checkout_event('evt-checkout-valor-divergente',checkout_created['provider_session_id'],amount=2899)
 status,mismatch_event=webhook_post(raw_mismatch,mismatch_signature)
 assert status==409 and mismatch_event.get('error')=='checkout_amount_mismatch',(status,mismatch_event)
-period_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || limit_amount::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY plan_key"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+
+provider_subscription_id=completed_event['provider_subscription_id']
+assert provider_subscription_id.startswith('sub_test_'),completed_event
+initial_period_end_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' AND provider_subscription_id='{provider_subscription_id}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert initial_period_end_result.returncode==0 and initial_period_end_result.stdout.strip(),initial_period_end_result.stderr
+renewal_start=initial_period_end_result.stdout.strip()
+raw_renewal,renewal_signature=renewal_event('evt-renewal-1',provider_subscription_id,renewal_start)
+status,bad_renewal=webhook_post(raw_renewal,'0'*64)
+assert status==401,(status,bad_renewal)
+status,renewal_completed=webhook_post(raw_renewal,renewal_signature)
+assert status==200 and renewal_completed['schema']=='fio-billing-renewal-result-v1',(status,renewal_completed)
+assert renewal_completed['event_replay'] is False and renewal_completed['subscription_replay'] is False,renewal_completed
+assert renewal_completed['period_start']==renewal_start,renewal_completed
+status,renewal_repeat=webhook_post(raw_renewal,renewal_signature)
+assert status==200 and renewal_repeat['event_replay'] is True,(status,renewal_repeat)
+raw_renewal_second,renewal_second_signature=renewal_event('evt-renewal-2',provider_subscription_id,renewal_start)
+status,renewal_second=webhook_post(raw_renewal_second,renewal_second_signature)
+assert status==200 and renewal_second['event_replay'] is False and renewal_second['subscription_replay'] is True,(status,renewal_second)
+raw_renewal_mismatch,renewal_mismatch_signature=renewal_event('evt-renewal-valor-divergente',provider_subscription_id,renewal_completed['period_end'],amount=2899)
+status,renewal_mismatch=webhook_post(raw_renewal_mismatch,renewal_mismatch_signature)
+assert status==409 and renewal_mismatch.get('error')=='renewal_amount_mismatch',(status,renewal_mismatch)
+noncontiguous=(datetime.date.fromisoformat(renewal_completed['period_end'])+datetime.timedelta(days=1)).isoformat()
+raw_gap,gap_signature=renewal_event('evt-renewal-lacuna',provider_subscription_id,noncontiguous)
+status,gap_renewal=webhook_post(raw_gap,gap_signature)
+assert status==409 and gap_renewal.get('error')=='renewal_period_mismatch',(status,gap_renewal)
+raw_unknown,unknown_signature=renewal_event('evt-renewal-desconhecida','sub_test_inexistente',renewal_start)
+status,unknown_renewal=webhook_post(raw_unknown,unknown_signature)
+assert status==202,(status,unknown_renewal)
+subscription_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscriptions SET amount_minor=1 WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert subscription_update.returncode!=0 and 'imut' in subscription_update.stderr,subscription_update.stderr
+subscription_index_delete=sql(f"DELETE FROM billing_subscription_provider_index WHERE provider_subscription_id='{provider_subscription_id}'",check=False)
+assert subscription_index_delete.returncode!=0 and 'permission denied' in subscription_index_delete.stderr,subscription_index_delete.stderr
+period_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || limit_amount::text || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_rows.returncode==0,period_rows.stderr
-assert period_rows.stdout.strip().splitlines()==['solo:active:300'],period_rows.stdout
+period_lines=period_rows.stdout.strip().splitlines()
+assert len(period_lines)==2 and all(line.startswith('solo:active:300:') for line in period_lines),period_rows.stdout
+period_bounds=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT period_start::text || '/' || period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+bounds=period_bounds.stdout.strip().splitlines()
+assert len(bounds)==2 and bounds[0].split('/')[1]==renewal_start and bounds[1].split('/')[0]==renewal_start,bounds
+assert bounds[1].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_completed)
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='2',webhook_event_count
+assert webhook_event_count=='7',webhook_event_count
+unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
+unprocessed_event_count=unprocessed_event_result.stdout.strip()
+assert unprocessed_event_count=='3',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
@@ -249,7 +295,7 @@ assert account_checkout['latest_checkout']['status']=='completed',account_checko
 period_count_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_count_result.returncode==0,period_count_result.stderr
 period_count=period_count_result.stdout.strip()
-assert period_count=='1',period_count
+assert period_count=='2',period_count
 immutable_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE checkout_sessions SET amount_minor=1 WHERE workspace_id='{checkout_workspace}' AND id='{checkout_id}'; COMMIT;",check=False)
 assert immutable_update.returncode!=0 and 'imut' in immutable_update.stderr,immutable_update.stderr
 price_write=sql("UPDATE billing_test_prices SET amount_minor=1 WHERE provider_price_id='test_solo_v1'",check=False)
@@ -519,7 +565,16 @@ print(json.dumps({
  'checkout_amount_mismatch_error':mismatch_event.get('error'),
  'checkout_existing_subscription_error':checkout_after_active.get('error'),
  'checkout_trial_blocked_error':trial_checkout_denied.get('error'),
- 'checkout_single_period_rows':period_rows.stdout.strip().splitlines(),
+ 'checkout_single_period_rows':period_lines,
+ 'renewal_event_replay':renewal_repeat['event_replay'] is True,
+ 'renewal_subscription_replay':renewal_second['subscription_replay'] is True,
+ 'renewal_amount_mismatch_error':renewal_mismatch.get('error'),
+ 'renewal_period_mismatch_error':gap_renewal.get('error'),
+ 'renewal_unknown_status':unknown_renewal if isinstance(unknown_renewal,int) else 202,
+ 'subscription_terms_immutable':subscription_update.returncode!=0,
+ 'subscription_index_delete_denied':subscription_index_delete.returncode!=0,
+ 'webhook_failed_events_audited':unprocessed_event_count=='3',
+ 'renewal_contiguous_periods':bounds,
  'checkout_price_read_only':price_write.returncode!=0,
  'expired_goal_id':expired_goal_id,
  'old_contract_version':after_retire['current']['catalog_version'],

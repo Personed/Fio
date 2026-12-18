@@ -4,3 +4,4 @@
 
 `checkout-session-browser.json` registra navegador real do checkout de teste: preços antes de contratar, criação/retorno com foco e visibilidade, processamento sem concessão, reload, desktop/360 px e console limpos.
 `checkout-completion-browser.json` registra navegador real do processamento sem acesso, confirmação HMAC pelo shell, plano Solo ativo após reload, contrato visível, ausência de cartão e bloqueio de novos checkouts com período vigente.
+`subscription-renewal-browser.json` registra navegador real da assinatura ativa, renovação HMAC agendada para o período seguinte, linha futura sem indicação de vigência, checkout oculto e layout desktop/360px.

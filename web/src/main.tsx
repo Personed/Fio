@@ -26,6 +26,7 @@ type PeriodoPlano = {
   plan_key: string;
   catalog_version: number;
   access_state: string;
+  scheduled?: boolean;
   limit_amount: number;
   currency: string;
   contract_digest: string;
@@ -2522,7 +2523,7 @@ function App() {
                       </div>
                     )}
                     {contaPlano.history.slice(0, 3).map((periodo) => (
-                      <p key={`${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {rotuloEstadoPlano(periodo.access_state)}.</small></p>
+                      <p key={`${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {periodo.scheduled ? 'renovação agendada' : rotuloEstadoPlano(periodo.access_state)}.</small></p>
                     ))}
                     {erroCheckout && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && <p className="erro" role="alert">{erroCheckout}</p>}
                     {contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status) && (

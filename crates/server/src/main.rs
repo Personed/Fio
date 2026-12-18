@@ -326,6 +326,12 @@ async fn openapi() -> Json<serde_json::Value> {
                     "responses": { "201": { "description": "Cliente criado" }, "200": { "description": "Cliente existente reconciliado" }, "403": { "description": "CSRF ou usuário sem ser dono" } }
                 }
             },
+            "/v1/account/checkout-sessions": {
+                "post": { "summary": "Cria checkout idempotente em provedor de teste sem cartão nem concessão", "responses": { "201": { "description": "Checkout criado" }, "200": { "description": "Resposta idempotente" }, "409": { "description": "Conflito, preço indisponível ou checkout em processamento" } } }
+            },
+            "/v1/account/checkout-sessions/{checkout_id}/return": {
+                "post": { "summary": "Marca retorno de checkout de teste como processamento pendente, sem conceder acesso", "responses": { "200": { "description": "Retorno registrado" }, "409": { "description": "Estado não retornável" } } }
+            },
             "/v1/account/trial-invitations/accept": {
                 "post": {
                     "summary": "Consome convite trial controlado sem criar cobrança ou renovação automática",
@@ -550,6 +556,14 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/account/billing-customer",
             post(subscriptions::ensure_billing_customer),
+        )
+        .route(
+            "/v1/account/checkout-sessions",
+            post(subscriptions::create_checkout_session),
+        )
+        .route(
+            "/v1/account/checkout-sessions/{checkout_id}/return",
+            post(subscriptions::return_checkout_session),
         )
         .route(
             "/v1/account/trial-invitations/accept",

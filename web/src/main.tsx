@@ -39,6 +39,11 @@ type CatalogoPlano = {
   lifecycle_status: string;
   currency: string;
   periodicity: string;
+  price: {
+    amount_minor: number | null;
+    currency: string | null;
+    test_hypothesis: boolean;
+  };
   limits: {
     active_projects: number;
     concurrent_operations: number;
@@ -57,11 +62,21 @@ type ClienteCobranca = {
   status: string;
 };
 
+type CheckoutTeste = {
+  id: string;
+  plan_key: string;
+  catalog_version: number;
+  amount_minor: number;
+  currency: string;
+  status: 'created' | 'returned' | 'expired' | 'cancelled' | 'completed';
+};
+
 type ContaPlano = {
   current: PeriodoPlano | null;
   history: PeriodoPlano[];
   catalog: CatalogoPlano[];
   billing_customer: ClienteCobranca | null;
+  latest_checkout: CheckoutTeste | null;
   support: {
     read_access_after_cancel: boolean;
     export_included: boolean;
@@ -1647,6 +1662,10 @@ function App() {
   const [contaPlanoErro, setContaPlanoErro] = useState(false);
   const [cobrancaOcupada, setCobrancaOcupada] = useState(false);
   const [erroCobranca, setErroCobranca] = useState('');
+  const [checkoutOcupado, setCheckoutOcupado] = useState('');
+  const [erroCheckout, setErroCheckout] = useState('');
+  const [checkoutFocoPendente, setCheckoutFocoPendente] = useState(false);
+  const checkoutStatusRef = useRef<HTMLParagraphElement>(null);
   const [conviteTrial, setConviteTrial] = useState('');
   const [conviteTrialOcupado, setConviteTrialOcupado] = useState(false);
   const [erroConviteTrial, setErroConviteTrial] = useState('');
@@ -1885,6 +1904,15 @@ function App() {
     document.getElementById(`confirmar-remocao-projeto-${confirmarExclusaoPlano}`)?.focus();
   }, [confirmarExclusaoPlano]);
 
+
+  useEffect(() => {
+    if (!checkoutFocoPendente || !contaPlano?.latest_checkout) return;
+    if (!['created', 'returned'].includes(contaPlano.latest_checkout.status)) return;
+    checkoutStatusRef.current?.scrollIntoView({ block: 'nearest' });
+    checkoutStatusRef.current?.focus();
+    setCheckoutFocoPendente(false);
+  }, [checkoutFocoPendente, contaPlano]);
+
   const projetoAtivo = useMemo(
     () =>
       projetos.find((projeto) => projeto.id === activeProjectId && projeto.plan_state === 'included') ??
@@ -1905,6 +1933,42 @@ function App() {
       setErroCobranca('Não foi possível associar a cobrança de teste; apenas o dono do espaço pode executar esta ação.');
     } finally {
       setCobrancaOcupada(false);
+    }
+  }
+
+  async function atualizarContaPlano() {
+    setContaPlano(await api<ContaPlano>('/v1/account/plan'));
+    setContaPlanoErro(false);
+  }
+
+  async function criarCheckoutTeste(planKey: 'solo' | 'pro') {
+    setErroCheckout('');
+    setCheckoutOcupado(planKey);
+    try {
+      await api('/v1/account/checkout-sessions', mutacao('POST', {
+        idempotency_key: `checkout-${planKey}-${crypto.randomUUID()}`,
+        plan_key: planKey,
+      }));
+      await atualizarContaPlano();
+      setCheckoutFocoPendente(true);
+    } catch {
+      setErroCheckout('Não foi possível criar o checkout de teste; verifique cliente de cobrança, plano ou processamento existente.');
+    } finally {
+      setCheckoutOcupado('');
+    }
+  }
+
+  async function registrarRetornoCheckout(checkoutId: string) {
+    setErroCheckout('');
+    setCheckoutOcupado('retorno');
+    try {
+      await api(`/v1/account/checkout-sessions/${checkoutId}/return`, mutacao('POST', {}));
+      await atualizarContaPlano();
+      setCheckoutFocoPendente(true);
+    } catch {
+      setErroCheckout('Não foi possível registrar o retorno do checkout de teste; o estado anterior foi preservado.');
+    } finally {
+      setCheckoutOcupado('');
     }
   }
 
@@ -2460,14 +2524,25 @@ function App() {
                     {contaPlano.history.slice(0, 3).map((periodo) => (
                       <p key={`${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {rotuloEstadoPlano(periodo.access_state)}.</small></p>
                     ))}
+                    {erroCheckout && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && <p className="erro" role="alert">{erroCheckout}</p>}
+                    {contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status) && (
+                      <section className="checkout-teste" aria-label="Checkout em modo teste">
+                        <p ref={checkoutStatusRef} tabIndex={-1}><strong>Checkout de teste {contaPlano.latest_checkout.plan_key}</strong> · {(contaPlano.latest_checkout.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: contaPlano.latest_checkout.currency })} · {contaPlano.latest_checkout.status === 'created' ? 'aguardando retorno' : 'processando; nenhum acesso concedido ainda'}.</p>
+                        {contaPlano.latest_checkout.status === 'created' && <button type="button" disabled={checkoutOcupado === 'retorno'} onClick={() => registrarRetornoCheckout(contaPlano.latest_checkout!.id)}>{checkoutOcupado === 'retorno' ? 'Registrando…' : 'Simular retorno do checkout'}</button>}
+                        {erroCheckout && <p className="erro" role="alert">{erroCheckout}</p>}
+                      </section>
+                    )}
                     <details className="comparar-planos">
                       <summary>Comparar hipóteses de plano</summary>
                       {contaPlano.catalog.filter((plano) => plano.lifecycle_status === 'active').map((plano) => (
                         <article key={`${plano.plan_key}-${plano.version}`}>
                           <strong>{plano.display_name} v{plano.version}</strong>
-                          <p>Preço: não anunciado nesta fase · moeda {plano.currency} · cobrança {rotuloPeriodicidade(plano.periodicity)}.</p>
+                          <p>Preço de teste: {plano.price.amount_minor === null || !plano.price.currency ? 'não disponível' : (plano.price.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: plano.price.currency })} · moeda {plano.currency} · cobrança {rotuloPeriodicidade(plano.periodicity)}.</p>
                           <p>{resumoLimitesCatalogo(plano)}; mensagens {plano.limits.message_units}; integrações {plano.limits.integration_units}.</p>
-                          <p><small>Cancelamento: leitura, histórico e exportação preservados; contratação/alteração ainda indisponível.</small></p>
+                          <p><small>Cancelamento: leitura, histórico e exportação preservados; cobrança real indisponível neste piloto.</small></p>
+                          {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
+                            <button type="button" disabled={checkoutOcupado === plano.plan_key} onClick={() => criarCheckoutTeste(plano.plan_key as 'solo' | 'pro')}>{checkoutOcupado === plano.plan_key ? 'Criando…' : 'Criar checkout de teste'}</button>
+                          )}
                         </article>
                       ))}
                     </details>

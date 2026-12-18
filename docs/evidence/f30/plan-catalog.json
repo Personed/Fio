@@ -1,8 +1,8 @@
 {
   "stage": "plan_catalog_ok",
-  "goal_id": "e83e5fce-437e-4fbf-8cf7-44d814395c8b",
-  "first_invocation": "57be4d1f-c017-4feb-9de8-3ccef895559d",
-  "second_invocation": "76490530-107a-4031-b46d-dd8f47bc58f2",
+  "goal_id": "46d2b5cf-ca5d-43dd-b0cb-035ca59806db",
+  "first_invocation": "fb84c558-6d5f-4824-97ec-e2734f51a1c0",
+  "second_invocation": "4e01aaf3-cf96-4464-b8d3-68bf0ad0cefc",
   "plan_key": "trial",
   "contract_digest": "ff63d540a47edd400aef52a303ccdd9d8392a33ac1cbec9e14d9bec92d784f2d",
   "denied_error": "plan_not_entitled",
@@ -15,7 +15,21 @@
   ],
   "billing_customer_unique": true,
   "billing_customer_replay": true,
-  "expired_goal_id": "55c35960-1d64-43b2-b763-53305ef203db",
+  "checkout_amount_minor": 2900,
+  "checkout_repeat": true,
+  "checkout_race_statuses": [
+    200,
+    201
+  ],
+  "checkout_conflict_error": "checkout_idempotency_conflict",
+  "checkout_busy_error": "checkout_in_progress",
+  "checkout_returned": true,
+  "checkout_no_usage_period": true,
+  "checkout_expired_return_error": "checkout_not_returnable",
+  "checkout_after_expiry_status": "created",
+  "checkout_terms_immutable": true,
+  "checkout_price_read_only": true,
+  "expired_goal_id": "c8e3d7bc-00f5-47a9-8a81-c6f62c5dee3d",
   "old_contract_version": 1,
   "new_period_catalog_version": 2,
   "new_period_included_units": 45,
@@ -32,5 +46,5 @@
     200,
     409
   ],
-  "invite_race_winner": "b"
+  "invite_race_winner": "a"
 }

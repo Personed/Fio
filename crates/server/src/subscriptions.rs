@@ -19,6 +19,11 @@ fn catalog_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "currency": row.get::<String, _>("currency"),
         "periodicity": row.get::<String, _>("periodicity"),
         "provider_price_id": row.get::<String, _>("provider_price_id"),
+        "price": {
+            "amount_minor": row.try_get::<Option<i64>, _>("price_amount_minor").ok().flatten(),
+            "currency": row.try_get::<Option<String>, _>("price_currency").ok().flatten(),
+            "test_hypothesis": true,
+        },
         "limits": {
             "active_projects": row.get::<i32, _>("active_projects"),
             "concurrent_operations": row.get::<i32, _>("concurrent_operations"),
@@ -64,6 +69,12 @@ fn period_json(
 #[derive(Debug, Deserialize)]
 pub struct AcceptTrialInvitationRequest {
     pub token: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateCheckoutSessionRequest {
+    pub idempotency_key: String,
+    pub plan_key: String,
 }
 
 fn invitation_error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -295,6 +306,271 @@ fn billing_customer_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_jso
     })
 }
 
+fn checkout_session_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-checkout-session-v1",
+        "id": row.get::<Uuid, _>("id"),
+        "provider": row.get::<String, _>("provider"),
+        "provider_session_id": row.get::<String, _>("provider_session_id"),
+        "plan_key": row.get::<String, _>("plan_key"),
+        "catalog_version": row.get::<i32, _>("catalog_version"),
+        "amount_minor": row.get::<i64, _>("amount_minor"),
+        "currency": row.get::<String, _>("currency"),
+        "status": row.get::<String, _>("status"),
+        "expires_at": row.get::<chrono::DateTime<chrono::Utc>, _>("expires_at").to_rfc3339(),
+        "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
+        "idempotent_replay": replay,
+    })
+}
+
+async fn require_billing_owner(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>("SELECT owner_user_id = $2 FROM workspaces WHERE id = $1")
+        .bind(workspace_id)
+        .bind(user_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map(|value| value.unwrap_or(false))
+}
+
+pub async fn create_checkout_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateCheckoutSessionRequest>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let key = request.idempotency_key.trim();
+    let plan_key = request.plan_key.trim();
+    if key.is_empty() || key.len() > 120 || !matches!(plan_key, "solo" | "pro") {
+        return invitation_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_checkout",
+            "plano ou idempotência inválidos",
+        );
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !matches!(
+        require_billing_owner(&mut tx, auth.workspace_id, auth.user_id).await,
+        Ok(true)
+    ) {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode criar checkout",
+        );
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('billing-checkout'))")
+        .bind(auth.workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let existing =
+        sqlx::query("SELECT * FROM checkout_sessions WHERE workspace_id=$1 AND idempotency_key=$2")
+            .bind(auth.workspace_id)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await;
+    let existing = match existing {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if let Some(existing) = existing {
+        if existing.get::<String, _>("plan_key") != plan_key {
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "checkout_idempotency_conflict",
+                "chave de checkout usada com outro plano",
+            );
+        }
+        let body = checkout_session_json(&existing, true);
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (StatusCode::OK, Json(body)).into_response();
+    }
+    let expired = sqlx::query(
+        "UPDATE checkout_sessions SET status='expired', updated_at=now()
+         WHERE workspace_id=$1 AND status IN ('created','returned') AND expires_at <= now()",
+    )
+    .bind(auth.workspace_id)
+    .execute(&mut *tx)
+    .await;
+    if expired.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let busy = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM checkout_sessions WHERE workspace_id=$1 AND status IN ('created','returned'))",
+    ).bind(auth.workspace_id).fetch_one(&mut *tx).await;
+    let busy = match busy {
+        Ok(busy) => busy,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if busy {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "checkout_in_progress",
+            "já existe checkout em processamento neste espaço",
+        );
+    }
+    let customer = sqlx::query("SELECT * FROM billing_customers WHERE workspace_id=$1 AND provider='test-local' AND status='active'")
+        .bind(auth.workspace_id).fetch_optional(&mut *tx).await;
+    let Ok(Some(customer)) = customer else {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "billing_customer_required",
+            "associe o cliente de cobrança antes do checkout",
+        );
+    };
+    let catalog = sqlx::query(
+        "SELECT catalog.version, catalog.currency, price.amount_minor, price.currency AS price_currency
+         FROM plan_catalog_versions catalog
+         JOIN billing_test_prices price ON price.provider_price_id = catalog.provider_price_id AND price.active
+         WHERE catalog.plan_key=$1 AND catalog.lifecycle_status='active'
+         ORDER BY catalog.version DESC LIMIT 1",
+    ).bind(plan_key).fetch_optional(&mut *tx).await;
+    let catalog = match catalog {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(catalog) = catalog else {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "checkout_price_unavailable",
+            "preço de teste indisponível para o plano",
+        );
+    };
+    if catalog.get::<String, _>("currency") != catalog.get::<String, _>("price_currency") {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "currency_mismatch",
+            "moeda do preço diverge do catálogo",
+        );
+    }
+    let mut suffix = [0_u8; 12];
+    rand::Rng::fill(&mut rand::rng(), &mut suffix[..]);
+    let provider_session_id = format!("cs_test_{}", hex::encode(suffix));
+    let inserted = sqlx::query(
+        "INSERT INTO checkout_sessions (workspace_id,id,billing_customer_id,idempotency_key,provider,provider_session_id,plan_key,catalog_version,amount_minor,currency,status,created_by_user_id)
+         VALUES ($1,$2,$3,$4,'test-local',$5,$6,$7,$8,$9,'created',$10) RETURNING *",
+    )
+    .bind(auth.workspace_id).bind(Uuid::new_v4()).bind(customer.get::<Uuid,_>("id")).bind(key)
+    .bind(&provider_session_id).bind(plan_key).bind(catalog.get::<i32,_>("version"))
+    .bind(catalog.get::<i64,_>("amount_minor")).bind(catalog.get::<String,_>("currency")).bind(auth.user_id)
+    .fetch_optional(&mut *tx).await;
+    let Ok(Some(inserted)) = inserted else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let body = checkout_session_json(&inserted, false);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::CREATED, Json(body)).into_response()
+}
+
+pub async fn return_checkout_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(checkout_id): axum::extract::Path<Uuid>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !matches!(
+        require_billing_owner(&mut tx, auth.workspace_id, auth.user_id).await,
+        Ok(true)
+    ) {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode processar retorno",
+        );
+    }
+    let expired = sqlx::query(
+        "UPDATE checkout_sessions SET status='expired', updated_at=now()
+         WHERE workspace_id=$1 AND id=$2 AND status IN ('created','returned') AND expires_at <= now()",
+    )
+    .bind(auth.workspace_id)
+    .bind(checkout_id)
+    .execute(&mut *tx)
+    .await;
+    if expired.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let row =
+        sqlx::query("SELECT * FROM checkout_sessions WHERE workspace_id=$1 AND id=$2 FOR UPDATE")
+            .bind(auth.workspace_id)
+            .bind(checkout_id)
+            .fetch_optional(&mut *tx)
+            .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(row) = row else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let status = row.get::<String, _>("status");
+    if status == "returned" {
+        let body = checkout_session_json(&row, true);
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (StatusCode::OK, Json(body)).into_response();
+    }
+    if status != "created" {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "checkout_not_returnable",
+            "checkout não está aguardando retorno",
+        );
+    }
+    let updated=sqlx::query("UPDATE checkout_sessions SET status='returned', updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING *")
+        .bind(auth.workspace_id).bind(checkout_id).fetch_one(&mut *tx).await;
+    let Ok(updated) = updated else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let body = checkout_session_json(&updated, false);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::OK, Json(body)).into_response()
+}
+
 pub async fn ensure_billing_customer(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -441,7 +717,10 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         history.push(item);
     }
     let catalog_rows = match sqlx::query(
-        "SELECT * FROM plan_catalog_versions WHERE lifecycle_status <> 'draft' ORDER BY plan_key, version DESC",
+        "SELECT catalog.*, price.amount_minor AS price_amount_minor, price.currency AS price_currency
+         FROM plan_catalog_versions catalog
+         LEFT JOIN billing_test_prices price ON price.provider_price_id = catalog.provider_price_id AND price.active
+         WHERE catalog.lifecycle_status <> 'draft' ORDER BY catalog.plan_key, catalog.version DESC",
     )
     .fetch_all(&mut *tx)
     .await
@@ -451,6 +730,26 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
     };
     let billing_customer = match sqlx::query(
         "SELECT * FROM billing_customers WHERE workspace_id = $1 AND provider = 'test-local'",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let expired = sqlx::query(
+        "UPDATE checkout_sessions SET status='expired', updated_at=now()
+         WHERE workspace_id=$1 AND status IN ('created','returned') AND expires_at <= now()",
+    )
+    .bind(auth.workspace_id)
+    .execute(&mut *tx)
+    .await;
+    if expired.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let latest_checkout = match sqlx::query(
+        "SELECT * FROM checkout_sessions WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 1",
     )
     .bind(auth.workspace_id)
     .fetch_optional(&mut *tx)
@@ -471,6 +770,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             "history": history,
             "catalog": catalog,
             "billing_customer": billing_customer.as_ref().map(|row| billing_customer_json(row, false)),
+            "latest_checkout": latest_checkout.as_ref().map(|row| checkout_session_json(row, false)),
             "support": {
                 "read_access_after_cancel": true,
                 "export_included": true,

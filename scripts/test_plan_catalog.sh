@@ -124,6 +124,8 @@ assert catalog['solo']['limits']['active_projects']==3
 assert catalog['pro']['limits']['active_projects']==10
 assert catalog['pro']['limits']['concurrent_operations']==2
 assert 'model.inference' in catalog['trial']['included_tools']
+assert catalog['solo']['price']['amount_minor']==2900 and catalog['pro']['price']['amount_minor']==9900,catalog
+assert catalog['trial']['price']['amount_minor']==0,catalog['trial']
 
 # Cliente de cobrança em modo teste: único por espaço/provedor, somente dono e sem cartão.
 status,billing_denied=req('POST','/v1/account/billing-customer',{},csrf_token=False)
@@ -139,6 +141,53 @@ assert billing_count_result.returncode==0,billing_count_result.stderr
 assert billing_count_result.stdout.strip()=='1',billing_count_result.stdout
 status,account_after_billing=req('GET','/v1/account/plan',csrf_token=False)
 assert status==200 and account_after_billing['billing_customer']['id']==billing_created['id'],(status,account_after_billing.get('billing_customer'))
+
+# Checkout em modo teste: preço escolhido no servidor, idempotência concorrente, uma sessão aberta e nenhuma concessão antes do processamento.
+checkout_payload={'idempotency_key':'checkout-solo-teste','plan_key':'solo'}
+def checkout_request(payload):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('POST','/v1/account/checkout-sessions',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':csrf})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    checkout_race=list(pool.map(checkout_request,[checkout_payload,checkout_payload]))
+checkout_race_statuses=sorted(status for status,_ in checkout_race)
+assert checkout_race_statuses==[200,201],checkout_race
+checkout_created=next(body for status,body in checkout_race if status==201)
+checkout_repeat=next(body for status,body in checkout_race if status==200)
+assert checkout_repeat['id']==checkout_created['id'],checkout_race
+assert checkout_created['status']=='created' and checkout_created['amount_minor']==2900 and checkout_created['currency']=='USD',checkout_created
+assert checkout_created['plan_key']=='solo' and checkout_created['catalog_version']==1,checkout_created
+checkout_id=checkout_created['id']
+status,checkout_conflict=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-solo-teste','plan_key':'pro'})
+assert status==409 and checkout_conflict.get('error')=='checkout_idempotency_conflict',(status,checkout_conflict)
+status,checkout_busy=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-outro','plan_key':'pro'})
+assert status==409 and checkout_busy.get('error')=='checkout_in_progress',(status,checkout_busy)
+status,checkout_return=req('POST',f'/v1/account/checkout-sessions/{checkout_id}/return',{})
+assert status==200 and checkout_return['status']=='returned',(status,checkout_return)
+status,checkout_return_repeat=req('POST',f'/v1/account/checkout-sessions/{checkout_id}/return',{})
+assert status==200 and checkout_return_repeat['id']==checkout_id,(status,checkout_return_repeat)
+status,checkout_still_busy=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-outro','plan_key':'pro'})
+assert status==409 and checkout_still_busy.get('error')=='checkout_in_progress',(status,checkout_still_busy)
+status,account_checkout=req('GET','/v1/account/plan',csrf_token=False)
+assert status==200 and account_checkout['latest_checkout']['id']==checkout_id,(status,account_checkout.get('latest_checkout'))
+assert account_checkout['latest_checkout']['status']=='returned',account_checkout['latest_checkout']
+period_count_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert period_count_result.returncode==0,period_count_result.stderr
+period_count=period_count_result.stdout.strip()
+assert period_count=='0',period_count
+expiry_update=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE checkout_sessions SET expires_at=now()-interval '1 second' WHERE workspace_id='{workspace}' AND id='{checkout_id}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expiry_update.returncode==0,expiry_update.stderr
+immutable_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '{user}', true); UPDATE checkout_sessions SET amount_minor=1 WHERE workspace_id='{workspace}' AND id='{checkout_id}'; COMMIT;",check=False)
+assert immutable_update.returncode!=0 and 'imut' in immutable_update.stderr,immutable_update.stderr
+price_write=sql("UPDATE billing_test_prices SET amount_minor=1 WHERE provider_price_id='test_solo_v1'",check=False)
+assert price_write.returncode!=0 and 'permission denied' in price_write.stderr,price_write.stderr
+status,expired_return=req('POST',f'/v1/account/checkout-sessions/{checkout_id}/return',{})
+assert status==409 and expired_return.get('error')=='checkout_not_returnable',(status,expired_return)
+status,checkout_after_expiry=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-depois-expirado','plan_key':'pro'})
+assert status==201 and checkout_after_expiry['status']=='created',(status,checkout_after_expiry)
 status,body=req('POST','/v1/account/plan',{'plan_key':'pro','included_units':999999})
 assert status in (404,405), status
 
@@ -365,6 +414,17 @@ print(json.dumps({
  'catalog_plans':sorted(catalog),
  'billing_customer_unique':billing_count_result.stdout.strip()=='1',
  'billing_customer_replay':billing_repeat['id']==billing_created['id'],
+ 'checkout_amount_minor':checkout_created['amount_minor'],
+ 'checkout_repeat':checkout_repeat['id']==checkout_id,
+ 'checkout_race_statuses':checkout_race_statuses,
+ 'checkout_conflict_error':checkout_conflict.get('error'),
+ 'checkout_busy_error':checkout_busy.get('error'),
+ 'checkout_returned':checkout_return['status']=='returned',
+ 'checkout_no_usage_period':period_count=='0',
+ 'checkout_expired_return_error':expired_return.get('error'),
+ 'checkout_after_expiry_status':checkout_after_expiry['status'],
+ 'checkout_terms_immutable':immutable_update.returncode!=0,
+ 'checkout_price_read_only':price_write.returncode!=0,
  'expired_goal_id':expired_goal_id,
  'old_contract_version':after_retire['current']['catalog_version'],
  'new_period_catalog_version':int(match.group(1)),

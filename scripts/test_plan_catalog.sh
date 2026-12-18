@@ -81,7 +81,7 @@ SQL
 export PLAN_BASE="$base" OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" WORKSPACE="$workspace" USER_ID="$user"
 export EXPIRED_SESSION="$expired_session" EXPIRED_CSRF="$expired_csrf" EXPIRED_PROJECT="$expired_project" EXPIRED_WORKSPACE="$expired_workspace" EXPIRED_USER="$expired_user"
 python3 - <<'PY' >/tmp/fio-plan-catalog-result.json
-import http.client, json, os, subprocess
+import http.client, json, os, re, subprocess
 
 conn=http.client.HTTPConnection('127.0.0.1:4116')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
@@ -101,7 +101,7 @@ def need(status,expected,label):
     if status!=expected: raise SystemExit(f'{label}: esperado {expected}, observado {status}')
 
 def sql(command,user_name='fio_app',password='fio_app',check=True):
-    return subprocess.run(['psql','-h','127.0.0.1','-U',user_name,'-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',command],env={'PGPASSWORD':password},stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,check=check)
+    return subprocess.run(['psql','-At','-h','127.0.0.1','-U',user_name,'-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',command],env={'PGPASSWORD':password},stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,check=check)
 
 def workspace_sql(command,**kwargs):
     return sql(f"BEGIN; SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '{user}', true); {command}; COMMIT;",**kwargs)
@@ -146,6 +146,9 @@ assert current['contract']['limits']['included_units']==30
 assert 'model.inference' in current['contract']['included_tools']
 assert current['usage']['reserved']>0
 assert current['contract']['limits']['concurrent_operations']!=99
+assert current['contract']['conversion']['schema']=='fio-plan-conversion-v1'
+assert current['contract']['conversion']['external_costs']=='visible_never_double_debited'
+assert current['contract']['external_cost_policy']['never_double_debited'] is True
 
 # Uma segunda operação distinta é bloqueada antes de enfileirar quando já há execução ativa no limite do plano.
 workspace_sql("UPDATE model_invocations SET status='running', started_at=now() WHERE workspace_id='%s' AND id='%s'" % (workspace,first['id']))
@@ -158,6 +161,34 @@ catalog_update=sql("UPDATE plan_catalog_versions SET included_units=31 WHERE pla
 assert catalog_update.returncode!=0 and 'imutáveis' in catalog_update.stderr, catalog_update.stderr
 contract_update=workspace_sql("UPDATE usage_periods SET contract=contract || '{\"included_units\":999999}'::jsonb WHERE workspace_id='%s'" % workspace,check=False)
 assert contract_update.returncode!=0 and 'imutável' in contract_update.stderr, contract_update.stderr
+
+# O papel da aplicação lê, mas não escreve o catálogo comercial.
+catalog_insert=sql("INSERT INTO plan_catalog_versions (plan_key, version, display_name, lifecycle_status, currency, periodicity, provider_price_id, active_projects, concurrent_operations, included_units, execution_minutes, media_retention_days, message_units, integration_units, included_tools, conversion) VALUES ('trial', 99, 'Bypass', 'active', 'USD', 'once', 'bypass', 99, 99, 999999, 999999, 365, 999, 99, '[]'::jsonb, '{}'::jsonb)",check=False)
+assert catalog_insert.returncode!=0 and 'permission denied' in catalog_insert.stderr, catalog_insert.stderr
+
+# Versão antiga permanece no contrato já copiado; versão nova vale somente para períodos iniciados depois.
+version_change=sql("""BEGIN;
+UPDATE plan_catalog_versions SET lifecycle_status='retired' WHERE plan_key='trial' AND version=1;
+INSERT INTO plan_catalog_versions (plan_key, version, display_name, lifecycle_status, currency, periodicity, provider_price_id, active_projects, concurrent_operations, included_units, execution_minutes, media_retention_days, message_units, integration_units, included_tools, conversion) VALUES ('trial', 2, 'Avaliação controlada v2', 'active', 'USD', 'once', 'test_trial_v2', 2, 1, 45, 45, 7, 5, 2, '[\"model.inference\", \"project.read\", \"evidence.read\"]'::jsonb, '{\"schema\":\"fio-plan-conversion-v2\",\"credits_per_execution_minute\":1,\"rounding\":\"per_operation_ceiling\",\"external_costs\":\"visible_never_double_debited\"}'::jsonb);
+COMMIT;""",user_name='fio_migrator',password='fio_migrator')
+assert version_change.returncode==0, version_change.stderr
+status,after_retire=req('GET','/v1/account/plan',csrf_token=False); need(status,200,'contrato antigo após nova versão')
+assert after_retire['current']['catalog_version']==1
+assert after_retire['current']['contract']['limits']['included_units']==30
+assert after_retire['current']['contract']['conversion']['schema']=='fio-plan-conversion-v1'
+reverse_transition=sql("UPDATE plan_catalog_versions SET lifecycle_status='active' WHERE plan_key='trial' AND version=1",user_name='fio_migrator',password='fio_migrator',check=False)
+assert reverse_transition.returncode!=0 and 'transição' in reverse_transition.stderr, reverse_transition.stderr
+versioning_workspace='fafafafa-fafa-fafa-fafa-fafafafafafa'
+inserted_period=sql(f"""BEGIN;
+SELECT set_config('app.workspace_id', '{versioning_workspace}', true), set_config('app.user_id', '{user}', true);
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
+VALUES ('{versioning_workspace}', CURRENT_DATE, CURRENT_DATE + 30, 45, 'USD');
+COMMIT;""")
+assert inserted_period.returncode==0, inserted_period.stderr
+provisioned=sql(f"""SELECT set_config('app.workspace_id', '{versioning_workspace}', false), set_config('app.user_id', '{user}', false);
+SELECT catalog_version::text || ':' || (contract->'limits'->>'included_units') || ':' || (contract->'conversion'->>'schema') FROM usage_periods WHERE workspace_id='{versioning_workspace}';""")
+match=re.search(r'(?m)^(\d+):(\d+):(fio-plan-conversion-v\d+)$',provisioned.stdout)
+assert match and match.groups()==('2','45','fio-plan-conversion-v2'), (provisioned.stdout,provisioned.stderr)
 
 # Quando a operação anterior sai do estado ativo, outra inferência pode ser admitida sem trocar de plano.
 workspace_sql("UPDATE model_invocations SET status='failed', finished_at=now() WHERE workspace_id='%s' AND id='%s'" % (workspace,first['id']))
@@ -219,6 +250,9 @@ print(json.dumps({
  'read_only_cost_error':denied_cost['error'],
  'catalog_plans':sorted(catalog),
  'expired_goal_id':expired_goal_id,
+ 'old_contract_version':after_retire['current']['catalog_version'],
+ 'new_period_catalog_version':int(match.group(1)),
+ 'new_period_included_units':int(match.group(2)),
 },indent=2,ensure_ascii=False))
 PY
 

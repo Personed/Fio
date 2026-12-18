@@ -314,6 +314,12 @@ async fn openapi() -> Json<serde_json::Value> {
                     "responses": { "200": { "description": "Assinatura e catálogo" }, "401": { "description": "Sessão inválida" } }
                 }
             },
+            "/v1/account/trial-invitations/accept": {
+                "post": {
+                    "summary": "Consome convite trial controlado sem criar cobrança ou renovação automática",
+                    "responses": { "200": { "description": "Avaliação ativada ou repetida" }, "400": { "description": "Token malformado" }, "401": { "description": "Sessão inválida" }, "403": { "description": "CSRF ou convite inválido/expirado" }, "409": { "description": "Convite consumido, versão retirada ou espaço já com período" } }
+                }
+            },
             "/v1/goals/{goal_id}/costs": {
                 "get": { "summary": "Mostra limite do período, teto do objetivo, reservas e lançamentos", "responses": { "200": { "description": "Custos e saldos" }, "404": { "description": "Objetivo ausente" } } }
             },
@@ -525,6 +531,10 @@ fn app(state: AppState) -> Router {
         .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
         .route("/v1/account/plan", get(subscriptions::account_plan))
+        .route(
+            "/v1/account/trial-invitations/accept",
+            post(subscriptions::accept_trial_invitation),
+        )
         .route("/v1/goals/{goal_id}/costs", get(costs::goal_costs))
         .route(
             "/v1/goals/{goal_id}/plans",

@@ -1,5 +1,7 @@
 # ADR 0012: duração da avaliação trial
 
+> Estado: a duração de 7 dias permanece vigente; a concessão preguiçosa descrita como etapa temporária foi substituída pelo [ADR 0013](0013-ativacao-trial-por-convite.md).
+
 ## Contexto
 
 As hipóteses comerciais documentam avaliação sem renovação que encerra em 7 dias. A implementação inicial preguiçosa criava um período mensal começado no primeiro dia do mês, o que alongava a avaliação e tornava a cópia do contrato incoerente com a hipótese.

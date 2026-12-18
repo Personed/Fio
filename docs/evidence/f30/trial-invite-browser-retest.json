@@ -1,0 +1,46 @@
+{
+  "reteste": "copy explicita 7 dias na ativacao trial por convite",
+  "resultado": "passou",
+  "antes_envio": {
+    "length": 64,
+    "type": "password",
+    "buttonEnabled": true
+  },
+  "ativacao_copy": {
+    "exactCopy": true,
+    "contains7Dias": true,
+    "formExists": false,
+    "visible": true,
+    "rect": {
+      "top": 183.390625,
+      "bottom": 232.984375,
+      "left": 824,
+      "right": 1240
+    },
+    "scrollY": 0,
+    "rawTokenVisible": false
+  },
+  "desktop_apos_reload": {
+    "exactCopy": true,
+    "clientWidth": 1265,
+    "scrollWidth": 1265,
+    "scrollX": 0,
+    "overflowingCount": 0
+  },
+  "mobile_360": {
+    "contains7Dias": true,
+    "exactCopy": true,
+    "clientWidth": 360,
+    "innerWidth": 360,
+    "scrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0
+  },
+  "console": "total=6 critical=0\n[]",
+  "banco": [
+    "trial|v1|2026-12-18|2026-12-25|7d|trialing",
+    "consumed=1"
+  ]
+}

@@ -90,6 +90,16 @@ pub async fn exchange_github_code(
                 login: "fio-other-user".into(),
                 display_name: "Outro usuário de teste".into(),
             }),
+            "test-github-user-race-a" => Ok(GithubIdentity {
+                external_id: "1003".into(),
+                login: "fio-race-user-a".into(),
+                display_name: "Usuário de disputa A".into(),
+            }),
+            "test-github-user-race-b" => Ok(GithubIdentity {
+                external_id: "1004".into(),
+                login: "fio-race-user-b".into(),
+                display_name: "Usuário de disputa B".into(),
+            }),
             _ => Err(AuthError::InvalidProviderResponse),
         };
     }

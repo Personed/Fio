@@ -10,7 +10,7 @@ Escopo comprovado nesta fatia, em PostgreSQL real e modo de teste:
 - período vencido não renova silenciosamente nem enfileira custo, mas permanece no histórico/exportação;
 - estado `read_only` mantém leitura e bloqueia inferência e reserva manual de custo antes do efeito;
 - papel da aplicação sem escrita no catálogo; trial v1 retirada/v2 ativa não reescreve contrato antigo, enquanto período criado depois usa v2;
-- trial criado na primeira concessão começa no dia corrente e termina exatamente 7 dias depois, sem renovação silenciosa;
+- operação onerosa sem convite não cria avaliação; convite trial válido cria período de 7 dias, repetição no mesmo espaço é reconciliada, reuso cruzado/versão retirada é conflito, convite expirado é recusado e o papel da aplicação não emite convites;
 - worker Firecracker/KVM reverifica o contrato antes da execução e falha antes de criar microVM/custo quando o período vira somente leitura;
 - com duas vagas técnicas livres, o plano trial manteve apenas uma execução running; a segunda voltou à fila sem custo e foi processada depois.
 
@@ -22,7 +22,7 @@ Arquivos:
 
 Limitações explícitas:
 
-- ainda não há avaliação por convite, checkout, webhook/renovação comercial auditada, upgrade/downgrade, portal/ações comerciais nem cotas operacionais específicas de mídia/mensagens/integrações;
+- ainda não há emissão administrativa auditada, checkout, webhook/renovação comercial auditada, upgrade/downgrade, portal/ações comerciais nem cotas operacionais específicas de mídia/mensagens/integrações;
 - os identificadores de provedor são sintéticos e nenhum preço real foi anunciado/cobrado;
 - a contagem de simultaneidade considera execução running, não trabalho apenas pendente na fila;
 - F30 permanece aberta.
@@ -40,3 +40,7 @@ Limitações explícitas:
 ## Escolha explícita da franquia
 
 `project-choice-browser.json` e `project-choice-browser-retest.json` consolidam duas rodadas adversariais em navegador real. A primeira encontrou erro de franquia cheia fora da área visível; a implementação foi corrigida para renderizar o `role=alert` dentro do cartão. A segunda confirmou visibilidade sem rolagem, remoção com confirmação/cancelamento, inclusão após vaga livre, persistência após reload/sync, desktop, 360 px e console sem erro crítico. `./scripts/test_plan_projects.sh` também cobre capacidade cheia, liberação idempotente, disputa simultânea beta/delta com exatamente uma inclusão, troca de autorização para novos objetivos e conflito de chave.
+
+## Ativação trial por convite
+
+`trial-invite-browser.json` e `trial-invite-browser-retest.json` consolidam navegador real em espaços sintéticos. A primeira rodada cobriu formulário somente sem histórico, token mascarado, erro local visível, ativação/reload, repetição idempotente, reuso recusado no segundo espaço, autenticação/CSRF, desktop, 360 px e console. Ela apontou ambiguidade porque o intervalo mostrava 7 dias sem texto literal; a correção passou no reteste com `Avaliação controlada v1 · avaliação · 7 dias · até 25/12/2026`. O token bruto não aparece nos artefatos.

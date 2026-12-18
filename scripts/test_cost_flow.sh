@@ -62,6 +62,9 @@ INSERT INTO installations (workspace_id, id, provider, external_id, status)
 VALUES ('$workspace', '$installation', 'github', 'instalacao-custos', 'active');
 INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
 VALUES ('$workspace', '$project', '$installation', 'repo-custos', 'octo-org/custos', 'ready', 'active');
+-- Fixture comercial sintética para o teste de custos; não é ativação de trial por convite.
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
+VALUES ('$workspace', CURRENT_DATE, (CURRENT_DATE + 7)::date, 100, 'USD');
 COMMIT;
 SQL
 
@@ -237,6 +240,16 @@ fi
 grep -qi "imut" /tmp/fio-cost-immutable.err
 
 login test-github-user-other
+curl -sS -o /tmp/fio-cost-body -H "Cookie: fio_session=$session_cookie" "$base/v1/auth/session"
+other_workspace=$(json_field workspace_id)
+other_user=$(json_field user_id)
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_cost_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$other_workspace', true), set_config('app.user_id', '$other_user', true);
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
+VALUES ('$other_workspace', CURRENT_DATE, (CURRENT_DATE + 7)::date, 100, 'USD');
+COMMIT;
+SQL
 other_status=$(curl -sS -o /tmp/fio-cost-body -w '%{http_code}' \
   -H "Cookie: fio_session=$session_cookie" \
   "$base/v1/goals/$goal_id/costs")

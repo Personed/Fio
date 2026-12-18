@@ -78,10 +78,16 @@ VALUES ('$expired_workspace', '$expired_project', '$expired_installation', 'repo
 COMMIT;
 SQL
 
+login test-github-user-race-a
+race_a_session="$session_cookie"; race_a_csrf="$csrf_cookie"
+login test-github-user-race-b
+race_b_session="$session_cookie"; race_b_csrf="$csrf_cookie"
+
 export PLAN_BASE="$base" OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" WORKSPACE="$workspace" USER_ID="$user"
 export EXPIRED_SESSION="$expired_session" EXPIRED_CSRF="$expired_csrf" EXPIRED_PROJECT="$expired_project" EXPIRED_WORKSPACE="$expired_workspace" EXPIRED_USER="$expired_user"
+export RACE_A_SESSION="$race_a_session" RACE_A_CSRF="$race_a_csrf" RACE_B_SESSION="$race_b_session" RACE_B_CSRF="$race_b_csrf"
 python3 - <<'PY' >/tmp/fio-plan-catalog-result.json
-import http.client, json, os, re, subprocess
+import concurrent.futures,hashlib,http.client, json, os, re, subprocess
 
 conn=http.client.HTTPConnection('127.0.0.1:4116')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
@@ -131,8 +137,68 @@ status,body=req('POST','/v1/goals',goal); need(status,201,'criar objetivo')
 goal_id=body['id']
 path=f'/v1/goals/{goal_id}/model-invocations'
 
-# Parâmetros do cliente tentando escolher Pro são ignorados; o contrato trial aplicado permanece.
+# Sem convite consumido, a primeira operação onerosa não cria avaliação automaticamente.
 first_payload={'idempotency_key':'plano-inferencia-1','selected_model':'modelo-teste-v1','plan_key':'pro','included_units':999999,'concurrent_operations':99}
+status,pre_activation=req('POST',path,first_payload)
+assert status==403,(status,pre_activation)
+pre_activation_status=status
+
+def insert_invite(invite_id,token,suffix,expires_sql):
+    token_hash=hashlib.sha256(token.encode()).hexdigest()
+    result=sql(f"""INSERT INTO plan_activation_invites (id, token_hash, plan_key, catalog_version, period_days, expires_at_unix, created_by)
+    SELECT '{invite_id}', decode('{token_hash}', 'hex'), plan_key, version, 7, {expires_sql}, 'operador-sintetico-{suffix}'
+    FROM plan_catalog_versions WHERE plan_key='trial' AND lifecycle_status='active' ORDER BY version DESC LIMIT 1""",user_name='fio_migrator',password='fio_migrator')
+    assert result.returncode==0,result.stderr
+
+# Convite trial controlado: operador cria apenas hash; token inválido falha; token real é de uso único por espaço.
+invite_token='a'*64
+invite_id='abababab-abab-abab-abab-ababababab01'
+invite_hash=hashlib.sha256(invite_token.encode()).hexdigest()
+invite_insert=sql(f"""INSERT INTO plan_activation_invites (id, token_hash, plan_key, catalog_version, period_days, expires_at_unix, created_by)
+SELECT '{invite_id}', decode('{invite_hash}', 'hex'), plan_key, version, 7, CAST(EXTRACT(EPOCH FROM now() + interval '1 day') AS bigint), 'operador-sintetico'
+FROM plan_catalog_versions WHERE plan_key='trial' AND lifecycle_status='active' ORDER BY version DESC LIMIT 1""",user_name='fio_migrator',password='fio_migrator',check=False)
+assert invite_insert.returncode==0,invite_insert.stderr
+status,invalid_invite=req('POST','/v1/account/trial-invitations/accept',{'token':'b'*64})
+assert status in (403,404),(status,invalid_invite)
+status,accepted=req('POST','/v1/account/trial-invitations/accept',{'token':invite_token})
+assert status==200,(status,accepted)
+assert accepted['plan_key']=='trial' and accepted['period_days']==7,accepted
+assert accepted['idempotent_replay'] is False,accepted
+status,replay_invite=req('POST','/v1/account/trial-invitations/accept',{'token':invite_token})
+assert status==200 and replay_invite['idempotent_replay'] is True,(status,replay_invite)
+direct_invite=sql("INSERT INTO plan_activation_invites (id, token_hash, plan_key, catalog_version, period_days, expires_at_unix, created_by) VALUES ('abababab-abab-abab-abab-ababababab99', decode('00','hex'), 'trial', 1, 7, 1, 'bypass')",check=False)
+assert direct_invite.returncode!=0 and 'permission denied' in direct_invite.stderr,direct_invite.stderr
+
+# O mesmo convite disputado simultaneamente por dois espaços é consumido uma única vez.
+race_token='f'*64
+insert_invite('abababab-abab-abab-abab-ababababab04',race_token,'disputa',"CAST(EXTRACT(EPOCH FROM now() + interval '1 day') AS bigint)")
+def request_as(session,csrf_token,path,payload):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('POST',path,body=json.dumps(payload),headers={'content-type':'application/json','cookie':f'fio_session={session}; fio_csrf={csrf_token}','x-fio-csrf':csrf_token})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+race_credentials=[('a',os.environ['RACE_A_SESSION'],os.environ['RACE_A_CSRF']),('b',os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'])]
+def compete_invite(item):
+    label,session,csrf_token=item
+    status,body=request_as(session,csrf_token,'/v1/account/trial-invitations/accept',{'token':race_token})
+    return label,status,body
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    race_results=dict((label,(status,body)) for label,status,body in pool.map(compete_invite,race_credentials))
+race_statuses=sorted((race_results['a'][0],race_results['b'][0]))
+assert race_statuses==[200,409],race_results
+loser_error=(race_results['a'][1] if race_results['a'][0]==409 else race_results['b'][1]).get('error')
+assert loser_error=='invite_already_used',race_results
+winner_label='a' if race_results['a'][0]==200 else 'b'
+winner_session,winner_csrf=(os.environ['RACE_A_SESSION'],os.environ['RACE_A_CSRF']) if winner_label=='a' else (os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'])
+status,winner_replay=request_as(winner_session,winner_csrf,'/v1/account/trial-invitations/accept',{'token':race_token})
+assert status==200 and winner_replay['idempotent_replay'] is True,(status,winner_replay)
+race_workspace=sql("SELECT consumed_workspace_id FROM plan_activation_invites WHERE id='abababab-abab-abab-abab-ababababab04'",user_name='fio_migrator',password='fio_migrator').stdout.strip().splitlines()[-1]
+race_count=sql(f"SELECT set_config('app.workspace_id', '{race_workspace}', false); SELECT count(*) FROM usage_periods WHERE provider_subscription_id='trial-invite:abababab-abab-abab-abab-ababababab04'")
+assert race_count.stdout.strip().splitlines()[-1]=='1',race_count.stdout
+
+# Parâmetros do cliente tentando escolher Pro são ignorados; o contrato trial aplicado permanece.
 status,first=req('POST',path,first_payload); need(status,201,'primeira inferência trial')
 assert first['status']=='pending'
 status,account=req('GET','/v1/account/plan',csrf_token=False); need(status,200,'conta após inferência')
@@ -167,6 +233,12 @@ assert contract_update.returncode!=0 and 'imutável' in contract_update.stderr, 
 # O papel da aplicação lê, mas não escreve o catálogo comercial.
 catalog_insert=sql("INSERT INTO plan_catalog_versions (plan_key, version, display_name, lifecycle_status, currency, periodicity, provider_price_id, active_projects, concurrent_operations, included_units, execution_minutes, media_retention_days, message_units, integration_units, included_tools, conversion) VALUES ('trial', 99, 'Bypass', 'active', 'USD', 'once', 'bypass', 99, 99, 999999, 999999, 365, 999, 99, '[]'::jsonb, '{}'::jsonb)",check=False)
 assert catalog_insert.returncode!=0 and 'permission denied' in catalog_insert.stderr, catalog_insert.stderr
+
+# Convites expirado e preso à versão antiga são emitidos antes da retirada para provar recusa sem consumo indevido.
+expired_invite_token='d'*64
+insert_invite('abababab-abab-abab-abab-ababababab02',expired_invite_token,'expirado','1')
+retired_invite_token='c'*64
+insert_invite('abababab-abab-abab-abab-ababababab03',retired_invite_token,'versao-retirada',"CAST(EXTRACT(EPOCH FROM now() + interval '1 day') AS bigint)")
 
 # Versão antiga permanece no contrato já copiado; versão nova vale somente para períodos iniciados depois.
 version_change=sql("""BEGIN;
@@ -232,6 +304,16 @@ expired_goal['idempotency_key']='goal-plan-expired'
 expired_goal['project_id']=expired_project
 status,body=expired_req('POST','/v1/goals',expired_goal); need(status,201,'objetivo de período vencido')
 expired_goal_id=body['id']
+status,no_invite=expired_req('POST',f'/v1/goals/{expired_goal_id}/model-invocations',{'idempotency_key':'no-invite-inference','selected_model':'modelo-teste-v1'})
+assert status==403,(status,no_invite)
+status,reuse_invite=expired_req('POST','/v1/account/trial-invitations/accept',{'token':invite_token})
+assert status==409,(status,reuse_invite)
+status,expired_invite_denied=expired_req('POST','/v1/account/trial-invitations/accept',{'token':expired_invite_token})
+assert status==403 and expired_invite_denied.get('error')=='invite_expired',(status,expired_invite_denied)
+status,retired_invite_denied=expired_req('POST','/v1/account/trial-invitations/accept',{'token':retired_invite_token})
+assert status==409 and retired_invite_denied.get('error')=='invite_catalog_retired',(status,retired_invite_denied)
+no_consumption=sql(f"SELECT count(*) FROM usage_periods WHERE workspace_id='{expired_workspace}'",check=True)
+assert no_consumption.stdout.strip().splitlines()[-1]=='0',no_consumption.stdout
 expired_sql("INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency) VALUES ('%s', CURRENT_DATE - 10, CURRENT_DATE - 3, 30, 'USD')" % expired_workspace)
 status,expired_denied=expired_req('POST',f'/v1/goals/{expired_goal_id}/model-invocations',{'idempotency_key':'expired-inference','selected_model':'modelo-teste-v1'})
 assert status==403, (status,expired_denied)
@@ -256,6 +338,12 @@ print(json.dumps({
  'new_period_catalog_version':int(match.group(1)),
  'new_period_included_units':int(match.group(2)),
  'trial_period_days':int(trial_duration.stdout.strip().splitlines()[-1].split(':')[1]),
+ 'pre_activation_status':pre_activation_status,
+ 'invite_replay':replay_invite['idempotent_replay'],
+ 'expired_invite_error':expired_invite_denied.get('error'),
+ 'retired_invite_error':retired_invite_denied.get('error'),
+ 'invite_race_statuses':race_statuses,
+ 'invite_race_winner':winner_label,
 },indent=2,ensure_ascii=False))
 PY
 

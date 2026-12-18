@@ -76,26 +76,8 @@ pub(crate) async fn begin_cost_tx<'a>(
 pub(crate) async fn lock_current_period(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
-    default_limit: i64,
+    _default_limit: i64,
 ) -> Result<(chrono::NaiveDate, i64, String), StatusCode> {
-    sqlx::query(
-        "INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
-         SELECT
-           $1,
-           CURRENT_DATE,
-           (CURRENT_DATE + 7)::date,
-           $2,
-           'USD'
-         WHERE NOT EXISTS (
-           SELECT 1 FROM usage_periods WHERE workspace_id = $1
-         )
-         ON CONFLICT (workspace_id, period_start) DO NOTHING",
-    )
-    .bind(workspace_id)
-    .bind(default_limit)
-    .execute(&mut **tx)
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let row = sqlx::query(
         "SELECT period_start, limit_amount, currency
          FROM usage_periods

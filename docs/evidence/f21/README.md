@@ -29,6 +29,7 @@ Os fixtures de plano usados para provar o limite simultâneo foram inseridos dir
 - `mobile-360-sem-overflow.webp` e `mobile-360.json`: sem overflow horizontal em 360 px após correção.
 - `foco-teclado.webp`, `tema-escuro.webp`, `xss-check.json`, `ui-console.txt`: foco, tema escuro, XSS como texto e console sem erro crítico.
 - `ui-reteste.mp4`: gravação comprimida do reteste em navegador real após as correções de formulário e overflow.
+- `ui-reteste-animado.webp`: versão animada curta usada como evidência visual no PR.
 
 ## Limitações que permanecem em F21
 

@@ -1,0 +1,4 @@
+V29 sintético em duas sessões independentes de navegador dentro de microVM Firecracker/KVM.
+Base e candidata restauram o documento inicial R$ 850/prazo 2026-02-10.
+A candidata persiste R$ 920 offline, reconecta duas vezes com uma mutação efetiva, mescla campos distintos e resolve o mesmo campo somente por escolha explícita.
+A base legacy serve como teste negativo por critério. Nenhum dado real ou privado foi usado.

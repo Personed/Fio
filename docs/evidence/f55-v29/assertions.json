@@ -1,0 +1,105 @@
+{
+  "schema": "fio-v29-offline-assertions-v1",
+  "classification": "functional_pass",
+  "environment": {
+    "runner": "firecracker_kvm_project_microvm",
+    "network_control": "playwright_route_abort_fulfill_sem_rede_externa",
+    "clock_control": "playwright_clock_install",
+    "independent_verification": "estado_mutation_log_do_servidor_sintetico_no_proprio_teste",
+    "external_network": false
+  },
+  "versions": {
+    "node": "v22.12.0",
+    "playwright_core": "1.66.1",
+    "chrome_headless_shell": "161.0.8219.4"
+  },
+  "state_reset_between_base_candidate": true,
+  "two_independent_browser_contexts": true,
+  "video_validation": {
+    "ffmpeg_probe": true,
+    "candidate_retries": 0,
+    "invalid_video_evidence": false
+  },
+  "manifests": {
+    "base": {
+      "revision": "base-legacy-sintetica-v1",
+      "manifest_digest": "4dbdaf57cf4c5f658e1a50c437e45d98bc595b5390f7b95b6b211de669b23c64",
+      "result": "negative_control"
+    },
+    "candidate": {
+      "revision": "candidate-offline-sintetica-v1",
+      "manifest_digest": "53cecc241151bd4ce3ded381aa2586d6d3c79173bf3d645a5f1ad7fdafe2f333",
+      "result": "passed"
+    }
+  },
+  "criteria": {
+    "C1": {
+      "description": "Editar R$ 850 para R$ 920 offline, fechar e reabrir ainda sem rede",
+      "candidate_passed": true,
+      "result": "passed",
+      "proof_status": "proof_present",
+      "negative_result": "functional_failure_detected",
+      "negative_detected": true,
+      "candidate_observed": 920,
+      "base_observed": 850
+    },
+    "C2": {
+      "description": "Reconectar duas vezes e observar uma única alteração efetiva no servidor",
+      "candidate_passed": true,
+      "result": "passed",
+      "proof_status": "proof_present",
+      "negative_result": "functional_failure_detected",
+      "negative_detected": true,
+      "candidate_mutations": 1,
+      "base_mutations": 2,
+      "candidate_requests": 1,
+      "base_requests": 2
+    },
+    "C3": {
+      "description": "Editar valor e prazo em sessões independentes e convergir para ambos",
+      "candidate_passed": true,
+      "result": "passed",
+      "proof_status": "proof_present",
+      "negative_result": "functional_failure_detected",
+      "negative_detected": true,
+      "candidate_server": {
+        "value": 920,
+        "deadline": "2026-03-15",
+        "revision": 3
+      },
+      "base_server": {
+        "value": 920,
+        "deadline": "2026-02-10",
+        "revision": 3
+      }
+    },
+    "C4": {
+      "description": "Disputar o mesmo campo e respeitar escolha explícita nas duas sessões",
+      "candidate_passed": true,
+      "result": "passed",
+      "proof_status": "proof_present",
+      "negative_result": "functional_failure_detected",
+      "negative_detected": true,
+      "candidate_final": 975,
+      "base_conflict_visible": false,
+      "candidate_resolutions": 1
+    }
+  },
+  "artifacts": {
+    "videos": [
+      "candidate-conflict-a.webm",
+      "candidate-distinct-a.webm"
+    ],
+    "screenshots": [
+      "base-final.png",
+      "candidate-c1-reopen.png",
+      "candidate-c2-reconnected.png",
+      "candidate-conflict-choice.png",
+      "candidate-distinct-a.png",
+      "candidate-distinct-b.png",
+      "candidate-final-a.png",
+      "candidate-final-b.png"
+    ]
+  },
+  "limitation": "aplicativo e servidor são sintéticos; a interceptação de rota controla rede sem usar TCP externo"
+}

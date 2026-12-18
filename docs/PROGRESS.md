@@ -318,7 +318,7 @@ No último estado observado, os PRs #66–#110 estavam abertos na pilha; o PR #9
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.
@@ -366,3 +366,11 @@ Implementado em `9bdfdcd`; CI verde (`verify` job 155335372998): falha de pagame
 Evidência: `./scripts/test_plan_catalog.sh` passou com falha, replay, repetição, divergências, recuperação única e regressão completa `just check`/`just test`/`just e2e`. Navegador real validou pagamento pendente sem renovação agendada, recuperação para ativa, renovação agendada, foco de teclado, desktop/360px e console limpo. Evidência em `docs/evidence/f31/payment-failure-browser.json`; decisão em `docs/adr/0023-falha-pagamento-assinatura-teste.md`.
 
 Continuam abertos portal externo/cliente correto, upgrade/downgrade/conversão de trial, conciliação financeira, provedor real e enforcement de minutos/créditos. Não fechar #31/#32.
+
+### F31 · [#32](https://github.com/Personed/Fio/issues/32) · PR [#115](https://github.com/Personed/Fio/pull/115)
+
+Implementado em `d7535cc`; CI verde (`verify` job 155364440112): portal de cobrança em modo teste vinculado ao cliente correto. O dono cria sessão curta na Conta; token aleatório de 256 bits aparece uma vez e o banco grava só SHA-256 em índice de roteamento. O portal público resolve exclusivamente o cliente persistido, ignora espaço/cliente forjado, expira em 20 minutos, pode ser revogado e não armazena cartão. Mostra plano/valor/estado/períodos e cancela renovação pela mesma rotina auditada da Conta. Expiração/revogação retorna estado indisponível sem erro crítico no console.
+
+Evidência: `./scripts/test_plan_catalog.sh` passou com token claro ausente, imutabilidade, inválido/expirado/revogado, cancelamento `portal_user_requested_test_mode`, replay, payload forjado sem alterar outro cliente e regressão completa `just check`/`just test`/`just e2e`. Navegador real validou preparo/abertura, teclado/foco, manter sem mutação, cancelamento, revogação sem dados, desktop/360px e console limpo. Evidências em `docs/evidence/f31/billing-portal-browser.json` e `billing-portal-expiry-retest.json`; decisão em `docs/adr/0024-portal-cobranca-teste.md`.
+
+Continuam abertos upgrade/downgrade/conversão de trial, conciliação financeira, provedor real e enforcement de minutos/créditos. Não fechar #31/#32.

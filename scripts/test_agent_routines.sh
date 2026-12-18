@@ -1,0 +1,352 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+psql_bin="$(command -v psql || true)"
+[[ -n "$psql_bin" ]] || { echo "psql não encontrado" >&2; exit 1; }
+./scripts/dev_postgres.sh >/dev/null
+cargo build -q -p fio-server
+sudo -n -u postgres "$psql_bin" -d postgres -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<'SQL' || true
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE datname = 'fio_agent_routine_test' AND pid <> pg_backend_pid();
+DROP DATABASE IF EXISTS fio_agent_routine_test;
+CREATE DATABASE fio_agent_routine_test OWNER fio_migrator;
+SQL
+
+bind=127.0.0.1:4117
+base="http://${bind}"
+server_pid=""
+start_server() {
+  DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_agent_routine_test \
+  MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_agent_routine_test \
+  FIO_BIND="$bind" \
+  FIO_AUTH_TEST_MODE=true \
+  FIO_GITHUB_TEST_MODE=true \
+  target/debug/fio-server >/tmp/fio-routine-server.log 2>&1 &
+  server_pid=$!
+  local ok=0
+  for attempt in $(seq 1 150); do
+    if curl -fsS "$base/health/ready" >/dev/null 2>&1; then ok=1; break; fi
+    sleep 0.2
+  done
+  if [[ "$ok" != 1 ]]; then cat /tmp/fio-routine-server.log >&2; exit 1; fi
+}
+stop_server() {
+  if [[ -n "$server_pid" ]]; then kill "$server_pid" >/dev/null 2>&1 || true; wait "$server_pid" >/dev/null 2>&1 || true; server_pid=""; fi
+}
+trap stop_server EXIT
+start_server
+
+header_value() { tr -d '\r' < "$1" | sed -n "s/^$2: //p" | head -1; }
+login() {
+  local code="$1" prefix="$2"
+  curl -sS -D "/tmp/fio-routine-${prefix}-start-headers" -o /dev/null "$base/v1/auth/github/start"
+  local location state
+  location=$(header_value "/tmp/fio-routine-${prefix}-start-headers" location)
+  state=$(printf '%s' "$location" | sed -n 's/.*state=\([0-9a-fA-F-]\+\).*/\1/p')
+  [[ -n "$state" ]]
+  curl -sS -D "/tmp/fio-routine-${prefix}-headers" -o /dev/null \
+    -H "Cookie: fio_auth_state=$state" \
+    "$base/v1/auth/github/callback?code=$code&state=$state"
+  eval "${prefix}_session=$(tr -d '\r' < "/tmp/fio-routine-${prefix}-headers" | sed -n 's/^set-cookie: fio_session=\([^;]*\).*/\1/p' | head -1)"
+  eval "${prefix}_csrf=$(tr -d '\r' < "/tmp/fio-routine-${prefix}-headers" | sed -n 's/^set-cookie: fio_csrf=\([^;]*\).*/\1/p' | head -1)"
+}
+api() {
+  local method="$1" path="$2" payload="$3" out="$4"
+  curl -sS -o "$out" -w '%{http_code}' \
+    -X "$method" -H 'content-type: application/json' \
+    -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" \
+    ${payload:+-d "$payload"} "$base$path"
+}
+api_get() {
+  local path="$1" out="$2"
+  curl -sS -o "$out" -w '%{http_code}' -H "Cookie: fio_session=$owner_session" "$base$path"
+}
+api_other_get() {
+  local path="$1" out="$2"
+  curl -sS -o "$out" -w '%{http_code}' -H "Cookie: fio_session=$other_session" "$base$path"
+}
+db_at_workspace() {
+  PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_agent_routine_test -v ON_ERROR_STOP=1 -Atc \
+    "SELECT set_config('app.workspace_id', '$workspace', false), set_config('app.user_id', '$user', false); $1" | tail -1
+}
+json_field() { python3 - "$1" "$2" <<'PY'
+import json,sys
+value=json.load(open(sys.argv[1]))
+for part in sys.argv[2].split('.'):
+    value=value[int(part)] if part.isdigit() else value[part]
+print('' if value is None else value)
+PY
+}
+
+login test-github-user owner
+curl -sS -o /tmp/fio-routine-session.json -H "Cookie: fio_session=$owner_session" "$base/v1/auth/session"
+workspace=$(json_field /tmp/fio-routine-session.json workspace_id)
+user=$(json_field /tmp/fio-routine-session.json user_id)
+login test-github-user-other other
+
+installation=dddddddd-dddd-dddd-dddd-dddddddddddd
+project_a=11111111-1111-1111-1111-111111111111
+project_b=22222222-2222-2222-2222-222222222222
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_agent_routine_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+INSERT INTO installations (workspace_id, id, provider, external_id, status)
+VALUES ('$workspace', '$installation', 'github', '992001', 'active');
+INSERT INTO installation_provider_index (provider, external_id, workspace_id, installation_id)
+VALUES ('github', '992001', '$workspace', '$installation');
+INSERT INTO installation_repositories (workspace_id, installation_id, external_id, owner_login, name, full_name, default_branch)
+VALUES
+ ('$workspace', '$installation', '9201', 'octo-org', 'alpha', 'octo-org/alpha', 'main'),
+ ('$workspace', '$installation', '9202', 'octo-org', 'beta', 'octo-org/beta', 'main');
+INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status, head_sha)
+VALUES
+ ('$workspace', '$project_a', '$installation', '9201', 'octo-org/alpha', 'ready', 'active', 'head-alpha-1'),
+ ('$workspace', '$project_b', '$installation', '9202', 'octo-org/beta', 'ready', 'active', 'head-beta-1');
+COMMIT;
+SQL
+
+create_goal() {
+  local outfile="$1" idem="$2" title="$3" project="$4" priority="$5"
+  python3 - "$idem" "$title" "$project" "$priority" <<'PY' >/tmp/fio-routine-goal-payload.json
+import json,sys
+print(json.dumps({
+ 'idempotency_key':sys.argv[1], 'title':sys.argv[2], 'action':'acompanhar rotina sintética',
+ 'success_condition':'notificação única e retomada sem modelo', 'project_id':sys.argv[3],
+ 'priority':int(sys.argv[4]), 'budget_amount':5, 'budget_currency':'USD',
+ 'criteria':[{'key':'rotina','description':'critério sintético de rotina','required':True,'expected_proof':{'kind':'check'},'review_policy':'standard'}]
+}))
+PY
+  local status
+  status=$(api POST "/v1/goals" "$(cat /tmp/fio-routine-goal-payload.json)" "$outfile")
+  [[ "$status" == "201" ]]
+}
+create_goal /tmp/fio-routine-goal-a1.json rotina-a1 'Alpha primeiro' "$project_a" 50
+create_goal /tmp/fio-routine-goal-a2.json rotina-a2 'Alpha segundo' "$project_a" 50
+create_goal /tmp/fio-routine-goal-b1.json rotina-b1 'Beta independente' "$project_b" 50
+create_goal /tmp/fio-routine-goal-wait.json rotina-wait 'Beta bloqueado por dependência' "$project_b" 100
+goal_a1=$(json_field /tmp/fio-routine-goal-a1.json id)
+goal_a2=$(json_field /tmp/fio-routine-goal-a2.json id)
+goal_b1=$(json_field /tmp/fio-routine-goal-b1.json id)
+goal_wait=$(json_field /tmp/fio-routine-goal-wait.json id)
+db_at_workspace "UPDATE goals SET due_at=now()+interval '2 hours' WHERE id='$goal_a2'; UPDATE goals SET due_at=now()+interval '8 hours', created_at=now()-interval '2 days' WHERE id='$goal_a1'; INSERT INTO dependencies (workspace_id, predecessor_goal_id, dependent_goal_id, criterion_key, expected_revision, fact_scope, created_by_user_id) VALUES ('$workspace','$goal_b1','$goal_wait','correcao',1,'{\"signal_types\":[\"github.check_run\"]}','$user');" >/dev/null
+
+status=$(api_get /v1/goals/prioritized /tmp/fio-routine-prioritized.json)
+[[ "$status" == "200" ]]
+python3 - "$goal_a2" "$goal_b1" "$goal_a1" "$goal_wait" <<'PY'
+import json,sys
+body=json.load(open('/tmp/fio-routine-prioritized.json'))
+ids=[row['goal_id'] for row in body['goals']]
+expected=list(sys.argv[1:5])
+assert ids[:4] == expected, (ids, expected, body)
+blocked=[row for row in body['goals'] if row['goal_id']==sys.argv[4]][0]
+assert blocked['dependency_blocked'] is True and blocked['eligible'] is False
+assert all('project_fairness' in row['reasons'] for row in body['goals'])
+assert body['simultaneous_limit'] == 2
+PY
+
+pref_payload='{"timezone":"UTC","quiet_start_local":null,"quiet_end_local":null,"summary_local_time":"09:00","simultaneous_limit":2,"pause_all":false}'
+status=$(api PUT /v1/notification-preferences "$pref_payload" /tmp/fio-routine-pref.json)
+[[ "$status" == "200" ]]
+
+python3 - "$workspace" "$user" "$goal_a1" "$goal_b1" "$goal_a2" <<'PY' >/tmp/fio-routine-plan-fixture.sql
+import sys,uuid
+workspace,user,goal_a1,goal_b1,goal_a2=sys.argv[1:6]
+print('BEGIN;')
+print(f"SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '{user}', true);")
+print(f"INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency) VALUES ('{workspace}', '2026-01-01', '2026-02-01', 1000, 'USD');")
+
+def fixture(goal,label,status):
+    base=uuid.uuid5(uuid.NAMESPACE_URL, 'fio-routine-plan-'+label)
+    def uid(part): return str(uuid.uuid5(base, part))
+    job,reservation,model,plan,step=map(uid,['job','reservation','model','plan','step'])
+    activated=', now()' if status=='active' else ', NULL'
+    print(f"INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload) VALUES ('{workspace}', '{job}', 'agent.model_inference', '{label}', '{{}}');")
+    print(f"INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts) VALUES ('{workspace}', '{job}', 'agent.model_inference', 'done', 100, 1, 1);")
+    print(f"INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id) VALUES ('{workspace}', '{reservation}', '{goal}', '2026-01-01', 'model', '{label}', 1, 'USD', 'settled', 'plano sintético de simultaneidade', '{user}');")
+    print(f"INSERT INTO model_invocations (workspace_id, id, goal_id, job_id, reservation_id, operation_key, selected_model, provider, price_version, status, currency, created_by_user_id, finished_at, goal_version, goal_revision) VALUES ('{workspace}', '{model}', '{goal}', '{job}', '{reservation}', '{label}', 'modelo-teste-v1', 'deterministic-test', 'teste-v1', 'failed', 'USD', '{user}', now(), 1, 1);")
+    print(f"INSERT INTO goal_plans (workspace_id, id, goal_id, model_invocation_id, goal_version, goal_revision, idempotency_key, revision, status, schema_version, intent, extraction, questions, plan, cursor, activation_notes, max_duration_ms, max_repetitions, created_by_user_id, activated_at) VALUES ('{workspace}', '{plan}', '{goal}', '{model}', 1, 1, '{label}', 1, '{status}', 1, 'validar limite simultâneo', '{{}}', '[]', '{{}}', '{{}}', '{{}}', 3600000, 3, '{user}'{activated});")
+    print(f"INSERT INTO goal_plan_steps (workspace_id, id, plan_id, seq, step_key, action, target, status) VALUES ('{workspace}', '{step}', '{plan}', 1, 'observar', 'observe', 'projeto', 'pending');")
+
+fixture(goal_a1,'limite-ativo-a','active')
+fixture(goal_b1,'limite-ativo-b','active')
+fixture(goal_a2,'limite-rascunho','draft')
+print('COMMIT;')
+PY
+draft_plan=$(python3 - <<'PY'
+import uuid
+base=uuid.uuid5(uuid.NAMESPACE_URL, 'fio-routine-plan-limite-rascunho')
+print(uuid.uuid5(base, 'plan'))
+PY
+)
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_agent_routine_test -v ON_ERROR_STOP=1 -f /tmp/fio-routine-plan-fixture.sql >/dev/null
+status=$(api POST "/v1/goal-plans/$draft_plan/activate" '{"expected_revision":1}' /tmp/fio-routine-limit-activation.json)
+[[ "$status" == "409" ]]
+grep -q simultaneous_limit_reached /tmp/fio-routine-limit-activation.json
+status=$(api_get /v1/goals/prioritized /tmp/fio-routine-prioritized-full.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+body=json.load(open('/tmp/fio-routine-prioritized-full.json'))
+assert body['active_plans'] == 2, body
+assert body['available_slots'] == 0, body
+assert all(not row['within_simultaneous_limit'] for row in body['goals'] if row['eligible']), body
+PY
+
+status=$(api POST /v1/agent-routines '{"routine_key":"resumo-projetos","kind":"project_summary","schedule_kind":"local_time","local_time":"09:00","timezone":"UTC"}' /tmp/fio-routine-created.json)
+[[ "$status" == "201" ]]
+routine_id=$(json_field /tmp/fio-routine-created.json id)
+[[ "$(json_field /tmp/fio-routine-created.json current_job_id)" != "" ]]
+status=$(api POST /v1/agent-routines '{"routine_key":"resumo-projetos","kind":"project_summary","schedule_kind":"local_time","local_time":"09:00","timezone":"UTC"}' /tmp/fio-routine-repeat.json)
+[[ "$status" == "200" ]]
+status=$(api POST /v1/agent-routines '{"routine_key":"resumo-projetos","kind":"client_followup","schedule_kind":"local_time","local_time":"09:00","timezone":"UTC"}' /tmp/fio-routine-conflict.json)
+[[ "$status" == "409" ]]
+
+force_due() {
+  db_at_workspace "UPDATE job_queue_index SET run_at_unix=1 WHERE id=(SELECT current_job_id FROM agent_routines WHERE id='$routine_id') AND state='pending';" >/dev/null
+}
+notification_count() { db_at_workspace "SELECT count(*) FROM agent_notifications"; }
+wait_notification_at_least() {
+  local expected="$1" count=0
+  for attempt in $(seq 1 60); do
+    count=$(notification_count)
+    [[ "$count" =~ ^[0-9]+$ ]] || count=0
+    (( count >= expected )) && return 0
+    sleep 0.2
+  done
+  echo "notificações insuficientes: $count < $expected" >&2
+  cat /tmp/fio-routine-server.log >&2
+  return 1
+}
+
+model_baseline=$(db_at_workspace "SELECT count(*) FROM model_invocations")
+force_due
+wait_notification_at_least 1
+first_count=$(notification_count)
+status=$(api_get /v1/agent-notifications /tmp/fio-routine-notifications.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+body=json.load(open('/tmp/fio-routine-notifications.json'))
+assert body['notifications'], body
+assert all(row['payload'].get('model_invocations') == 0 for row in body['notifications'])
+assert any(row['kind'] == 'project_summary' for row in body['notifications'])
+assert any(row['kind'] == 'deadline_risk' for row in body['notifications'])
+PY
+[[ "$(db_at_workspace "SELECT count(*) FROM model_invocations")" == "$model_baseline" ]]
+
+force_due
+sleep 2
+second_count=$(notification_count)
+[[ "$second_count" == "$first_count" ]]
+
+quiet_payload=$(python3 - <<'PY'
+import json
+from datetime import datetime, timedelta, timezone
+now=datetime.now(timezone.utc)
+print(json.dumps({
+ 'timezone':'UTC',
+ 'quiet_start_local':(now-timedelta(hours=1)).strftime('%H:%M'),
+ 'quiet_end_local':(now+timedelta(hours=1)).strftime('%H:%M'),
+ 'summary_local_time':'09:00','simultaneous_limit':2,'pause_all':False
+}))
+PY
+)
+status=$(api PUT /v1/notification-preferences "$quiet_payload" /tmp/fio-routine-quiet.json)
+[[ "$status" == "200" ]]
+force_due
+sleep 2
+[[ "$(notification_count)" == "$first_count" ]]
+quiet_next=$(db_at_workspace "SELECT extract(epoch from next_run_at)::bigint FROM agent_routines WHERE id='$routine_id'")
+now_unix=$(date +%s)
+(( quiet_next > now_unix + 30 ))
+
+status=$(api PUT /v1/notification-preferences "$pref_payload" /tmp/fio-routine-pref-restore.json)
+[[ "$status" == "200" ]]
+status=$(api_get /v1/agent-routines /tmp/fio-routine-list.json)
+[[ "$status" == "200" ]]
+version=$(python3 - "$routine_id" <<'PY'
+import json,sys
+body=json.load(open('/tmp/fio-routine-list.json'))
+print(next(row['version'] for row in body['routines'] if row['id']==sys.argv[1]))
+PY
+)
+silence=$(python3 - <<'PY'
+from datetime import datetime,timedelta,timezone
+print((datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat().replace('+00:00','Z'))
+PY
+)
+patch_payload=$(python3 - "$version" "$silence" <<'PY'
+import json,sys
+print(json.dumps({'expected_version':int(sys.argv[1]),'action':'silence','silent_until':sys.argv[2]}))
+PY
+)
+status=$(api PATCH "/v1/agent-routines/$routine_id" "$patch_payload" /tmp/fio-routine-silence.json)
+[[ "$status" == "200" ]]
+python3 - "$silence" <<'PY'
+import json,sys
+from datetime import datetime,timezone
+body=json.load(open('/tmp/fio-routine-silence.json'))
+assert body['silent_until'] is not None
+next_run=datetime.fromisoformat(body['next_run_at'].replace('Z','+00:00'))
+silence=datetime.fromisoformat(sys.argv[1].replace('Z','+00:00'))
+assert next_run >= silence
+PY
+version=$(json_field /tmp/fio-routine-silence.json version)
+status=$(api PATCH "/v1/agent-routines/$routine_id" "{\"expected_version\":$version,\"action\":\"resume\"}" /tmp/fio-routine-resume.json)
+[[ "$status" == "200" ]]
+version=$(json_field /tmp/fio-routine-resume.json version)
+status=$(api PATCH "/v1/agent-routines/$routine_id" "{\"expected_version\":$version,\"action\":\"pause\"}" /tmp/fio-routine-pause.json)
+[[ "$status" == "200" ]]
+[[ "$(json_field /tmp/fio-routine-pause.json paused)" == "True" ]]
+sleep 1
+[[ "$(notification_count)" == "$first_count" ]]
+version=$(json_field /tmp/fio-routine-pause.json version)
+status=$(api PATCH "/v1/agent-routines/$routine_id" "{\"expected_version\":$version,\"action\":\"resume\",\"timezone\":\"America/Sao_Paulo\",\"local_time\":\"08:30\"}" /tmp/fio-routine-timezone.json)
+[[ "$status" == "200" ]]
+[[ "$(json_field /tmp/fio-routine-timezone.json timezone)" == "America/Sao_Paulo" ]]
+
+create_goal /tmp/fio-routine-goal-change.json rotina-change 'Mudança relevante' "$project_b" 80
+before_change=$(notification_count)
+force_due
+for attempt in $(seq 1 60); do
+  count=$(notification_count)
+  (( count > before_change )) && break
+  sleep 0.2
+done
+count=$(notification_count)
+(( count > before_change ))
+
+stop_server
+db_at_workspace "UPDATE job_queue_index SET run_at_unix=1 WHERE id=(SELECT current_job_id FROM agent_routines WHERE id='$routine_id') AND state='pending';" >/dev/null
+start_server
+sleep 2
+after_restart=$(notification_count)
+[[ "$after_restart" == "$count" ]]
+
+pause_all_payload=$(python3 - <<'PY'
+import json
+print(json.dumps({'timezone':'UTC','quiet_start_local':None,'quiet_end_local':None,'summary_local_time':'09:00','simultaneous_limit':2,'pause_all':True}))
+PY
+)
+status=$(api PUT /v1/notification-preferences "$pause_all_payload" /tmp/fio-routine-pause-all.json)
+[[ "$status" == "200" ]]
+[[ "$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$routine_id' AND current_job_id IS NULL")" == "1" ]]
+status=$(api PUT /v1/notification-preferences "$pref_payload" /tmp/fio-routine-unpause-all.json)
+[[ "$status" == "200" ]]
+[[ "$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$routine_id' AND current_job_id IS NOT NULL")" == "1" ]]
+
+status=$(api_other_get /v1/agent-notifications /tmp/fio-routine-other-notifications.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+assert json.load(open('/tmp/fio-routine-other-notifications.json'))['notifications'] == []
+PY
+status=$(api_other_get /v1/agent-routines /tmp/fio-routine-other-routines.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+assert json.load(open('/tmp/fio-routine-other-routines.json'))['routines'] == []
+PY
+
+printf 'rotinas F21 validadas: ordenação por dependência/prioridade/prazo/idade com alternância entre projetos, enforcement do limite simultâneo na ativação, resumo determinístico, risco de prazo, deduplicação por causa/revisão, zero inferências, quietude, silêncio, pausa individual/total, reagendamento de fuso, mudança relevante, retomada após queda e isolamento por espaço\n'

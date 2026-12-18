@@ -14,6 +14,7 @@ use std::time::Duration;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
+mod agent_routines;
 mod auth;
 mod clients;
 mod conversation;
@@ -228,6 +229,23 @@ async fn openapi() -> Json<serde_json::Value> {
                 "post": { "summary": "Cria vínculo explícito, versionado e acíclico entre objetivos", "responses": { "201": { "description": "Vínculo criado" }, "200": { "description": "Mesmo vínculo repetido" }, "409": { "description": "Ciclo, revisão ou escopo inválido" } } },
                 "get": { "summary": "Lista vínculos e eventos de dependência do objetivo" }
             },
+            "/v1/goals/prioritized": {
+                "get": { "summary": "Ordena objetivos por dependência, prioridade, prazo e idade com alternância justa entre projetos", "responses": { "200": { "description": "Ordem determinística" } } }
+            },
+            "/v1/notification-preferences": {
+                "get": { "summary": "Consulta fuso, horário, silêncio, limite simultâneo e pausa total" },
+                "put": { "summary": "Atualiza preferências de rotinas e notificações", "responses": { "200": { "description": "Preferências atualizadas" }, "400": { "description": "Fuso, horário ou limite inválido" } } }
+            },
+            "/v1/agent-routines": {
+                "post": { "summary": "Cria rotina local determinística de resumo, terceiros ou retorno devido", "responses": { "201": { "description": "Rotina criada" }, "200": { "description": "Mesma rotina repetida" }, "409": { "description": "Chave com configuração diferente" } } },
+                "get": { "summary": "Lista rotinas com próximo agendamento e cursor" }
+            },
+            "/v1/agent-routines/{routine_id}": {
+                "patch": { "summary": "Pausa, retoma, silencia ou reagenda rotina com versão esperada", "responses": { "200": { "description": "Rotina atualizada" }, "409": { "description": "Versão divergente" } } }
+            },
+            "/v1/agent-notifications": {
+                "get": { "summary": "Lista notificações determinísticas deduplicadas por causa e revisão" }
+            },
             "/v1/projects/{project_id}/facts/summary": {
                 "get": {
                     "summary": "Projeta fatos GitHub, estado de checks, lacunas e próxima ação de um projeto",
@@ -425,6 +443,27 @@ fn app(state: AppState) -> Router {
                 .get(goal_dependencies::list_goal_dependencies),
         )
         .route(
+            "/v1/goals/prioritized",
+            get(agent_routines::list_prioritized_goals),
+        )
+        .route(
+            "/v1/notification-preferences",
+            get(agent_routines::get_notification_preferences)
+                .put(agent_routines::put_notification_preferences),
+        )
+        .route(
+            "/v1/agent-routines",
+            post(agent_routines::create_agent_routine).get(agent_routines::list_agent_routines),
+        )
+        .route(
+            "/v1/agent-routines/{routine_id}",
+            patch(agent_routines::patch_agent_routine),
+        )
+        .route(
+            "/v1/agent-notifications",
+            get(agent_routines::list_agent_notifications),
+        )
+        .route(
             "/v1/clients",
             post(clients::create_client).get(clients::list_clients),
         )
@@ -542,6 +581,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app_state.db.pool().clone(),
         scheduler_config,
         std::sync::Arc::new(integrations::GithubWebhookJobHandler::new(
+            app_state.clone(),
+        )),
+    );
+
+    let routine_scheduler_config = fio_adapters::scheduler::SchedulerConfig {
+        worker_id: format!("routines-{address}"),
+        batch_size: 2,
+        lease_seconds: 30,
+        poll_interval: Duration::from_millis(200),
+        kinds: vec!["agent_routine".into()],
+    };
+    let _agent_routine_worker = fio_adapters::scheduler::spawn_job_worker(
+        app_state.db.pool().clone(),
+        routine_scheduler_config,
+        std::sync::Arc::new(agent_routines::AgentRoutineJobHandler::new(
             app_state.clone(),
         )),
     );

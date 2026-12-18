@@ -308,6 +308,62 @@ type NovaDependenciaObjetivo = {
   release_mode: 'wait_fix' | 'use_stable';
 };
 
+type PreferenciasNotificacao = {
+  timezone: string;
+  quiet_start_local: string | null;
+  quiet_end_local: string | null;
+  summary_local_time: string;
+  simultaneous_limit: number;
+  pause_all: boolean;
+};
+
+type RotinaAgente = {
+  id: string;
+  routine_key: string;
+  kind: string;
+  schedule_kind: string;
+  local_time: string | null;
+  timezone: string;
+  paused: boolean;
+  silent_until: string | null;
+  next_run_at: string;
+  current_job_id: string | null;
+  version: number;
+};
+
+type NotificacaoAgente = {
+  id: string;
+  cause_key: string;
+  revision_key: string;
+  kind: string;
+  title: string;
+  body: string;
+  payload: { model_invocations?: number; deterministic?: boolean };
+  state: string;
+  created_at: string;
+};
+
+type ObjetivoPriorizado = {
+  goal_id: string;
+  project_id: string | null;
+  title: string;
+  state: string;
+  priority: number;
+  due_at: string | null;
+  dependency_blocked: boolean;
+  order: number;
+  eligible: boolean;
+  within_simultaneous_limit: boolean;
+  reasons: string[];
+};
+
+type PriorizacaoObjetivos = {
+  simultaneous_limit: number;
+  active_plans: number;
+  available_slots: number;
+  goals: ObjetivoPriorizado[];
+};
+
 type EdicaoPasso = {
   id: string;
   action: PlanoPasso['action'];
@@ -1252,6 +1308,134 @@ function SecaoDependenciasObjetivo({
   );
 }
 
+
+function SecaoRotinasNotificacoes({
+  preferencias,
+  rotinas,
+  notificacoes,
+  ocupado,
+  onSalvarPreferencias,
+  onCriarRotina,
+  onAcaoRotina,
+}: {
+  preferencias?: PreferenciasNotificacao;
+  rotinas: RotinaAgente[];
+  notificacoes: NotificacaoAgente[];
+  ocupado: boolean;
+  onSalvarPreferencias: (entrada: PreferenciasNotificacao) => Promise<boolean>;
+  onCriarRotina: (entrada: { routine_key: string; kind: string; local_time: string; timezone: string }) => Promise<boolean>;
+  onAcaoRotina: (rotina: RotinaAgente, acao: 'pause' | 'resume' | 'silence') => Promise<boolean>;
+}) {
+  const [form, setForm] = useState<PreferenciasNotificacao>(preferencias ?? {
+    timezone: 'UTC',
+    quiet_start_local: null,
+    quiet_end_local: null,
+    summary_local_time: '09:00',
+    simultaneous_limit: 2,
+    pause_all: false,
+  });
+  const preferenciasEditadas = useRef(false);
+  const atualizarPreferencias = (patch: Partial<PreferenciasNotificacao>) => {
+    preferenciasEditadas.current = true;
+    setForm((atual) => ({ ...atual, ...patch }));
+  };
+  const [rotinaForm, setRotinaForm] = useState({
+    routine_key: 'resumo-projetos',
+    kind: 'project_summary',
+    local_time: '09:00',
+    timezone: preferencias?.timezone ?? 'UTC',
+  });
+  useEffect(() => {
+    if (preferencias && !preferenciasEditadas.current) {
+      setForm(preferencias);
+    }
+  }, [preferencias]);
+  return (
+    <details className="rotinas-notificacoes" open={notificacoes.length > 0}>
+      <summary>Rotinas, silêncio e resumos determinísticos</summary>
+      <p>Rotinas não chamam modelo enquanto esperam. Cada aviso é deduplicado por causa e revisão; a lista abaixo é interna ao espaço, não envio ao cliente.</p>
+      <form className="preferencias-form" onSubmit={async (event) => {
+        event.preventDefault();
+        if (await onSalvarPreferencias(form)) preferenciasEditadas.current = false;
+      }}>
+        <div className="duo">
+          <label>Fuso local<input value={form.timezone} onChange={(event) => atualizarPreferencias({ timezone: event.target.value })} placeholder="America/Sao_Paulo" /></label>
+          <label>Horário do resumo<input type="time" value={form.summary_local_time} onChange={(event) => atualizarPreferencias({ summary_local_time: event.target.value })} /></label>
+          <label>Silêncio inicial<input type="time" value={form.quiet_start_local ?? ''} onChange={(event) => atualizarPreferencias({ quiet_start_local: event.target.value || null })} /></label>
+          <label>Silêncio final<input type="time" value={form.quiet_end_local ?? ''} onChange={(event) => atualizarPreferencias({ quiet_end_local: event.target.value || null })} /></label>
+          <label>Limite simultâneo<input type="number" min={1} max={20} value={form.simultaneous_limit} onChange={(event) => atualizarPreferencias({ simultaneous_limit: Number(event.target.value) })} /></label>
+          <label className="rotina-check"><input type="checkbox" checked={form.pause_all} onChange={(event) => atualizarPreferencias({ pause_all: event.target.checked })} /> Pausa total</label>
+        </div>
+        <small>Deixe início e fim do silêncio vazios para desativar o período de quietude.</small>
+        <button type="submit" disabled={ocupado}>Salvar preferências</button>
+      </form>
+      <form className="rotina-form" onSubmit={async (event) => {
+        event.preventDefault();
+        if (await onCriarRotina(rotinaForm)) return;
+      }}>
+        <div className="duo">
+          <label>Chave<input value={rotinaForm.routine_key} onChange={(event) => setRotinaForm({ ...rotinaForm, routine_key: event.target.value })} /></label>
+          <label>Tipo
+            <select value={rotinaForm.kind} onChange={(event) => setRotinaForm({ ...rotinaForm, kind: event.target.value })}>
+              <option value="project_summary">Resumo de projetos</option>
+              <option value="pending_third_party">Pendências de terceiros</option>
+              <option value="client_followup">Retornos devidos</option>
+            </select>
+          </label>
+          <label>Horário local<input type="time" value={rotinaForm.local_time} onChange={(event) => setRotinaForm({ ...rotinaForm, local_time: event.target.value })} /></label>
+          <label>Fuso da rotina<input value={rotinaForm.timezone} onChange={(event) => setRotinaForm({ ...rotinaForm, timezone: event.target.value })} /></label>
+        </div>
+        <button type="submit" disabled={ocupado || !rotinaForm.routine_key.trim()}>Criar rotina local</button>
+      </form>
+      {rotinas.length > 0 && (
+        <ul className="lista-rotinas">
+          {rotinas.map((rotina) => (
+            <li key={rotina.id}>
+              <strong>{rotina.routine_key}</strong> · {rotina.kind} · {rotina.local_time ?? rotina.schedule_kind} em {rotina.timezone}<br />
+              <small>próxima execução {new Date(rotina.next_run_at).toLocaleString('pt-BR')} · versão {rotina.version}{rotina.paused ? ' · pausada' : ''}{rotina.silent_until ? ' · silenciada' : ''}</small>
+              <span className="card-actions">
+                {!rotina.paused && <button type="button" disabled={ocupado} onClick={() => void onAcaoRotina(rotina, 'pause')}>Pausar</button>}
+                {rotina.paused && <button type="button" disabled={ocupado} onClick={() => void onAcaoRotina(rotina, 'resume')}>Retomar</button>}
+                <button type="button" disabled={ocupado} onClick={() => void onAcaoRotina(rotina, 'silence')}>Silenciar por 1h</button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {notificacoes.length > 0 ? (
+        <ul className="lista-notificacoes">
+          {notificacoes.slice(0, 8).map((notificacao) => (
+            <li key={notificacao.id}>
+              <strong>{notificacao.title}</strong> · {notificacao.kind}<br />
+              <span>{notificacao.body}</span><br />
+              <small>causa {notificacao.cause_key} · revisão {notificacao.revision_key} · inferências {notificacao.payload.model_invocations ?? 0}</small>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="empty"><strong>Nenhum resumo publicado ainda.</strong><span>A rotina aparece aqui somente no horário permitido e sem consulta periódica ao modelo.</span></p>}
+    </details>
+  );
+}
+
+function SecaoPrioridadeObjetivos({ priorizacao }: { priorizacao?: PriorizacaoObjetivos }) {
+  if (!priorizacao || priorizacao.goals.length === 0) return null;
+  return (
+    <details className="prioridade-objetivos">
+      <summary>Ordem determinística de trabalho</summary>
+      <p>Dependências bloqueiam primeiro a fila; prioridade declarada, prazo e idade ordenam o restante, com alternância entre projetos para evitar inanição. Limite simultâneo: {priorizacao.simultaneous_limit}; vagas agora: {priorizacao.available_slots}.</p>
+      <ol>
+        {priorizacao.goals.slice(0, 8).map((objetivo) => (
+          <li key={objetivo.goal_id}>
+            <strong>{objetivo.title}</strong> · {objetivo.state} · prioridade {objetivo.priority}
+            {objetivo.dependency_blocked ? ' · bloqueado por dependência' : objetivo.within_simultaneous_limit ? ' · dentro do limite' : ' · fora do limite simultâneo'}
+            <br /><small>{objetivo.due_at ? `prazo ${new Date(objetivo.due_at).toLocaleString('pt-BR')}` : 'sem prazo'} · {objetivo.reasons.join(', ')}</small>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 function App() {
   const [area, setArea] = useState<Area>('conversa');
   const [saude, setSaude] = useState<Carregamento>('verificando');
@@ -1267,6 +1451,10 @@ function App() {
   const [invocacoes, setInvocacoes] = useState<Record<string, InvocacaoModelo[]>>({});
   const [dependencias, setDependencias] = useState<Record<string, DependenciasObjetivo>>({});
   const [decisoesHumanas, setDecisoesHumanas] = useState<DecisaoHumana[]>([]);
+  const [preferencias, setPreferencias] = useState<PreferenciasNotificacao | undefined>();
+  const [rotinas, setRotinas] = useState<RotinaAgente[]>([]);
+  const [notificacoes, setNotificacoes] = useState<NotificacaoAgente[]>([]);
+  const [priorizacao, setPriorizacao] = useState<PriorizacaoObjetivos | undefined>();
   const [decisaoOcupada, setDecisaoOcupada] = useState('');
   const projecaoCursorRef = useRef<Record<string, string>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
@@ -1328,6 +1516,21 @@ function App() {
         setDecisoesHumanas(response.decisions);
       } catch {
         setDecisoesHumanas([]);
+      }
+      try {
+        setPreferencias(await api<PreferenciasNotificacao>('/v1/notification-preferences'));
+        const [rotinaResponse, notificacaoResponse, prioridadeResponse] = await Promise.all([
+          api<{ routines: RotinaAgente[] }>('/v1/agent-routines'),
+          api<{ notifications: NotificacaoAgente[] }>('/v1/agent-notifications'),
+          api<PriorizacaoObjetivos>('/v1/goals/prioritized'),
+        ]);
+        setRotinas(rotinaResponse.routines);
+        setNotificacoes(notificacaoResponse.notifications);
+        setPriorizacao(prioridadeResponse);
+      } catch {
+        setRotinas([]);
+        setNotificacoes([]);
+        setPriorizacao(undefined);
       }
       const msgs = await api<Mensagem[]>(`/v1/conversation/messages?since_seq=${incremental ? ultimaMensagemSeqRef.current : 0}`);
       if (msgs.length > 0) {
@@ -1701,6 +1904,85 @@ function App() {
     }
   }
 
+  function erroRotina(error: unknown, fallback: string) {
+    let codigo = '';
+    try {
+      codigo = JSON.parse((error as Error).message)?.error ?? '';
+    } catch {
+      // mantém causa genérica quando a resposta não é JSON
+    }
+    const causas: Record<string, string> = {
+      invalid_timezone: 'fuso IANA inválido',
+      invalid_local_time: 'horário local precisa estar em HH:MM',
+      invalid_quiet_period: 'o silêncio exige início e fim distintos ou ambos vazios',
+      invalid_simultaneous_limit: 'limite simultâneo precisa ficar entre 1 e 20',
+      invalid_routine_key: 'chave de rotina precisa ser curta e segura',
+      invalid_routine_kind: 'tipo de rotina ainda não suportado nesta fatia',
+      routine_conflict: 'a chave já foi usada com outra configuração',
+      routine_revision_conflict: 'a rotina mudou em outra aba; recarregue antes de alterar',
+      invalid_silence: 'o silêncio precisa terminar no futuro',
+    };
+    setErroAcao(`${fallback}: ${causas[codigo] ?? 'o servidor recusou a alteração'}.`);
+  }
+
+  async function salvarPreferenciasNotificacao(entrada: PreferenciasNotificacao) {
+    setErroAcao('');
+    setDecisaoOcupada('rotinas-preferencias');
+    try {
+      const salva = await api<PreferenciasNotificacao>('/v1/notification-preferences', mutacao('PUT', entrada));
+      setPreferencias(salva);
+      await carregar(true);
+      return true;
+    } catch (error) {
+      erroRotina(error, 'Preferências não salvas');
+      return false;
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
+  async function criarRotinaAgente(entrada: { routine_key: string; kind: string; local_time: string; timezone: string }) {
+    setErroAcao('');
+    setDecisaoOcupada('rotina-criar');
+    try {
+      await api<RotinaAgente>('/v1/agent-routines', mutacao('POST', {
+        ...entrada,
+        schedule_kind: 'local_time',
+      }));
+      await carregar(true);
+      return true;
+    } catch (error) {
+      erroRotina(error, 'Rotina não registrada');
+      return false;
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
+  async function acaoRotinaAgente(rotina: RotinaAgente, acao: 'pause' | 'resume' | 'silence') {
+    setErroAcao('');
+    setDecisaoOcupada(`rotina-${rotina.id}`);
+    try {
+      const payload: Record<string, unknown> = {
+        expected_version: rotina.version,
+        action: acao,
+      };
+      if (acao === 'silence') payload.silent_until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      if (acao === 'resume') {
+        payload.timezone = rotina.timezone;
+        payload.local_time = rotina.local_time;
+      }
+      await api<RotinaAgente>(`/v1/agent-routines/${rotina.id}`, mutacao('PATCH', payload));
+      await carregar(true);
+      return true;
+    } catch (error) {
+      erroRotina(error, 'Rotina não alterada');
+      return false;
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -1825,6 +2107,7 @@ function App() {
             <section className="panel">
               <h2>Projetos</h2>
               <p>Status, origem, próximo passo e fatos preservados. Dados revogados permanecem marcados como obsoletos no servidor.</p>
+              <SecaoPrioridadeObjetivos priorizacao={priorizacao} />
               <div className="cards">
                 {projetos.length === 0 && <div className="empty"><strong>Nenhum projeto vinculado.</strong><span>Conecte uma instalação e conceda um repositório para começar.</span></div>}
                 {projetos.map((projeto) => {
@@ -1860,6 +2143,7 @@ function App() {
             <section className="panel">
               <h2>Decisões</h2>
               <p>Somente escolhas que exigem escopo, custo ou permissão. Decisões de escopo não autorizam envio; decisões de envio valem somente para o destinatário, texto, mídia, ambiente e validade exibidos e não são aceite do cliente.</p>
+              <SecaoRotinasNotificacoes preferencias={preferencias} rotinas={rotinas} notificacoes={notificacoes} ocupado={decisaoOcupada !== ''} onSalvarPreferencias={salvarPreferenciasNotificacao} onCriarRotina={criarRotinaAgente} onAcaoRotina={acaoRotinaAgente} />
               <FormularioEnvioTeste objetivos={objetivos} clientes={clientes} ocupado={decisaoOcupada !== ''} onCriar={criarDecisaoEnvio} />
               {decisoesHumanas.length > 0 && (
                 <div className="cards">

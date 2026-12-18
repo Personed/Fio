@@ -1,0 +1,5 @@
+     timezone      | quiet_start_local | quiet_end_local | summary_local_time | simultaneous_limit | pause_all |          updated_at           
+-------------------+-------------------+-----------------+--------------------+--------------------+-----------+-------------------------------
+ America/Sao_Paulo | 01:00             | 02:00           | 09:00              |                  3 | f         | 2026-12-17 23:57:10.356508+00
+(1 row)
+

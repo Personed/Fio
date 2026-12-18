@@ -1,0 +1,14 @@
+{
+  "scope": "reteste focado das correções F21 em navegador real com PostgreSQL e dados sintéticos",
+  "results": {
+    "unsaved_edit_preserved_over_6s": "passed: timezone America/Sao_Paulo, quiet 01:00-02:00 permaneceram após >6s sem submit",
+    "valid_save": "passed: America/Sao_Paulo, quiet 01:00-02:00, summary 09:00, limit 3 persistiram no PostgreSQL",
+    "invalid_errors": "passed: fuso IANA inválido e silêncio inválido continuam legíveis",
+    "mobile_360": "passed: innerWidth/clientWidth/scrollWidth=360, scrollX=0, maxScrollX=0, overflowElements=0",
+    "xss": "passed: payload literal, sem flag, imagem, script ou botão injetado",
+    "keyboard_dark": "passed: foco visível após Tab; dark scheme com fundo escuro/texto claro",
+    "console": "passed: sem erros/exceptions críticos"
+  },
+  "failures": [],
+  "artifacts": "/tmp/fio-f21-retest-artifacts"
+}

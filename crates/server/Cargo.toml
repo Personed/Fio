@@ -11,6 +11,7 @@ fio-app = { path = "../app" }
 fio-model = { path = "../model" }
 axum.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 hex.workspace = true
 hmac.workspace = true
 jsonwebtoken.workspace = true

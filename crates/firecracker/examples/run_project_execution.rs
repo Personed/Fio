@@ -110,21 +110,34 @@ async fn run_probe(
     operation_key: String,
     digest_override: Option<String>,
 ) -> Result<fio_firecracker::project::ProjectRunOutput, Box<dyn std::error::Error>> {
-    let (kernel, rootfs) = paths();
-    let package = probe.starts_with("package");
+    let runtime_script = probe.starts_with("runtime_");
+    let (kernel, default_rootfs) = paths();
+    let rootfs = if runtime_script {
+        PathBuf::from(
+            std::env::var("FIO_FC_PROJECT_RUNTIME_ROOTFS")
+                .unwrap_or_else(|_| "ops/firecracker/project-runtime.ext4".into()),
+        )
+    } else {
+        default_rootfs
+    };
+    let tar_package = probe.starts_with("package") || runtime_script;
     let payload = std::fs::read(format!(
         "ops/probes/{probe}.{}",
-        if package { "tar" } else { "bin" }
+        if tar_package { "tar" } else { "bin" }
     ))?;
     let payload_digest = hex::encode(Sha256::digest(&payload));
     let workspace_id = Uuid::new_v4();
-    let entry_name = if package {
+    let entry_name = if runtime_script {
+        "test.js".to_string()
+    } else if probe.starts_with("package") {
         "package_success.bin".to_string()
     } else {
         "probe".to_string()
     };
     let command_args = if probe == "args_echo" {
         vec!["alpha".to_string(), "beta".to_string()]
+    } else if probe == "runtime_success" {
+        vec!["runtime-arg".to_string()]
     } else {
         vec![]
     };
@@ -137,6 +150,17 @@ async fn run_probe(
         &entry_name,
         command_args,
     )?;
+    if runtime_script {
+        work.commands[0].program = "runtime:node22".into();
+        work.limits.vcpu_count = 2;
+        work.limits.memory_mib = 768;
+        work.limits.disk_mib = 768;
+        work.limits.process_limit = 128;
+        work.limits.max_runtime_ms = 25_000;
+        work.limits.max_output_bytes = 4 * 1024 * 1024;
+        work.output.max_artifacts = 12;
+        work.output.max_total_bytes = 4 * 1024 * 1024;
+    }
     if probe == "artifact_denied" {
         work.output
             .allowed_artifact_kinds
@@ -150,15 +174,21 @@ async fn run_probe(
             control_secret: b"project-runtime-proof-secret".to_vec(),
             payload,
             entry_name,
-            package_format: if package {
+            package_format: if runtime_script {
+                ProjectPackageFormat::Node22Script
+            } else if probe.starts_with("package") {
                 ProjectPackageFormat::TarStatic
             } else {
                 ProjectPackageFormat::Executable
             },
             wall_timeout,
             cpu_seconds,
-            max_processes: 16,
-            memory_bytes: 24 * 1024 * 1024,
+            max_processes: if runtime_script { 96 } else { 16 },
+            memory_bytes: if runtime_script {
+                256 * 1024 * 1024
+            } else {
+                24 * 1024 * 1024
+            },
             output_bytes: 4 * 1024,
             kernel_image: kernel,
             rootfs_image: rootfs,
@@ -167,14 +197,65 @@ async fn run_probe(
     .await?)
 }
 
+fn validate_runtime_output(
+    probe: &str,
+    output: &fio_firecracker::project::ProjectRunOutput,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if probe == "runtime_success" {
+        let artifact = output
+            .artifact_files
+            .iter()
+            .find(|file| file.path == "runtime.txt")
+            .ok_or("artefato runtime.txt ausente")?;
+        if artifact.bytes != b"v22.12.0\nruntime-arg\n" {
+            return Err("conteúdo do artefato de runtime diverge".into());
+        }
+    }
+    if probe == "runtime_browser" {
+        let assertions = output
+            .artifact_files
+            .iter()
+            .find(|file| file.path == "assertions.json")
+            .ok_or("assertions.json ausente")?;
+        let assertions: serde_json::Value = serde_json::from_slice(&assertions.bytes)?;
+        for key in [
+            "synthetic_offline_interaction",
+            "network_blocked",
+            "screenshot_png",
+            "one_video",
+        ] {
+            if assertions.get(key).and_then(serde_json::Value::as_bool) != Some(true) {
+                return Err(format!("asserção de navegador falsa: {key}").into());
+            }
+        }
+        let screenshot = output
+            .artifact_files
+            .iter()
+            .find(|file| file.path == "tela.png")
+            .ok_or("screenshot ausente")?;
+        if !screenshot.bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("screenshot não é PNG válido".into());
+        }
+        let video = output
+            .artifact_files
+            .iter()
+            .find(|file| file.path == "video.webm")
+            .ok_or("vídeo webm ausente")?;
+        if !video.bytes.starts_with(b"\x1a\x45\xdf\xa3") || video.bytes.len() < 1000 {
+            return Err("vídeo não é WebM válido".into());
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "success".into());
     let orchestrator = orchestrator();
     match mode.as_str() {
         "success" | "large" | "args" | "package" | "package-bad" | "package-link"
-        | "package-checksum" | "artifact" | "artifact-link" | "artifact-denied" | "timeout"
-        | "cpu" | "memory" | "disk" | "network" | "fork" => {
+        | "package-checksum" | "artifact" | "artifact-link" | "artifact-denied" | "runtime"
+        | "runtime-browser" | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
             let (probe, wall, cpu_seconds) = match mode.as_str() {
                 "large" => ("large_success", Duration::from_secs(2), 5),
                 "args" => ("args_echo", Duration::from_secs(2), 5),
@@ -185,6 +266,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "artifact" => ("artifact_success", Duration::from_secs(2), 5),
                 "artifact-link" => ("artifact_link", Duration::from_secs(2), 5),
                 "artifact-denied" => ("artifact_denied", Duration::from_secs(2), 5),
+                "runtime" => ("runtime_success", Duration::from_secs(5), 10),
+                "runtime-browser" => ("runtime_browser", Duration::from_secs(15), 20),
                 "timeout" => ("loop", Duration::from_millis(500), 5),
                 "cpu" => ("loop", Duration::from_secs(5), 1),
                 "fork" => ("fork_saturation", Duration::from_millis(700), 5),
@@ -203,6 +286,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
             println!("{}", serde_json::to_string_pretty(&output)?);
+            validate_runtime_output(probe, &output)?;
         }
         "sequence" => {
             let first = run_probe(

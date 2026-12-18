@@ -440,3 +440,92 @@ linkpath:
   .asciz "out/link"
 ASM
 cp "$out/artifact_success.bin" "$out/artifact_denied.bin"
+
+python3 - <<'PY'
+import io
+import tarfile
+from pathlib import Path
+
+out = Path('ops/probes')
+out.mkdir(parents=True, exist_ok=True)
+
+def write_script_tar(name, source):
+    data = source.encode()
+    with tarfile.open(out / name, 'w', format=tarfile.USTAR_FORMAT) as tar:
+        info = tarfile.TarInfo('test.js')
+        info.size = len(data)
+        info.mode = 0o644
+        info.mtime = 0
+        info.uid = 65534
+        info.gid = 65534
+        info.uname = ''
+        info.gname = ''
+        tar.addfile(info, io.BytesIO(data))
+
+write_script_tar('runtime_success.tar', r'''
+const fs = require('fs');
+const versionOk = process.version === 'v22.12.0';
+const argOk = process.argv[2] === 'runtime-arg';
+fs.mkdirSync('/work/out', { recursive: true });
+fs.writeFileSync('/work/out/runtime.txt', `${process.version}\n${process.argv[2] || ''}\n`);
+console.log(versionOk && argOk ? 'runtime-ok' : 'runtime-bad');
+process.exitCode = versionOk && argOk ? 48 : 24;
+''')
+
+write_script_tar('runtime_browser.tar', r'''
+const fs = require('fs');
+const { chromium } = require('playwright-core');
+
+(async () => {
+  fs.mkdirSync('/work/out/video', { recursive: true });
+  const browser = await chromium.launch({
+    executablePath: '/opt/browser/chrome-headless-shell',
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+  });
+  const context = await browser.newContext({
+    viewport: { width: 360, height: 240 },
+    recordVideo: { dir: '/work/out/video', size: { width: 360, height: 240 } }
+  });
+  const page = await context.newPage();
+  await page.setContent(`<!doctype html><html lang="pt-BR"><body style="font-family:sans-serif;background:#fff;color:#111"><button id="increment">Incrementar</button><output id="count">0</output><script>document.getElementById('increment').onclick=()=>{const out=document.getElementById('count');out.textContent=String(Number(out.textContent)+1)}</script></body></html>`);
+  await page.click('#increment');
+  const count = await page.textContent('#count');
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: '/work/out/tela.png', fullPage: true });
+  let networkBlocked = false;
+  try {
+    await page.goto('https://example.com/', { timeout: 1200, waitUntil: 'domcontentloaded' });
+  } catch (_) {
+    networkBlocked = true;
+  }
+  await context.close();
+  await browser.close();
+  const videos = fs.readdirSync('/work/out/video').filter((name) => name.endsWith('.webm'));
+  if (videos.length === 1) {
+    fs.renameSync(`/work/out/video/${videos[0]}`, '/work/out/video.webm');
+  }
+  const videoBytes = videos.length === 1 ? fs.statSync('/work/out/video.webm').size : 0;
+  const assertions = {
+    synthetic_offline_interaction: count === '1',
+    network_blocked: networkBlocked,
+    screenshot_png: fs.statSync('/work/out/tela.png').size > 1000,
+    one_video: videos.length === 1,
+    video_bytes: videoBytes,
+    browser_version: '161.0.8219.4',
+    playwright_version: '1.66.1'
+  };
+  fs.writeFileSync('/work/out/assertions.json', `${JSON.stringify(assertions, null, 2)}\n`);
+  const ok = Object.values(assertions).every((value) => value !== false) && videoBytes > 1000;
+  console.log(ok ? 'browser-ok' : 'browser-bad');
+  process.exitCode = ok ? 50 : 31;
+})().catch((error) => {
+  try {
+    fs.mkdirSync('/work/out', { recursive: true });
+    fs.writeFileSync('/work/out/browser-error.txt', `${error && error.message ? error.message : error}\n`);
+  } catch (_) {}
+  console.error(error && error.message ? error.message : error);
+  process.exitCode = 32;
+});
+''')
+PY

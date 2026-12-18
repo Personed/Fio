@@ -63,6 +63,7 @@ pub enum GuestFrame {
 pub enum ProjectPackageFormat {
     Executable,
     TarStatic,
+    Node22Script,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

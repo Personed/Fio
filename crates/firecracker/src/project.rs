@@ -251,14 +251,19 @@ fn valid_command_args(args: &[String]) -> bool {
             .all(|arg| !arg.is_empty() && arg.len() <= 128 && !arg.contains('\0'))
 }
 
+fn valid_package_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 128 && path.split('/').all(valid_path_component)
+}
+
+fn valid_script_entry(path: &str) -> bool {
+    valid_package_path(path) && (path.ends_with(".js") || path.ends_with(".mjs"))
+}
+
 fn valid_entry_for_format(entry_name: &str, package_format: ProjectPackageFormat) -> bool {
     match package_format {
         ProjectPackageFormat::Executable => valid_path_component(entry_name),
-        ProjectPackageFormat::TarStatic => {
-            !entry_name.is_empty()
-                && entry_name.len() <= 128
-                && entry_name.split('/').all(valid_path_component)
-        }
+        ProjectPackageFormat::TarStatic => valid_package_path(entry_name),
+        ProjectPackageFormat::Node22Script => valid_script_entry(entry_name),
     }
 }
 
@@ -454,7 +459,13 @@ pub async fn run_project_once(
         ));
     }
     let command = &input.work.commands[0];
-    if command.program != input.entry_name || command.working_dir != "/work" {
+    let contracted_program_match = match input.package_format {
+        ProjectPackageFormat::Executable | ProjectPackageFormat::TarStatic => {
+            command.program == input.entry_name
+        }
+        ProjectPackageFormat::Node22Script => command.program == "runtime:node22",
+    };
+    if !contracted_program_match || command.working_dir != "/work" {
         return Err(FirecrackerError::InvalidSpec(
             "comando contratado diverge da entrada confinada".into(),
         ));

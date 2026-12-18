@@ -8,6 +8,7 @@ use fio_guest_protocol::{
 use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
+use std::os::unix::fs::symlink;
 use std::os::unix::io::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -167,6 +168,10 @@ fn valid_package_path(path: &str) -> bool {
     !path.is_empty() && path.len() <= 128 && path.split('/').all(valid_path_component)
 }
 
+fn valid_script_entry(path: &str) -> bool {
+    valid_package_path(path) && (path.ends_with(".js") || path.ends_with(".mjs"))
+}
+
 fn tar_number(field: &[u8]) -> Result<u64, String> {
     let end = field
         .iter()
@@ -213,7 +218,12 @@ fn validate_tar_checksum(header: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn extract_tar_static(payload: &[u8], entry_name: &str) -> Result<(), String> {
+fn extract_tar_static(
+    payload: &[u8],
+    entry_name: &str,
+    entry_requires_exec: bool,
+    runtime_script: bool,
+) -> Result<(), String> {
     if !valid_package_path(entry_name) {
         return Err("caminho de entrada do pacote inseguro".into());
     }
@@ -246,6 +256,9 @@ fn extract_tar_static(payload: &[u8], entry_name: &str) -> Result<(), String> {
         }
         if !valid_package_path(&name) || !paths.insert(name.clone()) {
             return Err("caminho de pacote inseguro ou repetido".into());
+        }
+        if runtime_script && (name == "node_modules" || name.starts_with("node_modules/")) {
+            return Err("pacote de script não pode substituir dependências do runtime".into());
         }
         let mode = tar_number(&header[100..108])? & 0o777;
         let size = tar_number(&header[124..136])?;
@@ -287,7 +300,7 @@ fn extract_tar_static(payload: &[u8], entry_name: &str) -> Result<(), String> {
                 std::fs::set_permissions(&target, permissions)
                     .map_err(|error| format!("permissões do arquivo extraído: {error}"))?;
                 if name == entry_name {
-                    entry_found = mode & 0o111 != 0;
+                    entry_found = !entry_requires_exec || mode & 0o111 != 0;
                 }
             }
             b'5' => {
@@ -312,7 +325,7 @@ fn extract_tar_static(payload: &[u8], entry_name: &str) -> Result<(), String> {
         return Err("pacote sem bloco final".into());
     }
     if !entry_found {
-        return Err("entrada executável ausente ou sem permissão de execução".into());
+        return Err("entrada contratada ausente ou sem permissão necessária".into());
     }
     Ok(())
 }
@@ -559,7 +572,12 @@ fn execute_payload(
     if payload.is_empty() || payload.len() as u64 > PROJECT_PAYLOAD_MAX_BYTES {
         return Err("payload fora do limite contratado".into());
     }
-    let program = format!("/work/{}", context.entry_name);
+    let runtime_script = context.package_format == ProjectPackageFormat::Node22Script;
+    let program = if runtime_script {
+        "/opt/node/bin/node".to_string()
+    } else {
+        format!("/work/{}", context.entry_name)
+    };
     match context.package_format {
         ProjectPackageFormat::Executable => {
             if !valid_entry_name(&context.entry_name) {
@@ -575,7 +593,12 @@ fn execute_payload(
             std::fs::set_permissions(&program, permissions)
                 .map_err(|error| format!("marcar payload executável: {error}"))?;
         }
-        ProjectPackageFormat::TarStatic => extract_tar_static(payload, &context.entry_name)?,
+        ProjectPackageFormat::TarStatic => {
+            extract_tar_static(payload, &context.entry_name, true, false)?
+        }
+        ProjectPackageFormat::Node22Script => {
+            extract_tar_static(payload, &context.entry_name, false, true)?
+        }
     }
     let stdout_file = OpenOptions::new()
         .create(true)
@@ -601,17 +624,27 @@ fn execute_payload(
     let cpu_seconds = context.cpu_seconds;
     let max_processes = context.max_processes;
     let memory_bytes = context.memory_bytes;
+    let enforce_address_space = !runtime_script;
     let artifact_file_bytes = context
         .artifact_bytes_limit
         .clamp(1024 * 1024, PROJECT_ARTIFACT_MAX_FILE_BYTES);
     let mut command = Command::new(&program);
     command
-        .args(&context.command_args)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .env_clear()
         .current_dir("/work");
+    if runtime_script {
+        symlink("/opt/playwright/node_modules", "/work/node_modules")
+            .map_err(|error| format!("ligar dependências fixadas do runtime: {error}"))?;
+        command
+            .arg(format!("/work/{}", context.entry_name))
+            .env("HOME", "/tmp")
+            .env("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")
+            .env("NODE_ENV", "production");
+    }
+    command.args(&context.command_args);
     unsafe {
         command.pre_exec(move || {
             if libc::setpgid(0, 0) != 0 {
@@ -620,7 +653,6 @@ fn execute_payload(
             for (resource, value) in [
                 (libc::RLIMIT_CPU, cpu_seconds),
                 (libc::RLIMIT_NPROC, max_processes),
-                (libc::RLIMIT_AS, memory_bytes),
                 (libc::RLIMIT_FSIZE, artifact_file_bytes),
             ] {
                 let limit = libc::rlimit {
@@ -628,6 +660,15 @@ fn execute_payload(
                     rlim_max: value,
                 };
                 if libc::setrlimit(resource, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            if enforce_address_space {
+                let limit = libc::rlimit {
+                    rlim_cur: memory_bytes,
+                    rlim_max: memory_bytes,
+                };
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
             }
@@ -712,6 +753,8 @@ fn main() {
         || context.payload_bytes == 0
         || context.payload_bytes > PROJECT_PAYLOAD_MAX_BYTES
         || !valid_command_args(&context.command_args)
+        || (context.package_format == ProjectPackageFormat::Node22Script
+            && !valid_script_entry(&context.entry_name))
         || context.protocol_version != PROJECT_PROTOCOL_VERSION
         || context.credential_expires_at_unix <= now
         || context.wall_timeout_ms == 0

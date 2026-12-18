@@ -20,6 +20,7 @@ run_as_root() {
 mkdir -p ops/firecracker
 ./scripts/fetch_firecracker_assets.sh >/dev/null
 ./scripts/prepare_agent_rootfs.sh >/dev/null
+./scripts/prepare_project_runtime_rootfs.sh >/dev/null
 : > ops/firecracker/empty-package.bin
 cargo build -q -p fio-firecracker --example run_project_execution --example run_agent_runtime
 runner=target/debug/examples/run_project_execution
@@ -34,7 +35,7 @@ project_pid=$!
 wait "$agent_pid"
 wait "$project_pid"
 
-for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied sequence timeout cpu memory disk network fork tamper; do
+for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied runtime runtime-browser sequence timeout cpu memory disk network fork tamper; do
   sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
   run_as_root FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
 done
@@ -105,6 +106,24 @@ assert artifact_denied['result']['artifact_count']==0
 assert artifact_denied['artifact_files']==[]
 assert artifact_denied['result']['stderr']==''
 assert artifact_denied['destroyed_at_epoch_seconds']>0
+runtime=load('runtime.json')
+assert runtime['result']['exit_code']==48
+assert runtime['result']['stdout']=='runtime-ok\n'
+assert runtime['result']['artifact_count']==1
+assert runtime['artifact_files'][0]['path']=='runtime.txt'
+assert runtime['artifact_files'][0]['size_bytes']==len('v22.12.0\nruntime-arg\n')
+assert runtime['destroyed_at_epoch_seconds']>0
+browser=load('runtime-browser.json')
+assert browser['result']['exit_code']==50
+assert browser['result']['stdout']=='browser-ok\n'
+assert browser['result']['artifact_count']==3
+browser_paths={item['path']:item for item in browser['artifact_files']}
+assert 'assertions.json' in browser_paths
+assert 'tela.png' in browser_paths
+videos=[item for item in browser['artifact_files'] if item['path']=='video.webm']
+assert len(videos)==1
+assert videos[0]['size_bytes']>1000
+assert browser['destroyed_at_epoch_seconds']>0
 sequence=load('sequence.json')
 assert sequence['distinct_microvms'] is True
 assert sequence['first']['microvm_id']!=sequence['second']['microvm_id']
@@ -153,6 +172,9 @@ print(json.dumps({
   'artifact_file_bytes': blob['size_bytes'],
   'artifact_link_rejected': artifact_link['result']['artifact_count']==0,
   'artifact_policy_denied': artifact_denied['result']['artifact_count']==0,
+  'runtime_node_exit': runtime['result']['exit_code'],
+  'runtime_browser_exit': browser['result']['exit_code'],
+  'runtime_browser_video_bytes': videos[0]['size_bytes'],
   'agent_project_concurrent_distinct': True,
   'sequence_distinct_microvms': sequence['distinct_microvms'],
   'timeout_destroyed': timeout['result']['timed_out'] and bool(timeout['destroyed_at_epoch_seconds']),

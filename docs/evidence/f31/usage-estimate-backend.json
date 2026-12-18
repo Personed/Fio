@@ -1,0 +1,20 @@
+{
+  "usage_estimate_solo_average": "0.0967",
+  "usage_estimate_pro_average": "0.0825",
+  "usage_estimate_trial_average_absent": true,
+  "usage_estimate_solo_example_price": "0.1933",
+  "usage_estimate_pro_example_price": "0.1650",
+  "usage_estimate_trial_example_price_absent": true,
+  "usage_estimate_example": {
+    "billable_minutes": 2,
+    "continuous_seconds": 61,
+    "credits": 2
+  },
+  "usage_estimate_additional_usage": "blocked_not_billed_in_test_pilot",
+  "usage_estimate_external_policy": "visible_never_double_debited",
+  "usage_estimate_external_coverage": "test_provider_zero_only_real_tool_costs_pending",
+  "usage_estimate_external_double_debit": "forbidden",
+  "usage_estimate_missing_price_disclosure": "unavailable_fail_closed",
+  "regression_scope": "scripts/test_plan_catalog.sh no banco PostgreSQL real fio_plan_catalog_test",
+  "meaning": "preço do exemplo e média contábil de minuto incluído não são tarifas de excedente; excedente no piloto é bloqueado, não cobrado"
+}

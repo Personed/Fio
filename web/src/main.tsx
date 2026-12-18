@@ -50,6 +50,38 @@ type CatalogoPlano = {
     credits_per_execution_minute?: number;
     rounding?: string;
   };
+  usage_estimate?: {
+    estimation_kind?: string;
+    price_disclosure?: string;
+    execution_minutes_included: number;
+    credits_per_execution_minute?: number | null;
+    rounding?: string | null;
+    example?: {
+      continuous_seconds: number;
+      billable_minutes: number;
+      credits: number | null;
+    };
+    included_minute_average_price?: {
+      amount_decimal: string;
+      currency: string;
+      basis: string;
+      not_overage_price: boolean;
+    } | null;
+    example_usage_price_estimate?: {
+      amount_decimal: string;
+      currency: string;
+      basis: string;
+      not_overage_price: boolean;
+    } | null;
+    additional_usage?: string;
+    external_costs?: {
+      policy?: string | null;
+      test_provider_amount_minor?: number;
+      currency?: string;
+      coverage?: string;
+      double_debit?: string;
+    };
+  };
   limits: {
     active_projects: number;
     concurrent_operations: number;
@@ -2735,6 +2767,52 @@ function App() {
     return `${taxa} crédito(s) por minuto iniciado de microVM, arredondado uma vez por operação; minutos são a mesma franquia, não um segundo saldo`;
   }
 
+  function resumoEstimativaUsoCatalogo(plano: CatalogoPlano) {
+    const estimativa = plano.usage_estimate;
+    if (!estimativa || estimativa.estimation_kind !== 'included_usage_estimate_not_metered_overage') {
+      return 'estimativa de uso indisponível; ações onerosas ficam bloqueadas até haver tarifa válida';
+    }
+    const exemplo = estimativa.example;
+    const exemploTexto = exemplo && typeof exemplo.credits === 'number'
+      ? `${exemplo.continuous_seconds}s contam ${exemplo.billable_minutes} min e ${exemplo.credits} crédito(s)`
+      : 'exemplo de consumo indisponível';
+    if (!['positive_test_price', 'free_zero_test_price', 'unavailable_fail_closed'].includes(estimativa.price_disclosure || '')) {
+      return 'divulgação de preço de teste indisponível; ações onerosas ficam bloqueadas';
+    }
+    const precoIndisponivel = estimativa.price_disclosure === 'unavailable_fail_closed';
+    const media = estimativa.included_minute_average_price;
+    const mediaTexto = media
+      ? `média contábil estimada de ${Number(media.amount_decimal).toLocaleString('pt-BR', { style: 'currency', currency: media.currency, minimumFractionDigits: 4 })} por minuto incluído, não tarifa de excedente`
+      : precoIndisponivel
+        ? 'preço de teste indisponível; ações onerosas ficam bloqueadas'
+        : estimativa.price_disclosure === 'free_zero_test_price'
+          ? 'sem média monetária porque não há cobrança nesta hipótese'
+          : 'média contábil indisponível; ações onerosas ficam bloqueadas';
+    const precoExemplo = estimativa.example_usage_price_estimate;
+    const precoExemploTexto = precoExemplo
+      ? `uso de exemplo estimado em ${Number(precoExemplo.amount_decimal).toLocaleString('pt-BR', { style: 'currency', currency: precoExemplo.currency, minimumFractionDigits: 4 })} dentro da franquia`
+      : precoIndisponivel
+        ? 'uso de exemplo sem estimativa porque o preço de teste está indisponível'
+        : estimativa.price_disclosure === 'free_zero_test_price'
+          ? 'uso de exemplo sem preço monetário porque não há cobrança nesta hipótese'
+          : 'uso de exemplo sem estimativa válida; ações onerosas ficam bloqueadas';
+    const excedente = estimativa.additional_usage === 'blocked_not_billed_in_test_pilot'
+      ? 'excedente é bloqueado, não cobrado neste piloto'
+      : 'regra de excedente indisponível';
+    return `${exemploTexto}; ${precoExemploTexto}; ${mediaTexto}; ${excedente}`;
+  }
+
+  function resumoCustosExternosCatalogo(plano: CatalogoPlano) {
+    const externos = plano.usage_estimate?.external_costs;
+    if (externos?.policy !== 'visible_never_double_debited' || externos.double_debit !== 'forbidden' || externos.coverage !== 'test_provider_zero_only_real_tool_costs_pending') {
+      return 'política de custos externos indisponível; integrações onerosas ficam bloqueadas';
+    }
+    if ((externos.test_provider_amount_minor ?? 0) === 0) {
+      return 'custo externo do provedor de teste é zero; custos de ferramentas reais ainda não estão modelados nesta hipótese e, quando forem, aparecerão com pagador/origem e nunca serão debitados de novo';
+    }
+    return 'custos externos exigem pagador/origem visíveis e nunca são debitados de novo';
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -2863,6 +2941,8 @@ function App() {
                           <p>Preço de teste: {plano.price.amount_minor === null || !plano.price.currency ? 'não disponível' : (plano.price.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: plano.price.currency })} · moeda {plano.currency} · cobrança {rotuloPeriodicidade(plano.periodicity)}.</p>
                           <p>{resumoLimitesCatalogo(plano)}; mensagens {plano.limits.message_units}; integrações {plano.limits.integration_units}.</p>
                           <p><small>Execução: {resumoConversaoCatalogo(plano)}.</small></p>
+                          <p><small>Estimativa de uso: {resumoEstimativaUsoCatalogo(plano)}.</small></p>
+                          <p><small>Custos externos: {resumoCustosExternosCatalogo(plano)}.</small></p>
                           <p><small>Cancelamento: leitura, histórico e exportação preservados; cobrança real indisponível neste piloto.</small></p>
                           {contaPlano.current && !avaliacaoConvertivel && <p><small>Já há período vigente; use a mudança programada exibida acima quando houver assinatura ativa.</small></p>}
                           {avaliacaoConvertivel && ['solo', 'pro'].includes(plano.plan_key) && <p><small>Conversão da avaliação: o período pago começa ao fim da avaliação em {formatarData(contaPlano.current!.period_end)}; se ela terminar antes da confirmação, começa na confirmação. Não há prorrateio nem sobreposição de franquias. A cobrança de teste é confirmada no checkout.</small></p>}

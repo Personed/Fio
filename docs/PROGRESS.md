@@ -226,14 +226,30 @@ Evidência: `./scripts/test_plan_catalog.sh`, `./scripts/test_model_invocation_k
 
 Limitações: não há checkout, webhook/renovação comercial auditada, upgrade/downgrade, contagem de projetos ativos, cotas específicas de mídia/mensagens/integrações, interface visual da conta nem conciliação financeira. Provedor e preços são sintéticos; nenhuma cobrança real ocorreu. A issue #31 deve permanecer aberta.
 
+### F30 · [#31](https://github.com/Personed/Fio/issues/31) · PR [#99](https://github.com/Personed/Fio/pull/99)
+
+Implementado: franquia de projetos ativos por plano. A migração `0031_project_plan_state.sql` adiciona `projects.plan_state`; a sincronização GitHub conta projetos incluídos no espaço inteiro sob trava advisory e marca excedentes como `plan_limited`, sem remoção/promoção silenciosa. Um espaço sem período usa trial restritivo inicial; quem já teve período e está vencido/sem vigência tem limite zero para novos incluídos. Projetos excedentes aparecem na API/UI, não podem ser escolhidos no seletor e não aceitam novos objetivos/vínculos. A prova cobriu alpha incluído/beta excedente, repetição sem duplicar, objetivo 201/403 e gamma excedente após período vencido.
+
+Evidência: `./scripts/test_plan_projects.sh`, `./scripts/test_github_app_flow.sh`, `./scripts/test_goal_flow.sh`, `./scripts/test_goal_plan_flow.sh`, `just check`, `just test` e `just e2e` passaram na árvore `1a6d921`. Navegador real validou estados textuais, beta sem ação e desabilitado, alpha utilizável, teclado/foco, desktop e 360 px; evidências em `docs/evidence/f30/plan-projects*.json`. CI verde em `verify` job 155083927620.
+
+Limitações: não há escolha explícita de excedentes, upgrade/downgrade ou bloqueio de execuções preexistentes após redução futura. A issue #31 deve permanecer aberta.
+
+### F30 · [#31](https://github.com/Personed/Fio/issues/31) · PR [#100](https://github.com/Personed/Fio/pull/100)
+
+Implementado: menu Conta ligado ao endpoint real `/v1/account/plan`. Em modo teste, a interface mostra período vigente/ausente, estado, uso/reserva/disponibilidade, digest do contrato, histórico em pt-BR, exportação/suporte como estado textual e comparação das hipóteses ativas trial/Solo/Pro. Não há preço inventado, contratação falsa ou alteração simulada.
+
+Evidência: navegador real passou com período trial inserido conforme migração e com estado sem período; teclado/foco, desktop, zoom 125%, 360 px e console sem erro crítico passaram. `just check`, `just test` e `just e2e` passaram em `b939ad6`; evidência em `docs/evidence/f30/account-plan-browser.json`. CI verde em `verify` job 155093398257.
+
+Limitações: não há checkout/portal/ações comerciais, exportação baixável, webhook/renovação, upgrade/downgrade, cotas específicas ou conciliação financeira. A issue #31 deve permanecer aberta.
+
 ## CI da pilha
 
-No último estado observado, os PRs #66–#98 estavam abertos na pilha; o PR #93 passou no CI em `45c6dd0` (`verify`, job 154917550824); o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#100 estavam abertos na pilha; o PR #93 passou no CI em `45c6dd0` (`verify`, job 154917550824); o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#98.
-2. Continuar F30 com contagem de projetos ativos, interface da conta, renovação/upgrade/downgrade e cotas específicas; persistir artefatos F24/F55 em F26 e integrar geração/importação de evidências às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#100.
+2. Continuar F30 com versionamento operacional/escolha de excedentes, renovação/upgrade/downgrade e cotas específicas; persistir artefatos F24/F55 em F26 e integrar geração/importação de evidências às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
 3. Evoluir F55 para aplicativo/repositório real e persistência/manifestos em objetivos; evoluir F24 para pacotes/dependências por fonte autorizada e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
@@ -251,7 +267,7 @@ No último estado observado, os PRs #66–#98 estavam abertos na pilha; o PR #93
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

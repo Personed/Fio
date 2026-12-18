@@ -5,6 +5,7 @@
 - Ordenação tipada por dependência bloqueante, prioridade declarada, prazo e idade, com alternância entre projetos para reduzir inanição.
 - Fila global com teto de dois elegíveis por espaço por lote e alternância por última reivindicação, evitando monopólio seriado de uma conta.
 - Limite simultâneo do espaço aplicado transacionalmente na ativação de planos; a terceira ativação sintética foi recusada com `simultaneous_limit_reached`.
+- Admission control global inicial do executor por travas advisory PostgreSQL: com uma vaga, duas invocações concorrentes produziram uma execução e um reenfileiramento antes do efeito/custo; a segunda concluiu após liberação.
 - Preferências de fuso, horário local, quietude, limite e pausa total.
 - Rotinas locais versionadas em fila durável, com criação idempotente, pausa, retomada, silêncio, reagendamento e retomada após queda.
 - Rotinas por evento persistido para alteração/espera de objetivo, decisão solicitada e dependência liberada, sem job em repouso e com coalescimento de gerações antigas.
@@ -15,6 +16,7 @@
 
 - `cargo test -p fio-server agent_routines`
 - `./scripts/test_agent_routines.sh`
+- `./scripts/test_model_invocation_kvm.sh`
 - `just check`
 - navegador real com backend Rust, PostgreSQL local, Vite e dados sintéticos; ver `ui-evidence.json`.
 
@@ -39,11 +41,12 @@ Os fixtures de plano usados para provar o limite simultâneo foram inseridos dir
 - `evento-resposta-pos-correcao.json` e `evento-espera-resposta.json`: após o achado de higiene da UI, a criação por evento persiste `local_time=null` em vez do horário oculto; a rotina de espera também fica sem job em repouso.
 - `evento-decisao-*.json` e `evento-dependencia-*.json`: cobertura do catálogo inicial completo; `decision_requested` reagiu à criação idempotente de decisão de envio sem repetir job na repetição, e `dependency_released` reagiu à prova GitHub sintética sem repetir efeito/job em redelivery distinto.
 - `evento-aguardando-pos-correcao.webp`, `evento-notificacao-pos-correcao.webp`, `evento-mobile-pos-correcao.webp`, `evento-higiene-*.txt`, `ui-evento-final-evidence.json`, `ui-evento-final.mp4` e `ui-evento-final-animado.webp`: reteste final em navegador real confirmando `local_time=null`, ausência de job inicial, reação ao objetivo e 360 px sem overflow.
+- `admission-teste.txt`, `admission-worker-*.json` e `admission-resumo.json`: prova KVM real de capacity admission; um worker executou e destruiu a microVM, o concorrente retornou `executor_capacity_wait` sem custo/efeito e a segunda invocação concluiu depois com as duas reservas liquidadas uma única vez.
 - `ui-evento.mp4` e `ui-evento-animado.webp`: gravação do reteste de rotinas por evento.
 
 ## Limitações que permanecem em F21
 
 - Rotinas por evento cobrem o catálogo inicial `goal_changed`, `goal_waiting`, `decision_requested` e `dependency_released`; eventos de entrega, fonte, cliente e executor ainda não estão no catálogo.
-- O limite simultâneo é enforcement na ativação de planos, não ainda admission control completo do executor Firecracker.
+- O admission control cobre vagas concorrentes de inferência, mas ainda não mede memória por categoria de microVM nem separa classes de capacidade.
 - Notificações são internas ao espaço; não há envio externo, WhatsApp/email ou preferência de consentimento de canal nesta fatia.
 - Fonte desatualizada é detectada apenas para espera externa antiga; análise semântica e resumo completo multi-projeto continuam abertos.

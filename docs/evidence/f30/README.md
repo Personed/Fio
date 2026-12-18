@@ -10,6 +10,7 @@ Escopo comprovado nesta fatia, em PostgreSQL real e modo de teste:
 - período vencido não renova silenciosamente nem enfileira custo, mas permanece no histórico/exportação;
 - estado `read_only` mantém leitura e bloqueia inferência e reserva manual de custo antes do efeito;
 - papel da aplicação sem escrita no catálogo; trial v1 retirada/v2 ativa não reescreve contrato antigo, enquanto período criado depois usa v2;
+- trial criado na primeira concessão começa no dia corrente e termina exatamente 7 dias depois, sem renovação silenciosa;
 - worker Firecracker/KVM reverifica o contrato antes da execução e falha antes de criar microVM/custo quando o período vira somente leitura;
 - com duas vagas técnicas livres, o plano trial manteve apenas uma execução running; a segunda voltou à fila sem custo e foi processada depois.
 
@@ -21,7 +22,7 @@ Arquivos:
 
 Limitações explícitas:
 
-- ainda não há checkout, webhook/renovação comercial auditada, upgrade/downgrade, portal/ações comerciais nem cotas operacionais específicas de mídia/mensagens/integrações;
+- ainda não há avaliação por convite, checkout, webhook/renovação comercial auditada, upgrade/downgrade, portal/ações comerciais nem cotas operacionais específicas de mídia/mensagens/integrações;
 - os identificadores de provedor são sintéticos e nenhum preço real foi anunciado/cobrado;
 - a contagem de simultaneidade considera execução running, não trabalho apenas pendente na fila;
 - F30 permanece aberta.

@@ -171,7 +171,7 @@ expect(summary['goal']['reserved'],30,'cobertura externa não debita objetivo')
 expect(summary['period']['external_reserved_not_debited'],20,'custo externo visível')
 
 import subprocess
-sql=f"SELECT set_config('app.workspace_id', '{os.environ["COST_WORKSPACE"]}', false); UPDATE usage_periods SET limit_amount=80 WHERE period_start=date_trunc('month', now())::date"
+sql=f"SELECT set_config('app.workspace_id', '{os.environ["COST_WORKSPACE"]}', false); UPDATE usage_periods SET limit_amount=80 WHERE workspace_id='{os.environ["COST_WORKSPACE"]}'"
 subprocess.run(['psql','-h','127.0.0.1','-U','fio_app','-d','fio_cost_test','-c',sql],env={'PGPASSWORD':'fio_app'},check=True,stdout=subprocess.DEVNULL)
 new_internal={'operation_kind':'media','operation_key':'media-1','worst_case_amount':1,'currency':'USD'}
 status,body=req('POST',f'/v1/goals/{goal_id}/cost-reservations',new_internal); expect(status,409,'bloqueio pelo limite do espaço')

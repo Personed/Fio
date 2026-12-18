@@ -24,5 +24,6 @@
   ],
   "regression_scope": "scripts/test_plan_catalog.sh no banco PostgreSQL real fio_plan_catalog_test",
   "trial_conversion_design": "primeiro período pago inicia no fim da avaliação vigente ou na confirmação após expiração, sem prorrateio/sobreposição",
-  "trial_conversion_expiry_time_control": "relógio simulado no banco sintético movendo o período trial para trás; não é mutação permitida em produção"
+  "trial_conversion_expiry_time_control": "relógio simulado no banco sintético movendo o período trial para trás; não é mutação permitida em produção",
+  "trial_conversion_cost_projection_current_trial": true
 }

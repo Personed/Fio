@@ -739,6 +739,11 @@ assert status==200 and conversion_account['current']['plan_key']=='trial' and co
 assert conversion_account['billing_subscription']['plan_key']=='solo' and conversion_account['billing_subscription']['status']=='active',conversion_account.get('billing_subscription')
 conversion_future=conversion_account['history'][0]
 assert conversion_future['plan_key']=='solo' and conversion_future['scheduled'] is True and conversion_future['period_kind']=='initial',conversion_future
+conversion_goal_insert=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{race_workspace}', true), set_config('app.user_id', '{user}', true); INSERT INTO goals (workspace_id,id,title,state,version,priority,budget_amount,budget_currency) VALUES ('{race_workspace}','cbcbcbcb-cbcb-cbcb-cbcb-cbcbcbcbcb02','Custo durante conversão','ready',1,100,10,'USD'); COMMIT;")
+assert conversion_goal_insert.returncode==0,conversion_goal_insert.stderr
+status,conversion_goal_costs=request_as_get(winner_session,winner_csrf,'/v1/goals/cbcbcbcb-cbcb-cbcb-cbcb-cbcbcbcbcb02/costs')
+trial_period_start=conversion_lines[0].split(':')[2]
+assert status==200 and conversion_goal_costs['period']['start']==trial_period_start,(status,conversion_goal_costs.get('period'))
 
 # Se a avaliação terminar antes da confirmação, o pagamento confirmado inicia o plano pago na data da confirmação, sem reabrir a avaliação.
 loser_session,loser_csrf=(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF']) if winner_label=='a' else (os.environ['RACE_A_SESSION'],os.environ['RACE_A_CSRF'])
@@ -996,6 +1001,7 @@ print(json.dumps({
  'trial_conversion_terms_immutable':conversion_terms_update.returncode!=0,
  'trial_conversion_duplicate_live_subscription_rejected':duplicate_live_subscription.returncode!=0,
  'trial_conversion_future_initial':conversion_future['period_kind']=='initial' and conversion_future['scheduled'] is True,
+ 'trial_conversion_cost_projection_current_trial':conversion_goal_costs['period']['start']==trial_period_start,
  'trial_conversion_after_trial_expiry_start':expired_conversion_completed['paid_period_start'],
  'trial_conversion_after_trial_expiry_differs_from_copy':expired_conversion_completed['paid_period_start']!=expired_trial_original_end,
  'trial_conversion_after_trial_expiry_periods':expired_conversion_lines,

@@ -1,5 +1,5 @@
 {
-  "command": "./scripts/test_kvm_project.sh /tmp/fio-artifacts-kvm-report-cleanup",
+  "command": "./scripts/test_kvm_project.sh /tmp/fio-artifacts-kvm-report-proc",
   "environment": "/dev/kvm real, Firecracker/Jailer, rootfs efêmera, sondas sintéticas x86-64; sem execução no host",
   "result": "passed",
   "artifact": {
@@ -26,7 +26,7 @@
     "stderr_empty": true,
     "destroyed": true
   },
-  "process_cleanup": "PID 1 convidado envia SIGKILL aos processos restantes da microVM antes de coletar artefatos; recibo de destruição permanece obrigatório",
+  "process_cleanup": "PID 1 convidado monta procfs confinado, envia SIGKILL aos processos restantes antes de coletar artefatos e mantém recibo de destruição obrigatório",
   "unit_tests": "cargo test -p fio-firecracker project::tests: 2 passed",
   "limitations": [
     "artefatos ainda não persistidos automaticamente em F26",

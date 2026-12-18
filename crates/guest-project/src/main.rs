@@ -674,6 +674,17 @@ fn execute_payload(
 fn main() {
     eprintln!("fio-guest-project: iniciado");
     unsafe {
+        let proc_mounted = libc::mount(
+            b"proc\0".as_ptr() as *const libc::c_char,
+            b"/proc\0".as_ptr() as *const libc::c_char,
+            b"proc\0".as_ptr() as *const libc::c_char,
+            (libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV) as libc::c_ulong,
+            std::ptr::null(),
+        );
+        if proc_mounted != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EBUSY)
+        {
+            fail("não montou procfs confinado do convidado");
+        }
         libc::setgroups(0, std::ptr::null());
         if libc::setgid(65534) != 0 || libc::setuid(65534) != 0 {
             fail("não removeu privilégios do convidado");

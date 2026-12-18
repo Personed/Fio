@@ -30,3 +30,7 @@ Limitações explícitas:
 `plan-projects.json` é a saída sanitizada de `./scripts/test_plan_projects.sh` em PostgreSQL real com GitHub App em modo teste. A instalação sintética concede dois repositórios a um espaço sem período comercial: `octo-org/alpha` fica `included` e `octo-org/beta` fica `plan_limited`. O objetivo no projeto incluído retorna 201; o objetivo no excedente retorna 403. Repetir a sincronização não duplica projetos. Depois que o único projeto incluído é arquivado e um período expirado é registrado, uma segunda instalação com `octo-org/gamma` também fica `plan_limited`, comprovando que período vencido não abre nova franquia.
 
 `plan-projects-browser.json` consolida a validação adversarial em navegador real sobre a mesma árvore: alpha permaneceu utilizável, beta ficou textualmente fora da franquia, o cartão de beta não tinha elemento acionável, a opção beta do seletor ficou desabilitada, teclado/foco funcionaram, 360 px não teve overflow, não houve erro crítico de console e um objetivo sintético foi criado pela UI somente em alpha.
+
+## Conta e catálogo visíveis
+
+`account-plan-browser.json` consolida validação adversarial em navegador real do menu Conta. Foram cobertos estado sem período, trial vigente inserido conforme migração, uso/contrato/datas em pt-BR, comparação trial/Solo/Pro sem preço inventado, ausência de botão falso de contratação, teclado/foco, desktop, zoom 125%, 360 px e console sem erro crítico.

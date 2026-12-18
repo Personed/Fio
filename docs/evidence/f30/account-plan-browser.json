@@ -1,0 +1,358 @@
+{
+  "scope": "F30 account plan UI real-browser validation",
+  "worktree": "/tmp/fio-f30-account-ui-worktree",
+  "database": "fio_account_ui_test",
+  "backend": "127.0.0.1:4100",
+  "vite": "127.0.0.1:4300",
+  "workspace": "34b43f4c-c67d-4d48-83fe-a81d5d697bf3",
+  "insertPeriodSql": "BEGIN\n              set_config              |              set_config              \n--------------------------------------+--------------------------------------\n 34b43f4c-c67d-4d48-83fe-a81d5d697bf3 | 7d500f06-3e58-4212-a477-65d77bf3f25c\n(1 row)\n\nINSERT 0 1\n plan_key | catalog_version | access_state | period_start | period_end | limit_amount | currency |     left     \n----------+-----------------+--------------+--------------+------------+--------------+----------+--------------\n trial    |               1 | trialing     | 2026-12-01   | 2027-01-01 |           30 | USD      | 6a645049ed62\n(1 row)\n\nCOMMIT\n",
+  "apiCurrent": {
+    "catalog": [
+      {
+        "conversion": {
+          "credits_per_execution_minute": 1,
+          "external_costs": "visible_never_double_debited",
+          "rounding": "per_operation_ceiling",
+          "schema": "fio-plan-conversion-v1"
+        },
+        "currency": "USD",
+        "display_name": "Pro (hipótese de teste)",
+        "included_tools": [
+          "model.inference",
+          "project.read",
+          "evidence.read",
+          "message.send.test",
+          "review.request.test"
+        ],
+        "lifecycle_status": "active",
+        "limits": {
+          "active_projects": 10,
+          "concurrent_operations": 2,
+          "execution_minutes": 1200,
+          "included_units": 1200,
+          "integration_units": 5,
+          "media_retention_days": 30,
+          "message_units": 200
+        },
+        "periodicity": "monthly",
+        "plan_key": "pro",
+        "provider_price_id": "test_pro_v1",
+        "version": 1
+      },
+      {
+        "conversion": {
+          "credits_per_execution_minute": 1,
+          "external_costs": "visible_never_double_debited",
+          "rounding": "per_operation_ceiling",
+          "schema": "fio-plan-conversion-v1"
+        },
+        "currency": "USD",
+        "display_name": "Solo (hipótese de teste)",
+        "included_tools": [
+          "model.inference",
+          "project.read",
+          "evidence.read",
+          "message.send.test"
+        ],
+        "lifecycle_status": "active",
+        "limits": {
+          "active_projects": 3,
+          "concurrent_operations": 1,
+          "execution_minutes": 300,
+          "included_units": 300,
+          "integration_units": 3,
+          "media_retention_days": 14,
+          "message_units": 50
+        },
+        "periodicity": "monthly",
+        "plan_key": "solo",
+        "provider_price_id": "test_solo_v1",
+        "version": 1
+      },
+      {
+        "conversion": {
+          "credits_per_execution_minute": 1,
+          "external_costs": "visible_never_double_debited",
+          "rounding": "per_operation_ceiling",
+          "schema": "fio-plan-conversion-v1"
+        },
+        "currency": "USD",
+        "display_name": "Avaliação controlada",
+        "included_tools": [
+          "model.inference",
+          "project.read",
+          "evidence.read"
+        ],
+        "lifecycle_status": "active",
+        "limits": {
+          "active_projects": 1,
+          "concurrent_operations": 1,
+          "execution_minutes": 30,
+          "included_units": 30,
+          "integration_units": 1,
+          "media_retention_days": 3,
+          "message_units": 0
+        },
+        "periodicity": "once",
+        "plan_key": "trial",
+        "provider_price_id": "test_trial_v1",
+        "version": 1
+      }
+    ],
+    "current": {
+      "access_state": "trialing",
+      "catalog_version": 1,
+      "contract": {
+        "catalog_version": 1,
+        "conversion": {
+          "credits_per_execution_minute": 1,
+          "external_costs": "visible_never_double_debited",
+          "rounding": "per_operation_ceiling",
+          "schema": "fio-plan-conversion-v1"
+        },
+        "currency": "USD",
+        "display_name": "Avaliação controlada",
+        "external_cost_policy": {
+          "never_double_debited": true,
+          "visible_separately": true
+        },
+        "included_tools": [
+          "model.inference",
+          "project.read",
+          "evidence.read"
+        ],
+        "limits": {
+          "active_projects": 1,
+          "concurrent_operations": 1,
+          "execution_minutes": 30,
+          "granted_units": 30,
+          "included_units": 30,
+          "integration_units": 1,
+          "media_retention_days": 3,
+          "message_units": 0
+        },
+        "period_end": "2027-01-01",
+        "period_start": "2026-12-01",
+        "periodicity": "once",
+        "plan_key": "trial",
+        "provider_price_id": "test_trial_v1",
+        "provider_subscription_id": "local-test-none",
+        "schema": "fio-plan-contract-v1",
+        "status_at_copy": "trialing"
+      },
+      "contract_digest": "6a645049ed627fc3ce0b12db135f0e323b68d2d85ef425f29a44dc0f8bd37ba7",
+      "contracted_at": "2026-12-18T11:00:16.361378+00:00",
+      "currency": "USD",
+      "limit_amount": 30,
+      "period_end": "2027-01-01",
+      "period_start": "2026-12-01",
+      "plan_key": "trial",
+      "provider_subscription_id": "local-test-none",
+      "usage": {
+        "available": 30,
+        "external_reserved_not_debited": 0,
+        "reserved": 0,
+        "used": 0
+      }
+    },
+    "export": {
+      "client_plan_parameters_accepted": false,
+      "contract_copies_immutable": true,
+      "generated_by": "server"
+    },
+    "history": [
+      {
+        "access_state": "trialing",
+        "catalog_version": 1,
+        "contract": {
+          "catalog_version": 1,
+          "conversion": {
+            "credits_per_execution_minute": 1,
+            "external_costs": "visible_never_double_debited",
+            "rounding": "per_operation_ceiling",
+            "schema": "fio-plan-conversion-v1"
+          },
+          "currency": "USD",
+          "display_name": "Avaliação controlada",
+          "external_cost_policy": {
+            "never_double_debited": true,
+            "visible_separately": true
+          },
+          "included_tools": [
+            "model.inference",
+            "project.read",
+            "evidence.read"
+          ],
+          "limits": {
+            "active_projects": 1,
+            "concurrent_operations": 1,
+            "execution_minutes": 30,
+            "granted_units": 30,
+            "included_units": 30,
+            "integration_units": 1,
+            "media_retention_days": 3,
+            "message_units": 0
+          },
+          "period_end": "2027-01-01",
+          "period_start": "2026-12-01",
+          "periodicity": "once",
+          "plan_key": "trial",
+          "provider_price_id": "test_trial_v1",
+          "provider_subscription_id": "local-test-none",
+          "schema": "fio-plan-contract-v1",
+          "status_at_copy": "trialing"
+        },
+        "contract_digest": "6a645049ed627fc3ce0b12db135f0e323b68d2d85ef425f29a44dc0f8bd37ba7",
+        "contracted_at": "2026-12-18T11:00:16.361378+00:00",
+        "currency": "USD",
+        "limit_amount": 30,
+        "period_end": "2027-01-01",
+        "period_start": "2026-12-01",
+        "plan_key": "trial",
+        "provider_subscription_id": "local-test-none",
+        "usage": {
+          "available": 30,
+          "external_reserved_not_debited": 0,
+          "reserved": 0,
+          "used": 0
+        }
+      }
+    ],
+    "schema": "fio-account-plan-v1",
+    "support": {
+      "channel": "in_app_test_mode",
+      "export_included": true,
+      "history_rows_included": 24,
+      "read_access_after_cancel": true
+    }
+  },
+  "catalogCheck": {
+    "result": {
+      "type": "object",
+      "value": {
+        "articleCount": 3,
+        "articles": [
+          {
+            "text": "Pro (hipótese de teste) v1\n\nPreço: não anunciado nesta fase · moeda USD · cobrança mensal.\n\n10 projeto(s), 2 operação(ões) simultânea(s), 1200 unidades, 1200 minutos, retenção de 30 dia(s); mensagens 200; integrações 5.\n\nCancelamento: leitura, histórico e exportação preservados; contratação/alteração ainda indisponível.",
+            "actions": 0
+          },
+          {
+            "text": "Solo (hipótese de teste) v1\n\nPreço: não anunciado nesta fase · moeda USD · cobrança mensal.\n\n3 projeto(s), 1 operação(ões) simultânea(s), 300 unidades, 300 minutos, retenção de 14 dia(s); mensagens 50; integrações 3.\n\nCancelamento: leitura, histórico e exportação preservados; contratação/alteração ainda indisponível.",
+            "actions": 0
+          },
+          {
+            "text": "Avaliação controlada v1\n\nPreço: não anunciado nesta fase · moeda USD · cobrança única.\n\n1 projeto(s), 1 operação(ões) simultânea(s), 30 unidades, 30 minutos, retenção de 3 dia(s); mensagens 0; integrações 1.\n\nCancelamento: leitura, histórico e exportação preservados; contratação/alteração ainda indisponível.",
+            "actions": 0
+          }
+        ],
+        "mentions": {
+          "priceNotAnnounced": 3,
+          "unavailable": 3
+        },
+        "buttons": []
+      }
+    }
+  },
+  "desktopLayout": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 1280,
+        "clientWidth": 1265,
+        "scrollWidth": 1265,
+        "menu": {
+          "left": 811,
+          "right": 1253,
+          "width": 442,
+          "bottom": 467
+        },
+        "scrollX": 0,
+        "overflowing": 0,
+        "summaryFocusVisible": true
+      }
+    }
+  },
+  "zoom125": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 1024,
+        "clientWidth": 1012,
+        "scrollWidth": 1012,
+        "scrollX": 0,
+        "menu": {
+          "left": 558,
+          "right": 1000,
+          "width": 442
+        },
+        "overflowing": 0
+      }
+    }
+  },
+  "mobile360": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 360,
+        "clientWidth": 360,
+        "scrollWidth": 360,
+        "bodyScrollWidth": 360,
+        "scrollX": 0,
+        "maxScrollX": 0,
+        "menu": {
+          "left": 8,
+          "right": 352,
+          "width": 344
+        },
+        "plano": {
+          "left": 21,
+          "right": 339,
+          "width": 318
+        },
+        "overflowing": []
+      }
+    }
+  },
+  "mobileComparison": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 360,
+        "clientWidth": 360,
+        "scrollWidth": 360,
+        "bodyScrollWidth": 360,
+        "scrollX": 0,
+        "maxScrollX": 0,
+        "menuWidth": 344,
+        "compareOpen": true,
+        "articleCount": 3,
+        "articlesInside": true,
+        "overflowing": []
+      }
+    }
+  },
+  "focus": {
+    "result": {
+      "type": "object",
+      "value": {
+        "found": true,
+        "focusVisible": true,
+        "outline": "rgb(103, 232, 249) solid 3px",
+        "boxShadow": "none",
+        "text": "Conta"
+      }
+    }
+  },
+  "consoleSummary": "total=6 critical=0\n[]",
+  "screenshots": {
+    "sem_periodo": "/tmp/fio-f30-account-artifacts/conta-sem-periodo.png",
+    "comparacao_desktop": "/tmp/fio-f30-account-artifacts/comparacao-planos-desktop.png",
+    "periodo_atual_desktop": "/tmp/fio-f30-account-artifacts/conta-periodo-atual-desktop.png",
+    "foco_teclado": "/tmp/fio-f30-account-artifacts/foco-conta-teclado.png",
+    "zoom125": "/tmp/fio-f30-account-artifacts/zoom-125-conta.png",
+    "mobile360": "/tmp/fio-f30-account-artifacts/mobile-360-conta.png",
+    "mobile_comparacao": "/tmp/fio-f30-account-artifacts/mobile-360-comparacao.png",
+    "mobile_comparacao_rolada": "/tmp/fio-f30-account-artifacts/mobile-360-comparacao-rolada.png"
+  },
+  "recording": "/home/ubuntu/screencasts/rec-f30-account-plan/rec-f30-account-plan-edited.mp4"
+}

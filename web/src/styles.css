@@ -622,3 +622,21 @@ pre {
     grid-template-columns: 1fr;
   }
 }
+
+.conta-plano {
+  margin: .75rem 0;
+  padding-top: .75rem;
+  border-top: 1px solid rgba(255,255,255,.12);
+  display: grid;
+  gap: .55rem;
+  max-width: 26rem;
+}
+.conta-plano h2 { font-size: 1rem; margin: 0; }
+.conta-plano p { margin: 0; }
+.conta-plano dl { margin: 0; display: grid; gap: .35rem; }
+.conta-plano dt { font-weight: 700; }
+.conta-plano dd { margin: 0; }
+.comparar-planos article {
+  border-top: 1px solid rgba(255,255,255,.1);
+  padding: .55rem 0;
+}

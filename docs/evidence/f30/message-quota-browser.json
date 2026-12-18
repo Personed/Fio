@@ -1,0 +1,71 @@
+{
+  "escopo": "reteste focado de erros locais em Decisões",
+  "video": "/home/ubuntu/screencasts/rec-f30-message-quota-retest/rec-f30-message-quota-retest-edited.mp4",
+  "trial": {
+    "erro": {
+      "found": true,
+      "text": "O plano contratado não inclui envio de mensagens neste ambiente.",
+      "insideForm": true,
+      "visible": true,
+      "fullyVisible": false,
+      "rect": {
+        "top": 788.6875,
+        "bottom": 841.078125,
+        "left": 62,
+        "right": 1203
+      },
+      "viewportHeight": 841,
+      "scrollY": 511,
+      "activeIsAlert": true,
+      "activeTag": "P",
+      "activeRole": "alert",
+      "tabIndex": -1
+    },
+    "banco": "trial_send_requests=0\ntrial_decisions=0"
+  },
+  "quota": {
+    "erro": {
+      "found": true,
+      "text": "A franquia de mensagens do período está esgotada; nenhuma nova intenção foi enfileirada.",
+      "insideDecisionCard": true,
+      "cardStatus": "pending · versão 1",
+      "visible": true,
+      "fullyVisible": true,
+      "rect": {
+        "top": 608.9921875,
+        "bottom": 710.9765625,
+        "left": 62,
+        "right": 409
+      },
+      "viewportHeight": 841,
+      "scrollY": 2708.5,
+      "activeIsAlert": true,
+      "activeTag": "P",
+      "activeRole": "alert",
+      "tabIndex": -1
+    },
+    "banco": "outbox=2\npending=1"
+  },
+  "mobile_360": {
+    "clientWidth": 360,
+    "innerWidth": 360,
+    "scrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0,
+    "overflowing": [],
+    "alert": {
+      "width": 276,
+      "left": 42,
+      "right": 318
+    },
+    "card": {
+      "width": 310,
+      "left": 25,
+      "right": 335
+    }
+  },
+  "console": "total=3 critical=0\n[]",
+  "resultado": "passou no escopo retestado"
+}

@@ -52,3 +52,7 @@ Limitações explícitas:
 ## Franquia explícita de integrações
 
 `integration-franchise.json` registra classificação de excedente, `integration_plan_capacity` e disputa simultânea `[200,409]`. `integration-franchise-browser.json` registra navegador real com erro local, confirmação, degradação de dependentes, não promoção, reload, desktop e 360 px. `integration-franchise-focus-retest.json` registra a correção de foco por teclado em integração e projeto.
+
+## Franquia operacional de mensagens
+
+`message-quota.json` registra corrida de autorizações `[200,409]`, erro `plan_message_quota_exceeded`, exatamente duas intenções com `message_unit_key` e trial sem ferramenta. `message-quota-browser.json` registra reteste de navegador real após correção de erro/foco local em formulário/cartão, sem persistência indevida, com 360 px e console limpos.

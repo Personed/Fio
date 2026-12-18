@@ -24,7 +24,9 @@ A retenção de mídia de novas evidências agora é enforcement real do plano: 
 
 A franquia de integrações agora tem classificação e escolha explícita: excedentes permanecem visíveis como fora do plano, inclusão respeita `integration_units`, exclusão exige confirmação e dependentes não são promovidos automaticamente. Ver [ADR 0015](adr/0015-franquia-integracoes.md).
 
-Ainda faltam emissão administrativa auditada, checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, cotas operacionais de mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
+`message_units` agora é enforcement real no envio autorizado em modo teste: o contrato precisa incluir a ferramenta, a aprovação reverifica o plano antes do efeito, cada intenção durável conta uma unidade no período e disputas simultâneas não excedem a franquia. Rascunho/recusa/repetição/recibo não consomem nova mensagem. Ver [ADR 0016](adr/0016-franquia-mensagens.md).
+
+Ainda faltam emissão administrativa auditada, checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 

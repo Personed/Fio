@@ -75,8 +75,8 @@ INSERT INTO installation_repositories (workspace_id, installation_id, external_i
 VALUES ('$workspace', '$installation', '11017', 'octo-org', 'plano', 'octo-org/plano', 'main');
 INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
 VALUES ('$workspace', '$project', '$installation', '11017', 'octo-org/plano', 'ready', 'active');
-INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
-VALUES ('$workspace', CURRENT_DATE, (CURRENT_DATE + 7)::date, 100, 'USD');
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency, plan_key, catalog_version)
+VALUES ('$workspace', CURRENT_DATE, (CURRENT_DATE + 7)::date, 100, 'USD', 'solo', 1);
 INSERT INTO project_facts (workspace_id, id, project_id, fact_type, fact_key, state, sha, event_time_unix, observed_at_unix, payload)
 VALUES ('$workspace', 'efefefef-efef-efef-efef-efefefefefef', '$project', 'pull_request', 'PR_CONTEXTO:17', 'open', 'abc123def', 100, 100, '{"origem":"sintética"}');
 COMMIT;

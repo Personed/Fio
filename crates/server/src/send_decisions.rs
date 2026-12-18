@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{authenticate, set_context, sha256_hex, valid_csrf};
 use crate::costs::{lock_current_period, totals_for_goal, totals_for_period};
+use fio_adapters::plan_entitlements::current_plan_access;
 
 #[derive(Deserialize)]
 pub struct CreateSendDecisionRequest {
@@ -494,6 +495,34 @@ pub async fn create_send_decision(
             "a ferramenta de envio está indisponível neste piloto",
         );
     }
+    let plan = match current_plan_access(&mut tx, auth.workspace_id).await {
+        Ok(plan) => plan,
+        Err(error) => {
+            tracing::warn!(%error, "send decision plan access failure");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let Some(plan) = plan else {
+        return error(
+            StatusCode::FORBIDDEN,
+            "plan_not_entitled",
+            "período de assinatura ativo ausente ou vencido",
+        );
+    };
+    if !matches!(plan.access_state.as_str(), "trialing" | "active") {
+        return error(
+            StatusCode::FORBIDDEN,
+            "plan_not_entitled",
+            "a assinatura atual permite leitura, não preparação de envio",
+        );
+    }
+    if !plan.includes_test_tool("message.send") {
+        return error(
+            StatusCode::FORBIDDEN,
+            "plan_tool_not_included",
+            "o plano contratado não inclui envio de mensagens neste ambiente",
+        );
+    }
     let estimated_cost = tool.get::<i64, _>("estimated_cost_amount");
     let currency = tool.get::<String, _>("currency");
     if currency != goal.get::<String, _>("budget_currency").trim() {
@@ -795,6 +824,33 @@ pub(crate) async fn apply_send_alternative(
     {
         return Err("send_authorization_invalid".to_string());
     }
+    let plan = current_plan_access(tx, workspace_id)
+        .await
+        .map_err(|_| "db".to_string())?;
+    let Some(plan) = plan else {
+        return Err("plan_not_entitled".to_string());
+    };
+    if !matches!(plan.access_state.as_str(), "trialing" | "active")
+        || !plan.includes_test_tool("message.send")
+    {
+        return Err("plan_tool_not_included".to_string());
+    }
+    let used_messages = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM outbox_messages
+         WHERE workspace_id = $1
+           AND message_unit_key IS NOT NULL
+           AND created_at >= $2::date::timestamptz
+           AND created_at < $3::date::timestamptz",
+    )
+    .bind(workspace_id)
+    .bind(plan.period_start)
+    .bind(plan.period_end)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| "db".to_string())?;
+    if used_messages >= i64::from(plan.message_units) {
+        return Err("plan_message_quota_exceeded".to_string());
+    }
     let outbox_id = Uuid::new_v4();
     let dedupe_key = format!("send-request:{send_request_id}");
     let effect_key = format!("send-decision:{decision_id}");
@@ -809,8 +865,8 @@ pub(crate) async fn apply_send_alternative(
     });
     sqlx::query(
         "INSERT INTO outbox_messages (
-           workspace_id, id, channel, destination, transport_dedupe_key, business_effect_key, payload
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+           workspace_id, id, channel, destination, transport_dedupe_key, business_effect_key, payload, message_unit_key
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(workspace_id)
     .bind(outbox_id)
@@ -819,6 +875,7 @@ pub(crate) async fn apply_send_alternative(
     .bind(&dedupe_key)
     .bind(&effect_key)
     .bind(&payload)
+    .bind(&effect_key)
     .execute(&mut **tx)
     .await
     .map_err(|_| "db".to_string())?;

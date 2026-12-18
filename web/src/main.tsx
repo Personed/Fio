@@ -1096,11 +1096,13 @@ const areas: Array<{ id: Area; titulo: string; descricao: string }> = [
 function CartaoDecisaoHumana({
   decisao,
   ocupado,
+  erro,
   onResponder,
   onSalvarRegra,
 }: {
   decisao: DecisaoHumana;
   ocupado: string;
+  erro: string;
   onResponder: (decisao: DecisaoHumana, action: 'approve' | 'refuse' | 'defer', alternativeKey: string, motivo: string) => void;
   onSalvarRegra: (decisao: DecisaoHumana, regra: { project_id: string; approved_excerpt: string; rule_text: string; valid_hours: number }) => void;
 }) {
@@ -1110,6 +1112,12 @@ function CartaoDecisaoHumana({
   const [regraTrecho, setRegraTrecho] = useState('');
   const [regraTexto, setRegraTexto] = useState('');
   const [regraHoras, setRegraHoras] = useState(24);
+  const erroRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!erro) return;
+    erroRef.current?.focus();
+    erroRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [erro]);
   const pendente = decisao.status === 'pending';
   const podeSalvarRegra = ['applied', 'refused'].includes(decisao.status) && !decisao.saved_rule_id;
   const recomendada = decisao.recommendation_key;
@@ -1176,6 +1184,7 @@ function CartaoDecisaoHumana({
             <button type="button" className="danger" disabled={!motivo.trim() || ocupado === decisao.id} onClick={() => onResponder(decisao, 'refuse', '', motivo)}>Recusar</button>
             <button type="button" disabled={ocupado === decisao.id} onClick={() => onResponder(decisao, 'defer', '', motivo || 'adiado pelo responsável no painel')}>Adiar 1 hora</button>
           </div>
+          {erro && <p ref={erroRef} tabIndex={-1} className="erro" role="alert">{erro}</p>}
         </>
       ) : (
         <>
@@ -1238,11 +1247,13 @@ function FormularioEnvioTeste({
   objetivos,
   clientes,
   ocupado,
+  erro,
   onCriar,
 }: {
   objetivos: Objetivo[];
   clientes: Cliente[];
   ocupado: boolean;
+  erro: string;
   onCriar: (entrada: { goal_id: string; project_id: string; client_id: string; recipient_id: string; purpose: string; exact_text: string; media: Array<{ kind: string; label: string; digest: string; source_key: string }> }) => void;
 }) {
   const objetivosElegiveis = objetivos.filter((objetivo) => objetivo.project_id);
@@ -1253,6 +1264,12 @@ function FormularioEnvioTeste({
   const [exactText, setExactText] = useState('');
   const [mediaLabel, setMediaLabel] = useState('');
   const [mediaDigest, setMediaDigest] = useState('');
+  const erroRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!erro) return;
+    erroRef.current?.focus();
+    erroRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [erro]);
   const objetivo = objetivosElegiveis.find((item) => item.id === goalId) ?? objetivosElegiveis[0];
   const cliente = clientes.find((item) => item.id === clientId) ?? clientes[0];
   const contato = cliente?.contacts.find((item) => item.id === recipientId) ?? cliente?.contacts[0];
@@ -1305,6 +1322,7 @@ function FormularioEnvioTeste({
         </label>
       )}
       <button type="submit" disabled={ocupado || !exactText.trim()}>Criar decisão de envio</button>
+      {erro && <p ref={erroRef} tabIndex={-1} className="erro" role="alert">{erro}</p>}
     </form>
   );
 }
@@ -1674,6 +1692,8 @@ function App() {
     pr_numbers: '',
   });
   const [erroAcao, setErroAcao] = useState('');
+  const [erroEnvioTeste, setErroEnvioTeste] = useState('');
+  const [errosDecisao, setErrosDecisao] = useState<Record<string, string>>({});
   const autenticado = sessao !== null && sessao !== 'verificando';
 
   async function carregar(incremental = true) {
@@ -2125,6 +2145,7 @@ function App() {
 
   async function responderDecisao(decisao: DecisaoHumana, action: 'approve' | 'refuse' | 'defer', alternativeKey: string, motivo: string) {
     setErroAcao('');
+    setErrosDecisao((atual) => ({ ...atual, [decisao.id]: '' }));
     setDecisaoOcupada(decisao.id);
     try {
       await api(`/v1/decisions/${decisao.id}/resolve`, mutacao('POST', {
@@ -2135,8 +2156,19 @@ function App() {
         ...(action === 'defer' ? { defer_minutes: 60 } : {}),
       }));
       await carregar(true);
-    } catch {
-      setErroAcao('A decisão não foi aplicada; validade, versão, orçamento, permissão ou HEAD podem ter mudado em outra aba.');
+    } catch (error) {
+      let codigo = '';
+      try {
+        codigo = JSON.parse((error as Error).message)?.error ?? '';
+      } catch {
+        // resposta não JSON mantém a causa genérica
+      }
+      const mensagem = codigo === 'plan_message_quota_exceeded'
+        ? 'A franquia de mensagens do período está esgotada; nenhuma nova intenção foi enfileirada.'
+        : codigo === 'plan_tool_not_included'
+        ? 'O plano contratado não inclui envio de mensagens neste ambiente.'
+        : 'A decisão não foi aplicada; validade, versão, orçamento, permissão ou HEAD podem ter mudado em outra aba.';
+      setErrosDecisao((atual) => ({ ...atual, [decisao.id]: mensagem }));
     } finally {
       setDecisaoOcupada('');
     }
@@ -2160,6 +2192,7 @@ function App() {
 
   async function criarDecisaoEnvio(entrada: { goal_id: string; project_id: string; client_id: string; recipient_id: string; purpose: string; exact_text: string; media: Array<{ kind: string; label: string; digest: string; source_key: string }> }) {
     setErroAcao('');
+    setErroEnvioTeste('');
     setDecisaoOcupada('novo-envio');
     try {
       await api(`/v1/goals/${entrada.goal_id}/send-decisions`, mutacao('POST', {
@@ -2173,8 +2206,18 @@ function App() {
       }));
       envioIdempotencyRef.current = crypto.randomUUID();
       await carregar(true);
-    } catch {
-      setErroAcao('A decisão de envio não foi criada; destinatário, vínculo, saldo ou ferramenta podem estar indisponíveis.');
+    } catch (error) {
+      let codigo = '';
+      try {
+        codigo = JSON.parse((error as Error).message)?.error ?? '';
+      } catch {
+        // resposta não JSON mantém a causa genérica
+      }
+      setErroEnvioTeste(codigo === 'plan_tool_not_included'
+        ? 'O plano contratado não inclui envio de mensagens neste ambiente.'
+        : codigo === 'plan_not_entitled'
+        ? 'Não há período de assinatura vigente para preparar envio.'
+        : 'A decisão de envio não foi criada; destinatário, vínculo, saldo ou ferramenta podem estar indisponíveis.');
     } finally {
       setDecisaoOcupada('');
     }
@@ -2602,11 +2645,11 @@ function App() {
               <h2>Decisões</h2>
               <p>Somente escolhas que exigem escopo, custo ou permissão. Decisões de escopo não autorizam envio; decisões de envio valem somente para o destinatário, texto, mídia, ambiente e validade exibidos e não são aceite do cliente.</p>
               <SecaoRotinasNotificacoes preferencias={preferencias} rotinas={rotinas} notificacoes={notificacoes} ocupado={decisaoOcupada !== ''} onSalvarPreferencias={salvarPreferenciasNotificacao} onCriarRotina={criarRotinaAgente} onAcaoRotina={acaoRotinaAgente} />
-              <FormularioEnvioTeste objetivos={objetivos} clientes={clientes} ocupado={decisaoOcupada !== ''} onCriar={criarDecisaoEnvio} />
+              <FormularioEnvioTeste objetivos={objetivos} clientes={clientes} ocupado={decisaoOcupada !== ''} erro={erroEnvioTeste} onCriar={criarDecisaoEnvio} />
               {decisoesHumanas.length > 0 && (
                 <div className="cards">
                   {decisoesHumanas.map((decisao) => (
-                    <CartaoDecisaoHumana key={decisao.id} decisao={decisao} ocupado={decisaoOcupada} onResponder={responderDecisao} onSalvarRegra={salvarRegraDecisao} />
+                    <CartaoDecisaoHumana key={decisao.id} decisao={decisao} ocupado={decisaoOcupada} erro={errosDecisao[decisao.id] ?? ''} onResponder={responderDecisao} onSalvarRegra={salvarRegraDecisao} />
                   ))}
                 </div>
               )}

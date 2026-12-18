@@ -1426,6 +1426,27 @@ pub async fn respond_decision_request(
                         "destinatário, ambiente, reserva, ferramenta ou estado do objetivo não permitem este envio agora",
                     );
                 }
+                Err(reason) if reason == "plan_not_entitled" => {
+                    return error(
+                        StatusCode::FORBIDDEN,
+                        "plan_not_entitled",
+                        "período de assinatura ativo ausente ou vencido",
+                    );
+                }
+                Err(reason) if reason == "plan_tool_not_included" => {
+                    return error(
+                        StatusCode::FORBIDDEN,
+                        "plan_tool_not_included",
+                        "o plano contratado não inclui envio de mensagens neste ambiente",
+                    );
+                }
+                Err(reason) if reason == "plan_message_quota_exceeded" => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "plan_message_quota_exceeded",
+                        "a franquia de mensagens do período está esgotada",
+                    );
+                }
                 Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             }
         } else {

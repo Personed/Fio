@@ -6,6 +6,9 @@ use uuid::Uuid;
 pub const CONTROL_VSOCK_PORT: u32 = 1052;
 pub const PROJECT_VSOCK_PORT: u32 = 1053;
 pub const MAX_FRAME_BYTES: u32 = 64 * 1024;
+pub const PROJECT_PROTOCOL_VERSION: u16 = 2;
+pub const PROJECT_PAYLOAD_MAX_BYTES: u64 = 1024 * 1024;
+pub const PROJECT_PAYLOAD_CHUNK_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentWorkContext {
@@ -59,7 +62,9 @@ pub struct ProjectWorkContext {
     pub credential_token: String,
     pub credential_expires_at_unix: u64,
     pub entry_name: String,
-    pub payload_hex: String,
+    pub payload_digest: String,
+    pub payload_bytes: u64,
+    pub protocol_version: u16,
     pub wall_timeout_ms: u64,
     pub cpu_seconds: u64,
     pub max_processes: u64,
@@ -84,6 +89,11 @@ pub struct ProjectResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectHostFrame {
     WorkContext(ProjectWorkContext),
+    PayloadChunk {
+        sequence: u32,
+        data_hex: String,
+        final_chunk: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

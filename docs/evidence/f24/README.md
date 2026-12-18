@@ -1,11 +1,12 @@
 # Evidência sanitizada F24 · execução inicial de projeto
 
-Data UTC da coleta: 2026-12-17. Comando completo: `just test-kvm`; a parte F24 usou `./scripts/test_kvm_project.sh reports/kvm-project`. Ambiente: Linux com `/dev/kvm`, Firecracker/Jailer v1.18.0, sondas assembly sintéticas estáticas, sem Docker, sem dados reais e sem executar as sondas no host.
+Data UTC da coleta: 2026-12-18. Comando completo: `just test-kvm`; a parte F24 usou `./scripts/test_kvm_project.sh reports/kvm-project`. Ambiente: Linux com `/dev/kvm`, Firecracker/Jailer v1.18.0, sondas assembly sintéticas estáticas, sem Docker, sem dados reais e sem executar as sondas no host.
 
 ## Resultados principais
 
 - Agente e projeto executaram concorrentes com microVMs distintas; ambos foram destruídos.
 - `success`: código 42 e `probe-ok` dentro da microVM, com digest/HMAC validados e destruição registrada.
+- `large_success`: payload de 209.528 bytes transportado em chunks vsock, montado no convidado, digest revalidado dentro da microVM, código 43 e `large-ok`, com destruição registrada.
 - `sequence`: duas execuções usaram microVMs distintas e ambas foram destruídas.
 - `timeout`: processo em loop foi encerrado pelo timeout de parede e a microVM foi destruída.
 - `cpu`: processo terminou antes do timeout de parede ao atingir `RLIMIT_CPU`.
@@ -16,8 +17,8 @@ Data UTC da coleta: 2026-12-17. Comando completo: `just test-kvm`; a parte F24 u
 - `tamper`: payload com digest divergente foi rejeitado antes da criação.
 - Órfão intencional foi reconciliado; `/dev/null` como KVM falhou sem fallback.
 
-`summary.json` tem tempos, saídas curtas e hashes de versão. Logs completos do kernel não são versionados por não acrescentarem prova.
+`summary.json` tem tempos, saídas curtas e hashes de versão. `teste-fluxo.txt` consolida a saída final da prova. Logs completos do kernel não são versionados por não acrescentarem prova.
 
 ## Limitação
 
-Não houve código real de cliente, dependências completas, integração com fila/objetivos ou reconciliação monetária. A prova é operacional de isolamento, não homologação de projeto externo.
+Não houve código real de cliente, pacote de dependências completo/manifesto de fontes autorizadas, integração com fila/objetivos ou reconciliação monetária. A prova é operacional de isolamento e transporte, não homologação de projeto externo.

@@ -1,6 +1,7 @@
 use crate::contract::{WorkKind, WorkRequest, issue_credential, microvm_spec_from_work, now_unix};
 use crate::{DestroyReceipt, FirecrackerError, FirecrackerOrchestrator, MicroVm, Result};
 use fio_guest_protocol::{
+    PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES, PROJECT_PROTOCOL_VERSION,
     PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame, ProjectResult,
     ProjectResultAuthFields, ProjectWorkContext, compute_project_auth, encode_frame,
     frame_payload_length,
@@ -122,6 +123,7 @@ async fn write_frame<T: serde::Serialize>(
 async fn exchange_with_project(
     vm: &MicroVm,
     context: &ProjectWorkContext,
+    payload: &[u8],
 ) -> Result<(ProjectResult, u128)> {
     let started = Instant::now();
     let mut stream =
@@ -129,6 +131,22 @@ async fn exchange_with_project(
             .await?;
     vm.touch_activity().await;
     write_frame(&mut stream, &ProjectHostFrame::WorkContext(context.clone())).await?;
+    let chunks = payload
+        .chunks(PROJECT_PAYLOAD_CHUNK_BYTES)
+        .collect::<Vec<_>>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        write_frame(
+            &mut stream,
+            &ProjectHostFrame::PayloadChunk {
+                sequence: u32::try_from(index).map_err(|_| {
+                    FirecrackerError::InvalidApiResponse("sequência de payload excedeu u32".into())
+                })?,
+                data_hex: hex::encode(chunk),
+                final_chunk: index + 1 == chunks.len(),
+            },
+        )
+        .await?;
+    }
     let frame: ProjectGuestFrame = tokio::time::timeout(
         Duration::from_millis(context.wall_timeout_ms).saturating_add(Duration::from_secs(8)),
         read_frame::<ProjectGuestFrame>(&mut stream),
@@ -154,9 +172,9 @@ pub async fn run_project_once(
             "execução de projeto exige WorkKind::ProjectCode".into(),
         ));
     }
-    if input.payload.is_empty() || input.payload.len() > 16 * 1024 {
+    if input.payload.is_empty() || input.payload.len() as u64 > PROJECT_PAYLOAD_MAX_BYTES {
         return Err(FirecrackerError::InvalidSpec(
-            "payload de prova fora do limite inicial".into(),
+            "payload de projeto fora do limite contratado".into(),
         ));
     }
     if input.entry_name.is_empty()
@@ -213,7 +231,9 @@ pub async fn run_project_once(
         credential_token: credential.token.clone(),
         credential_expires_at_unix: credential.expires_at_unix,
         entry_name: input.entry_name,
-        payload_hex: hex::encode(&input.payload),
+        payload_digest: payload_digest.clone(),
+        payload_bytes: input.payload.len() as u64,
+        protocol_version: PROJECT_PROTOCOL_VERSION,
         wall_timeout_ms: input.wall_timeout.as_millis() as u64,
         cpu_seconds: input.cpu_seconds,
         max_processes: input.max_processes,
@@ -224,7 +244,7 @@ pub async fn run_project_once(
     let started = Instant::now();
     let vm = orchestrator.create_microvm(spec).await?;
     let boot_config_ms = started.elapsed().as_millis();
-    let exchange = exchange_with_project(&vm, &context).await;
+    let exchange = exchange_with_project(&vm, &context, &input.payload).await;
     let log_tail = crate::tail_text(&vm.jail_root().join("firecracker.log"), 8000).await;
     let microvm_id = vm.id();
     let receipt: DestroyReceipt = vm.destroy().await?;

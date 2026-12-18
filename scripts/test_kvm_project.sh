@@ -17,6 +17,8 @@ run_as_root() {
 }
 
 ./scripts/build_project_probes.sh >/dev/null
+mkdir -p ops/firecracker
+./scripts/fetch_firecracker_assets.sh >/dev/null
 ./scripts/prepare_agent_rootfs.sh >/dev/null
 : > ops/firecracker/empty-package.bin
 cargo build -q -p fio-firecracker --example run_project_execution --example run_agent_runtime
@@ -32,7 +34,7 @@ project_pid=$!
 wait "$agent_pid"
 wait "$project_pid"
 
-for mode in success sequence timeout cpu memory disk network fork tamper; do
+for mode in success large sequence timeout cpu memory disk network fork tamper; do
   sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
   run_as_root FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
 done
@@ -55,6 +57,10 @@ success=load('success.json')
 assert success['result']['exit_code']==42
 assert success['result']['stdout']=='probe-ok\n'
 assert success['destroyed_at_epoch_seconds']>0
+large=load('large.json')
+assert large['result']['exit_code']==43
+assert large['result']['stdout']=='large-ok\n'
+assert large['destroyed_at_epoch_seconds']>0
 sequence=load('sequence.json')
 assert sequence['distinct_microvms'] is True
 assert sequence['first']['microvm_id']!=sequence['second']['microvm_id']
@@ -93,6 +99,7 @@ err=(out/'no-kvm.err').read_text()
 assert 'KVM' in err or 'kvm' in err
 print(json.dumps({
   'success_exit': success['result']['exit_code'],
+  'large_streamed_exit': large['result']['exit_code'],
   'agent_project_concurrent_distinct': True,
   'sequence_distinct_microvms': sequence['distinct_microvms'],
   'timeout_destroyed': timeout['result']['timed_out'] and bool(timeout['destroyed_at_epoch_seconds']),

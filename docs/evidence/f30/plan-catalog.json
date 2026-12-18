@@ -1,8 +1,8 @@
 {
   "stage": "plan_catalog_ok",
-  "goal_id": "6cc53b7f-4272-45a0-9966-795a2daac93e",
-  "first_invocation": "14c13949-4738-45ea-ac38-4863c1741b1d",
-  "second_invocation": "54e4df6c-529a-4c13-9ec9-94786fcc58bc",
+  "goal_id": "e83e5fce-437e-4fbf-8cf7-44d814395c8b",
+  "first_invocation": "57be4d1f-c017-4feb-9de8-3ccef895559d",
+  "second_invocation": "76490530-107a-4031-b46d-dd8f47bc58f2",
   "plan_key": "trial",
   "contract_digest": "ff63d540a47edd400aef52a303ccdd9d8392a33ac1cbec9e14d9bec92d784f2d",
   "denied_error": "plan_not_entitled",
@@ -13,7 +13,9 @@
     "solo",
     "trial"
   ],
-  "expired_goal_id": "485f3f12-c37d-48e3-9157-420bca065856",
+  "billing_customer_unique": true,
+  "billing_customer_replay": true,
+  "expired_goal_id": "55c35960-1d64-43b2-b763-53305ef203db",
   "old_contract_version": 1,
   "new_period_catalog_version": 2,
   "new_period_included_units": 45,

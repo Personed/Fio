@@ -28,6 +28,8 @@ A franquia de integrações agora tem classificação e escolha explícita: exce
 
 A emissão de convites trial agora tem caminho operacional auditado: `fio-admin issue-trial-invite` exige credencial administrativa, operador e motivo, usa a versão ativa do catálogo, fixa 7 dias, mostra o token uma única vez e grava somente hash. Não há endpoint público de emissão. Ver [ADR 0017](adr/0017-emissao-administrativa-convites.md).
 
+O espaço já pode associar um cliente de cobrança em modo teste com unicidade, validação de dono e sem cartão armazenado; isso é fundação para checkout, não concessão nem cobrança. Ver [ADR 0018](adr/0018-cliente-cobranca-teste.md).
+
 Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, minutos/conversão operacional e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado

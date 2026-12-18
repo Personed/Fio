@@ -124,6 +124,21 @@ assert catalog['solo']['limits']['active_projects']==3
 assert catalog['pro']['limits']['active_projects']==10
 assert catalog['pro']['limits']['concurrent_operations']==2
 assert 'model.inference' in catalog['trial']['included_tools']
+
+# Cliente de cobrança em modo teste: único por espaço/provedor, somente dono e sem cartão.
+status,billing_denied=req('POST','/v1/account/billing-customer',{},csrf_token=False)
+assert status==401 or status==403,(status,billing_denied)
+status,billing_created=req('POST','/v1/account/billing-customer',{})
+assert status==201,(status,billing_created)
+assert billing_created['provider']=='test-local' and billing_created['provider_customer_id'].startswith('cus_test_'),billing_created
+assert 'card' not in json.dumps(billing_created).lower(),billing_created
+status,billing_repeat=req('POST','/v1/account/billing-customer',{})
+assert status==200 and billing_repeat['id']==billing_created['id'],(status,billing_repeat,billing_created)
+billing_count_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_customers WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert billing_count_result.returncode==0,billing_count_result.stderr
+assert billing_count_result.stdout.strip()=='1',billing_count_result.stdout
+status,account_after_billing=req('GET','/v1/account/plan',csrf_token=False)
+assert status==200 and account_after_billing['billing_customer']['id']==billing_created['id'],(status,account_after_billing.get('billing_customer'))
 status,body=req('POST','/v1/account/plan',{'plan_key':'pro','included_units':999999})
 assert status in (404,405), status
 
@@ -348,6 +363,8 @@ print(json.dumps({
  'read_only_error':denied_readonly['error'],
  'read_only_cost_error':denied_cost['error'],
  'catalog_plans':sorted(catalog),
+ 'billing_customer_unique':billing_count_result.stdout.strip()=='1',
+ 'billing_customer_replay':billing_repeat['id']==billing_created['id'],
  'expired_goal_id':expired_goal_id,
  'old_contract_version':after_retire['current']['catalog_version'],
  'new_period_catalog_version':int(match.group(1)),

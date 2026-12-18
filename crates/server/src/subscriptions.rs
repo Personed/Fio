@@ -283,6 +283,121 @@ pub async fn accept_trial_invitation(
     invitation_response(&inserted, false)
 }
 
+fn billing_customer_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-billing-customer-v1",
+        "id": row.get::<Uuid, _>("id"),
+        "provider": row.get::<String, _>("provider"),
+        "provider_customer_id": row.get::<String, _>("provider_customer_id"),
+        "status": row.get::<String, _>("status"),
+        "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
+        "idempotent_replay": replay,
+    })
+}
+
+pub async fn ensure_billing_customer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let owner = match sqlx::query_scalar::<_, bool>(
+        "SELECT owner_user_id = $2 FROM workspaces WHERE id = $1",
+    )
+    .bind(auth.workspace_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(owner)) => owner,
+        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if !owner {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode associar cobrança",
+        );
+    }
+    let existing = sqlx::query(
+        "SELECT * FROM billing_customers WHERE workspace_id = $1 AND provider = 'test-local'",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let existing = match existing {
+        Ok(existing) => existing,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if let Some(existing) = existing {
+        let body = billing_customer_json(&existing, true);
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (StatusCode::OK, Json(body)).into_response();
+    }
+    let mut suffix = [0_u8; 12];
+    rand::Rng::fill(&mut rand::rng(), &mut suffix[..]);
+    let provider_customer_id = format!("cus_test_{}", hex::encode(suffix));
+    let inserted = sqlx::query(
+        "INSERT INTO billing_customers (workspace_id, id, provider, provider_customer_id, created_by_user_id)
+         VALUES ($1,$2,'test-local',$3,$4)
+         ON CONFLICT (workspace_id, provider) DO NOTHING
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(&provider_customer_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let row = match inserted {
+        Ok(Some(row)) => Some((row, false)),
+        Ok(None) => match sqlx::query(
+            "SELECT * FROM billing_customers WHERE workspace_id = $1 AND provider = 'test-local'",
+        )
+        .bind(auth.workspace_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(Some(row)) => Some((row, true)),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    let Some((row, replay)) = row else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let body = billing_customer_json(&row, replay);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        if replay {
+            StatusCode::OK
+        } else {
+            StatusCode::CREATED
+        },
+        Json(body),
+    )
+        .into_response()
+}
+
 pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let auth = match authenticate(&state, &headers).await {
         Ok(auth) => auth,
@@ -334,6 +449,16 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(rows) => rows,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let billing_customer = match sqlx::query(
+        "SELECT * FROM billing_customers WHERE workspace_id = $1 AND provider = 'test-local'",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -345,6 +470,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             "current": current,
             "history": history,
             "catalog": catalog,
+            "billing_customer": billing_customer.as_ref().map(|row| billing_customer_json(row, false)),
             "support": {
                 "read_access_after_cancel": true,
                 "export_included": true,

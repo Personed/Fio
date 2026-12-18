@@ -1,0 +1,54 @@
+{
+  "escopo": "F31 cliente de cobrança em modo teste no menu Conta",
+  "video": "/home/ubuntu/screencasts/rec-f31-checkout-billing/rec-f31-checkout-billing-edited.mp4",
+  "inicial": "billing_customers=0\nworkspaces=1",
+  "apos_associar": "test-local|active|true|1",
+  "foco_antes": {
+    "text": "Associar cobrança de teste",
+    "tag": "BUTTON",
+    "matches": true,
+    "outline": "rgb(103, 232, 249) solid 3px"
+  },
+  "dom_imediato": {
+    "hasText": true,
+    "hasNoCard": true,
+    "buttonGone": true,
+    "menuOpen": true
+  },
+  "reload_desktop": {
+    "hasText": true,
+    "hasNoCard": true,
+    "buttonGone": true,
+    "clientWidth": 1265,
+    "scrollWidth": 1265,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0,
+    "overflowing": []
+  },
+  "mobile_360": {
+    "clientWidth": 360,
+    "innerWidth": 360,
+    "scrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0,
+    "overflowing": [],
+    "menu": {
+      "left": 8,
+      "right": 352,
+      "width": 344
+    },
+    "hasText": true
+  },
+  "account_plan_api": {
+    "status": 200,
+    "provider": "test-local",
+    "idPrefix": "cus_test_",
+    "statusCustomer": "active",
+    "hasCardField": false
+  },
+  "console": "total=3 critical=0\n[]",
+  "resultado": "passou no escopo validado"
+}

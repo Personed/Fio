@@ -46,6 +46,8 @@ A conversão de minutos agora é enforcement operacional na inferência do agent
 
 A mudança Solo/Pro em modo teste já fica agendada para o próximo ciclo, sem prorrateio imediato, com preço do servidor, idempotência, seleção explícita antes de downgrade e aplicação somente por renovação autenticada. A conversão de avaliação em modo teste já cria uma intenção imutável e, após confirmação HMAC, agenda o primeiro período pago para o fim da avaliação — ou para a data da confirmação se ela já tiver terminado — sem prorrateio nem sobreposição de franquias.
 
+A conta e a contratação agora distinguem explicitamente o assinante que paga pelo espaço do destinatário externo que avalia uma prévia. O pagador é o dono do espaço; o destinatário não vira membro, não precisa de assinatura e usa credencial de prévia independente da sessão do painel. Ver [ADR 0029](adr/0029-assinante-destinatario-previa.md). O portal completo da prévia continua pendente em F57–F59.
+
 A comparação antes do checkout agora mostra também a estimativa de uso derivada pelo servidor: minutos incluídos, exemplo de 61 segundos virando 2 minutos/créditos com preço estimado dentro da franquia, média contábil estimada do minuto incluído quando há preço de teste, bloqueio de excedente e política de custos externos sem dupla cobrança. Essa média não é tarifa de excedente e o piloto não vende uso variável. Ver [ADR 0028](adr/0028-estimativa-uso-custos-externos.md). Ainda faltam conciliação financeira, provedor externo real, preços externos conhecidos por ferramenta e medição comercial das execuções duráveis de projeto. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado

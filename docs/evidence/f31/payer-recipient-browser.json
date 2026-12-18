@@ -1,0 +1,33 @@
+{
+  "scope": "F31 payer versus preview recipient browser validation",
+  "desktop": {
+    "payerVisible": true,
+    "recipientExternalVisible": true,
+    "noMembershipVisible": true,
+    "noSubscriptionVisible": true,
+    "checkoutButtonVisible": true,
+    "checkoutButtonEnabled": true,
+    "horizontalOverflow": false,
+    "accountFocusVisible": true,
+    "keyboardRolesVisible": true,
+    "invalidRolesWarningVisible": true,
+    "invalidRolesPortalDisabled": true,
+    "invalidRolesRevokeEnabled": true,
+    "invalidRolesCheckoutVisible": true,
+    "invalidRolesCheckoutDisabled": true
+  },
+  "mobile360": {
+    "rolesVisible": true,
+    "noSubscriptionVisible": true,
+    "horizontalOverflow": false
+  },
+  "assertions": [
+    "conta mostra antes do checkout que o dono do espaço é o assinante pagador",
+    "destinatário externo de prévia é separado, não vira membro e não exige assinatura",
+    "contrato de papéis válido deixa checkout de teste habilitado",
+    "contrato de papéis inconsistente bloqueia checkout/abertura de portal sem inventar permissão e mantém revogação defensiva",
+    "desktop, teclado e 360px sem overflow nem erro crítico de console"
+  ],
+  "consoleEvents": [],
+  "criticalCount": 0
+}

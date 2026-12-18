@@ -150,6 +150,9 @@ assert status==401 or status==403,(status,billing_denied)
 status,billing_created=req('POST','/v1/account/billing-customer',{})
 assert status==201,(status,billing_created)
 assert billing_created['provider']=='test-local' and billing_created['provider_customer_id'].startswith('cus_test_'),billing_created
+assert billing_created['payer_role']=='workspace_owner_subscription_payer',billing_created
+assert billing_created['created_by_workspace_owner'] is True,billing_created
+assert billing_created['payment_scope']=='workspace_subscription_not_delivery_recipient',billing_created
 assert 'card' not in json.dumps(billing_created).lower(),billing_created
 status,billing_repeat=req('POST','/v1/account/billing-customer',{})
 assert status==200 and billing_repeat['id']==billing_created['id'],(status,billing_repeat,billing_created)
@@ -158,6 +161,46 @@ assert billing_count_result.returncode==0,billing_count_result.stderr
 assert billing_count_result.stdout.strip()=='1',billing_count_result.stdout
 status,account_after_billing=req('GET','/v1/account/plan',csrf_token=False)
 assert status==200 and account_after_billing['billing_customer']['id']==billing_created['id'],(status,account_after_billing.get('billing_customer'))
+commercial_roles=account_after_billing['commercial_roles']
+assert commercial_roles['schema']=='fio-commercial-roles-v1',commercial_roles
+payer_role=commercial_roles['workspace_subscription_payer']
+recipient_role=commercial_roles['delivery_preview_recipient']
+assert payer_role['role']=='workspace_owner_subscription_payer' and payer_role['pays_for']=='workspace_subscription',commercial_roles
+assert payer_role['billing_customer_created_by_workspace_owner'] is True,commercial_roles
+assert payer_role['distinct_from_delivery_preview_recipient'] is True,commercial_roles
+assert recipient_role['workspace_member'] is False and recipient_role['subscription_required'] is False,commercial_roles
+assert recipient_role['credential']=='independent_preview_session' and recipient_role['workspace_auth_session_shared'] is False,commercial_roles
+other_user=os.environ['CHECKOUT_USER']
+corrupt_payer=workspace_sql(f"UPDATE billing_customers SET created_by_user_id='{other_user}' WHERE workspace_id='{workspace}' AND id='{billing_created['id']}'")
+assert corrupt_payer.returncode==0,corrupt_payer.stderr
+status,payer_denied=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-pagador-corrompido','plan_key':'solo'})
+assert status==409 and payer_denied.get('error')=='billing_payer_not_workspace_owner',(status,payer_denied)
+payer_denied_count=sql(f"SELECT set_config('app.workspace_id', '{workspace}', false), set_config('app.user_id', '{user}', false); SELECT count(*) FROM checkout_sessions WHERE workspace_id='{workspace}' AND idempotency_key='checkout-pagador-corrompido'")
+assert payer_denied_count.stdout.strip().splitlines()[-1]=='0',payer_denied_count.stdout
+restore_payer=workspace_sql(f"UPDATE billing_customers SET created_by_user_id='{user}' WHERE workspace_id='{workspace}' AND id='{billing_created['id']}'")
+assert restore_payer.returncode==0,restore_payer.stderr
+recipient_client='a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'
+recipient_id='a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'
+recipient_delivery='a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a9a9'
+recipient_preview='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'
+preview_token='51'*32
+preview_hash=hashlib.sha256(preview_token.encode()).hexdigest()
+recipient_setup=workspace_sql(f"""INSERT INTO clients (workspace_id,id,external_ref,display_name,responsible_user_id)
+VALUES ('{workspace}','{recipient_client}','cliente-papeis-comerciais','Cliente papéis','{user}');
+INSERT INTO recipients (workspace_id,id,client_id,display_name,email,channel)
+VALUES ('{workspace}','{recipient_id}','{recipient_client}','Destinatário externo','destinatario@example.test','email');
+INSERT INTO deliveries (workspace_id,id,project_id,source,client_id,recipient_id,title,status)
+VALUES ('{workspace}','{recipient_delivery}','{project}','manual','{recipient_client}','{recipient_id}','entrega papéis','pending');
+INSERT INTO preview_sessions (workspace_id,id,delivery_id,token_hash,expires_at_unix)
+VALUES ('{workspace}','{recipient_preview}','{recipient_delivery}',decode('{preview_hash}','hex'),4102444800)""")
+assert recipient_setup.returncode==0,recipient_setup.stderr
+recipient_membership=sql(f"SELECT set_config('app.workspace_id', '{workspace}', false), set_config('app.user_id', '{user}', false); SELECT count(*) FROM memberships WHERE workspace_id='{workspace}' AND user_id='{recipient_id}'")
+assert recipient_membership.stdout.strip().splitlines()[-1]=='0',recipient_membership.stdout
+recipient_linkage=sql("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name IN ('recipients','preview_sessions') AND column_name IN ('user_id','auth_session_id','billing_customer_id','billing_subscription_id')")
+assert recipient_linkage.stdout.strip().splitlines()[-1]=='0',recipient_linkage.stdout
+conn.request('GET','/v1/auth/session',headers={'cookie':f'fio_session={preview_token}'})
+preview_auth_response=conn.getresponse(); preview_auth_response.read()
+assert preview_auth_response.status==401,preview_auth_response.status
 
 # Checkout em modo teste: preço escolhido no servidor, idempotência concorrente, uma sessão aberta e nenhuma concessão antes do processamento.
 checkout_payload={'idempotency_key':'checkout-solo-teste','plan_key':'solo'}
@@ -329,6 +372,14 @@ raw_portal_checkout,portal_checkout_signature=checkout_event('evt-checkout-porta
 status,portal_checkout_completed=webhook_post(raw_portal_checkout,portal_checkout_signature)
 assert status==200 and portal_checkout_completed['checkout_status']=='completed',(status,portal_checkout_completed)
 portal_provider_subscription_id=portal_checkout_completed['provider_subscription_id']
+portal_corrupt_payer=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{portal_workspace}', true), set_config('app.user_id', '{os.environ['PORTAL_USER']}', true); UPDATE billing_customers SET created_by_user_id='{user}' WHERE workspace_id='{portal_workspace}' AND id='{portal_billing['id']}'; COMMIT;")
+assert portal_corrupt_payer.returncode==0,portal_corrupt_payer.stderr
+status,portal_wrong_payer=portal_req('POST','/v1/account/billing-portal-session',{})
+assert status==409 and portal_wrong_payer.get('error')=='billing_payer_not_workspace_owner',(status,portal_wrong_payer)
+portal_wrong_count=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false); SELECT count(*) FROM billing_portal_sessions WHERE workspace_id='{portal_workspace}'")
+assert portal_wrong_count.stdout.strip().splitlines()[-1]=='0',portal_wrong_count.stdout
+portal_restore_payer=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{portal_workspace}', true), set_config('app.user_id', '{os.environ['PORTAL_USER']}', true); UPDATE billing_customers SET created_by_user_id='{os.environ['PORTAL_USER']}' WHERE workspace_id='{portal_workspace}' AND id='{portal_billing['id']}'; COMMIT;")
+assert portal_restore_payer.returncode==0,portal_restore_payer.stderr
 portal_no_csrf_conn=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
 portal_no_csrf_conn.request('POST','/v1/account/billing-portal-session',body='{}',headers={'content-type':'application/json','cookie':portal_cookies})
 portal_no_csrf_response=portal_no_csrf_conn.getresponse(); portal_no_csrf_response.read(); portal_no_csrf_conn.close()
@@ -1057,6 +1108,13 @@ print(json.dumps({
  'usage_estimate_external_policy':solo_usage_estimate['external_costs']['policy'],
  'usage_estimate_external_coverage':solo_usage_estimate['external_costs']['coverage'],
  'usage_estimate_missing_price_disclosure':missing_price_estimate['price_disclosure'],
+ 'commercial_roles_payer_owner':payer_role['billing_customer_created_by_workspace_owner'],
+ 'commercial_roles_recipient_subscription_required':recipient_role['subscription_required'],
+ 'commercial_roles_recipient_member_count':int(recipient_membership.stdout.strip().splitlines()[-1]),
+ 'commercial_roles_linkage_column_count':int(recipient_linkage.stdout.strip().splitlines()[-1]),
+ 'commercial_roles_preview_auth_status':preview_auth_response.status,
+ 'commercial_roles_checkout_wrong_payer_error':payer_denied.get('error'),
+ 'commercial_roles_portal_wrong_payer_error':portal_wrong_payer.get('error'),
  'usage_estimate_external_double_debit':solo_usage_estimate['external_costs']['double_debit'],
  'trial_period_days':int(trial_duration.stdout.strip().splitlines()[-1].split(':')[1]),
  'pre_activation_status':pre_activation_status,

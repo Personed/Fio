@@ -1,0 +1,11 @@
+{
+  "commercial_roles_payer_owner": true,
+  "commercial_roles_recipient_subscription_required": false,
+  "commercial_roles_recipient_member_count": 0,
+  "commercial_roles_linkage_column_count": 0,
+  "commercial_roles_preview_auth_status": 401,
+  "commercial_roles_checkout_wrong_payer_error": "billing_payer_not_workspace_owner",
+  "commercial_roles_portal_wrong_payer_error": "billing_payer_not_workspace_owner",
+  "regression_scope": "scripts/test_plan_catalog.sh no banco PostgreSQL real fio_plan_catalog_test",
+  "meaning": "o assinante pagador é o dono do espaço; checkout/portal rejeitam cliente de cobrança de outro pagador; destinatário de prévia é externo, sem vínculo de usuário/sessão/assinatura, e token de prévia não autentica o painel"
+}

@@ -1,0 +1,212 @@
+{
+  "scope": "F30 explicit project plan choice real-browser validation",
+  "worktree": "/tmp/fio-f30-project-choice-worktree",
+  "database": "fio_project_choice_test",
+  "backend": "127.0.0.1:4100",
+  "vite": "127.0.0.1:4300",
+  "fixture": "github installation 987002 alpha/beta",
+  "initialProjects": [
+    {
+      "active_facts": 0,
+      "default_branch": "main",
+      "head_sha": null,
+      "id": "6781c38c-02e7-4721-a3c6-b819812c1e89",
+      "installation_external_id": "987002",
+      "name": "octo-org/alpha",
+      "plan_state": "included",
+      "provider": "github",
+      "status": "active",
+      "sync_state": "pending"
+    },
+    {
+      "active_facts": 0,
+      "default_branch": "main",
+      "head_sha": null,
+      "id": "ba8b9610-1acc-4938-9af4-57b6292582b2",
+      "installation_external_id": "987002",
+      "name": "octo-org/beta",
+      "plan_state": "plan_limited",
+      "provider": "github",
+      "status": "active",
+      "sync_state": "pending"
+    }
+  ],
+  "initialDom": {
+    "result": {
+      "type": "object",
+      "value": [
+        {
+          "name": "octo-org/alpha",
+          "text": "octo-org/alpha\nactive · pending · incluído no plano\nOrigem\ngithub · instalação 987002\nHEAD\ndesconhecido em main\nFranquia do plano\ndentro do limite\nFatos ativos\n0\nPróximo passo\naguardar ou solicitar check da revisão HEAD\nUsar como projeto ativo\nRemover da franquia",
+          "buttons": [
+            {
+              "text": "Usar como projeto ativo",
+              "disabled": false
+            },
+            {
+              "text": "Remover da franquia",
+              "disabled": false
+            }
+          ]
+        },
+        {
+          "name": "octo-org/beta",
+          "text": "octo-org/beta\nactive · pending · fora da franquia\nOrigem\ngithub · instalação 987002\nHEAD\ndesconhecido em main\nFranquia do plano\nexcedente; novos objetivos bloqueados\nFatos ativos\n0\nPróximo passo\naguardar ou solicitar check da revisão HEAD\nExcedente do plano; novos objetivos ficam bloqueados.\nIncluir na franquia",
+          "buttons": [
+            {
+              "text": "Incluir na franquia",
+              "disabled": false
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "capacityError": {
+    "result": {
+      "type": "object",
+      "value": {
+        "found": true,
+        "text": "A franquia de projetos está cheia; remova explicitamente outro projeto antes de incluir este.",
+        "top": 870.9140625,
+        "bottom": 923.3046875,
+        "viewport": 841,
+        "visible": false,
+        "role": "alert",
+        "states": [
+          [
+            "octo-org/alpha",
+            true,
+            false
+          ],
+          [
+            "octo-org/beta",
+            false,
+            true
+          ]
+        ]
+      }
+    }
+  },
+  "focusCancel": {
+    "result": {
+      "type": "object",
+      "value": {
+        "text": "Cancelar",
+        "tag": "BUTTON",
+        "focusVisible": true,
+        "outline": "rgb(103, 232, 249) solid 3px"
+      }
+    }
+  },
+  "eventsAfterCancel": "0\n",
+  "dbAfterChoice": "              set_config              |              set_config              \n--------------------------------------+--------------------------------------\n c1054e7c-94d5-4f03-b5b0-4c477b2b11b3 | 1f5fc1f5-ea82-457a-b1f3-60bb4a4bb282\n(1 row)\n\n      name      |  plan_state  | status | sync_state \n----------------+--------------+--------+------------\n octo-org/alpha | plan_limited | active | pending\n octo-org/beta  | included     | active | pending\n(2 rows)\n\n action  |  from_state  |   to_state   |             reason              |           idempotency_key            \n---------+--------------+--------------+---------------------------------+--------------------------------------\n exclude | included     | plan_limited | escolha manual na área Projetos | 561f4404-e9ac-4932-81c4-4f5b785f29ef\n include | plan_limited | included     | escolha manual na área Projetos | 506c54f2-985c-4b2d-8ba1-7d2155e87bd9\n(2 rows)\n\n",
+  "afterResyncProjects": [
+    {
+      "active_facts": 0,
+      "default_branch": "main",
+      "head_sha": null,
+      "id": "6781c38c-02e7-4721-a3c6-b819812c1e89",
+      "installation_external_id": "987002",
+      "name": "octo-org/alpha",
+      "plan_state": "plan_limited",
+      "provider": "github",
+      "status": "active",
+      "sync_state": "pending"
+    },
+    {
+      "active_facts": 0,
+      "default_branch": "main",
+      "head_sha": null,
+      "id": "ba8b9610-1acc-4938-9af4-57b6292582b2",
+      "installation_external_id": "987002",
+      "name": "octo-org/beta",
+      "plan_state": "included",
+      "provider": "github",
+      "status": "active",
+      "sync_state": "pending"
+    }
+  ],
+  "finalDom": {
+    "result": {
+      "type": "object",
+      "value": [
+        {
+          "name": "octo-org/alpha",
+          "included": false,
+          "limited": true,
+          "buttons": [
+            "Incluir na franquia"
+          ]
+        },
+        {
+          "name": "octo-org/beta",
+          "included": true,
+          "limited": false,
+          "buttons": [
+            "Usar como projeto ativo",
+            "Remover da franquia"
+          ]
+        }
+      ]
+    }
+  },
+  "desktopLayout": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 1280,
+        "clientWidth": 1265,
+        "scrollWidth": 1265,
+        "bodyScrollWidth": 1265,
+        "scrollX": 0,
+        "maxScrollX": 0,
+        "overflowing": 0,
+        "cards": [
+          580,
+          580
+        ]
+      }
+    }
+  },
+  "mobile360": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 360,
+        "clientWidth": 360,
+        "scrollWidth": 360,
+        "bodyScrollWidth": 360,
+        "scrollX": 0,
+        "maxScrollX": 0,
+        "overflowing": [],
+        "cards": [
+          310,
+          310
+        ]
+      }
+    }
+  },
+  "consoleSummary": "total=6 critical=0\n[]",
+  "backendGoalSupplement": {
+    "alphaStatus": 403,
+    "alphaResponse": "projeto excede a franquia ativa do plano",
+    "betaStatus": 201,
+    "betaResponsePrefix": "{\"action\":\"analisar\",\"budget_amount\":1,\"budget_currency\":\"USD\",\"clients\":[],\"created_at_unix\":1797594295,\"criteria\":[],\"criterion_links\":[],\"expected_outcome\":\"projeto admitido conforme plano\",\"id\":\"b5205c6a-8657-4e27-b4c6-962993d02305\",\"next_step\":\"iniciar execução dentro do orçamento\",\"priority\":1,\"project_id\":\"ba8b9610-1acc-4938-9af4-57b6292582b2\",\"request_origin\":\"internal\",\"request_text\":\"sintético\",\"revision\":1,\"sources\":[],\"state\":\"ready\",\"success_condition\":\"estado aplicado\",\"title\":\"Pro"
+  },
+  "screenshots": {
+    "estado_inicial": "/tmp/fio-f30-choice-artifacts/estado-inicial-projetos.png",
+    "erro_inicial_fora_da_tela": "/tmp/fio-f30-choice-artifacts/erro-franquia-inicial-fora-da-tela.png",
+    "erro_apos_rolar": "/tmp/fio-f30-choice-artifacts/erro-franquia-apos-rolar.png",
+    "confirmacao_inline": "/tmp/fio-f30-choice-artifacts/confirmacao-inline-alpha.png",
+    "foco_cancelar": "/tmp/fio-f30-choice-artifacts/foco-cancelar-teclado.png",
+    "cancelamento": "/tmp/fio-f30-choice-artifacts/cancelamento-inline-alpha.png",
+    "apos_remover_alpha": "/tmp/fio-f30-choice-artifacts/apos-remover-alpha.png",
+    "beta_incluido": "/tmp/fio-f30-choice-artifacts/beta-incluido-alpha-fora.png",
+    "reload_selector": "/tmp/fio-f30-choice-artifacts/reload-beta-ativo-alpha-desabilitado.png",
+    "apos_resync": "/tmp/fio-f30-choice-artifacts/apos-resync-beta-incluido.png",
+    "mobile_alpha": "/tmp/fio-f30-choice-artifacts/mobile-360-alpha-controle.png",
+    "mobile_beta": "/tmp/fio-f30-choice-artifacts/mobile-360-beta-controles.png"
+  },
+  "recording": "/home/ubuntu/screencasts/rec-f30-project-choice/rec-f30-project-choice-edited.mp4"
+}

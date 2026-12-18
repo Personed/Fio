@@ -2,11 +2,13 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use fio_adapters::plan_entitlements::active_project_limit;
+use serde::Deserialize;
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::{authenticate, now_unix, set_context};
+use crate::auth::{authenticate, now_unix, set_context, valid_csrf};
 
 pub struct ProjectFactInput<'a> {
     pub project_id: Uuid,
@@ -419,6 +421,257 @@ pub async fn facts_summary(
             "partial": true,
             "links_expected": true,
         }
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectPlanSelectionRequest {
+    pub idempotency_key: String,
+    pub include: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+fn plan_selection_error(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        Json(serde_json::json!({"error": code, "message": message})),
+    )
+        .into_response()
+}
+
+async fn included_project_count(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM projects
+         WHERE workspace_id = $1 AND status = 'active' AND plan_state = 'included'",
+    )
+    .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub async fn select_project_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<Uuid>,
+    Json(request): Json<ProjectPlanSelectionRequest>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let idempotency_key = request.idempotency_key.trim();
+    if idempotency_key.is_empty() || idempotency_key.len() > 120 {
+        return plan_selection_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_idempotency_key",
+            "idempotency_key é obrigatória e deve ter no máximo 120 caracteres",
+        );
+    }
+    if request.reason.len() > 500 {
+        return plan_selection_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_reason",
+            "motivo deve ter no máximo 500 caracteres",
+        );
+    }
+    let action = if request.include {
+        "include"
+    } else {
+        "exclude"
+    };
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('project-plan'))")
+        .bind(auth.workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+
+    let existing = match sqlx::query(
+        "SELECT project_id, action FROM project_plan_selection_events
+         WHERE workspace_id = $1 AND idempotency_key = $2",
+    )
+    .bind(auth.workspace_id)
+    .bind(idempotency_key)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if let Some(existing) = existing {
+        let existing_project = existing.get::<Uuid, _>("project_id");
+        let existing_action = existing.get::<String, _>("action");
+        if existing_project != project_id || existing_action != action {
+            let _ = tx.rollback().await;
+            return plan_selection_error(
+                StatusCode::CONFLICT,
+                "idempotency_key_conflict",
+                "idempotency_key já foi usada em outra escolha de franquia",
+            );
+        }
+        let current_state = match sqlx::query_scalar::<_, String>(
+            "SELECT plan_state FROM projects WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(auth.workspace_id)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(Some(state)) => state,
+            Ok(None) => {
+                let _ = tx.rollback().await;
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let limit = match active_project_limit(&mut tx, auth.workspace_id).await {
+            Ok(limit) => limit,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let included_count = match included_project_count(&mut tx, auth.workspace_id).await {
+            Ok(count) => count,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return Json(serde_json::json!({
+            "schema": "fio-project-plan-selection-v1",
+            "project_id": project_id,
+            "plan_state": current_state,
+            "active_project_limit": limit,
+            "included_projects": included_count,
+            "idempotent_replay": true
+        }))
+        .into_response();
+    }
+
+    let project = match sqlx::query(
+        "SELECT status, plan_state FROM projects
+         WHERE workspace_id = $1 AND id = $2
+         FOR UPDATE",
+    )
+    .bind(auth.workspace_id)
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(project) = project else {
+        let _ = tx.rollback().await;
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if project.get::<String, _>("status") != "active" {
+        let _ = tx.rollback().await;
+        return plan_selection_error(
+            StatusCode::CONFLICT,
+            "project_not_active",
+            "projeto arquivado não pode mudar de franquia",
+        );
+    }
+    let from_state = project.get::<String, _>("plan_state");
+    let target_state = if request.include {
+        "included"
+    } else {
+        "plan_limited"
+    };
+    if request.include && from_state != "included" {
+        let project_limit = match active_project_limit(&mut tx, auth.workspace_id).await {
+            Ok(limit) => limit,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let included_count = match included_project_count(&mut tx, auth.workspace_id).await {
+            Ok(count) => count,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if included_count >= i64::from(project_limit) {
+            let _ = tx.rollback().await;
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "project_plan_capacity",
+                    "message": "a franquia de projetos do plano está ocupada; remova outro projeto explicitamente antes de incluir este",
+                    "active_project_limit": project_limit,
+                    "included_projects": included_count
+                })),
+            )
+                .into_response();
+        }
+    }
+    if from_state != target_state
+        && sqlx::query(
+            "UPDATE projects SET plan_state = $3, updated_at = now()
+             WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(auth.workspace_id)
+        .bind(project_id)
+        .bind(target_state)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if sqlx::query(
+        "INSERT INTO project_plan_selection_events
+         (workspace_id, id, project_id, idempotency_key, action, from_state, to_state, reason, actor_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(auth.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(idempotency_key)
+    .bind(action)
+    .bind(&from_state)
+    .bind(target_state)
+    .bind(&request.reason)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let project_limit = match active_project_limit(&mut tx, auth.workspace_id).await {
+        Ok(limit) => limit,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let included_count = match included_project_count(&mut tx, auth.workspace_id).await {
+        Ok(count) => count,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(serde_json::json!({
+        "schema": "fio-project-plan-selection-v1",
+        "project_id": project_id,
+        "plan_state": target_state,
+        "active_project_limit": project_limit,
+        "included_projects": included_count,
+        "idempotent_replay": false
     }))
     .into_response()
 }

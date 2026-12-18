@@ -70,7 +70,7 @@ curl -sS -o /tmp/fio-plan-project-repos -H "Cookie: $cookies" \
 
 export WORKSPACE="$workspace" USER_ID="$user" SESSION_COOKIE="$session_cookie" CSRF_COOKIE="$csrf_cookie"
 python3 - <<'PY' >/tmp/fio-plan-projects-result.json
-import http.client,json,os,subprocess
+import concurrent.futures,http.client,json,os,subprocess
 workspace=os.environ['WORKSPACE']; user=os.environ['USER_ID']
 sync=json.load(open('/tmp/fio-plan-project-sync'))
 repeat=json.load(open('/tmp/fio-plan-project-sync-repeat'))
@@ -91,6 +91,22 @@ projects_list=json.loads(response.read().decode())
 project_states={row['name']:row['plan_state'] for row in projects_list}
 assert project_states['octo-org/alpha']=='included',projects_list
 assert project_states['octo-org/beta']=='plan_limited',projects_list
+
+def request(method,path,body=None,extra_headers=None):
+    headers={'cookie':cookies}
+    if extra_headers: headers.update(extra_headers)
+    if body is not None:
+        body=json.dumps(body); headers['content-type']='application/json'
+    local=http.client.HTTPConnection('127.0.0.1:4118')
+    local.request(method,path,body=body,headers=headers)
+    response=local.getresponse(); data=response.read().decode()
+    return response.status,dict(response.getheaders()),data
+
+def select_plan(project,include,key,reason='escolha sintética da franquia'):
+    status,_,data=request('POST',f'/v1/projects/{project}/plan-selection',{'idempotency_key':key,'include':include,'reason':reason},extra_headers={'x-fio-csrf':os.environ['CSRF_COOKIE']})
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return status,parsed
 
 def sql_scalar(query):
     command=f"SELECT set_config('app.workspace_id', '{workspace}', false), set_config('app.user_id', '{user}', false); {query}"
@@ -118,20 +134,65 @@ assert status_alpha==201,(status_alpha,body_alpha)
 status_beta,body_beta=create_goal(beta,'goal-project-limited')
 assert status_beta==403,(status_beta,body_beta)
 
+# A franquia cheia não promove automaticamente o excedente: a escolha exige liberar uma vaga.
+status,denied_capacity=select_plan(beta,True,'plan-choice-beta-full')
+assert status==409,(status,denied_capacity)
+assert denied_capacity.get('error')=='project_plan_capacity',denied_capacity
+assert sql_scalar("SELECT plan_state FROM projects WHERE id='%s'" % beta)=='plan_limited'
+
+# Um terceiro projeto excedente permite provar que duas escolhas simultâneas disputam uma única vaga.
+delta='bcbcbcbc-bcbc-bcbc-bcbc-bcbcbcbcbcbc'
+sql_exec(f"""INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status, plan_state)
+SELECT workspace_id, '{delta}', id, '23', 'octo-org/delta', 'ready', 'active', 'plan_limited'
+FROM installations WHERE workspace_id='{workspace}' AND external_id='987002'""")
+
+status,excluded=select_plan(alpha,False,'plan-choice-alpha-out')
+assert status==200,(status,excluded)
+assert excluded['plan_state']=='plan_limited',excluded
+status,replayed=select_plan(alpha,False,'plan-choice-alpha-out')
+assert status==200 and replayed.get('idempotent_replay') is True,(status,replayed)
+assert sql_scalar("SELECT count(*) FROM project_plan_selection_events WHERE idempotency_key='plan-choice-alpha-out'")=='1'
+
+def compete(args):
+    project,key=args
+    return key,select_plan(project,True,key,'disputa simultânea sintética')
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    race=dict(pool.map(compete,[(beta,'plan-choice-race-beta'),(delta,'plan-choice-race-delta')]))
+race_statuses=sorted((race['plan-choice-race-beta'][0],race['plan-choice-race-delta'][0]))
+assert race_statuses==[200,409],race
+winner='beta' if race['plan-choice-race-beta'][0]==200 else 'delta'
+winner_id=beta if winner=='beta' else delta
+loser_id=delta if winner=='beta' else beta
+assert race[f'plan-choice-race-{winner}'][1].get('plan_state')=='included',race
+assert race['plan-choice-race-beta' if winner=='delta' else 'plan-choice-race-delta'][1].get('error')=='project_plan_capacity',race
+assert sql_scalar("SELECT count(*) FROM projects WHERE status='active' AND plan_state='included'")=='1'
+
+# Se a disputa escolher delta, devolvemos a vaga e escolhemos beta explicitamente;
+# se beta já venceu, a repetição da mesma chave comprova idempotência sem efeito duplo.
+if winner=='delta':
+    status,out=select_plan(delta,False,'plan-choice-delta-out')
+    assert status==200,(status,out)
+    status,in_beta=select_plan(beta,True,'plan-choice-beta-in')
+    assert status==200 and in_beta['plan_state']=='included',(status,in_beta)
+else:
+    status,replay_beta=select_plan(beta,True,'plan-choice-race-beta')
+    assert status==200 and replay_beta.get('idempotent_replay') is True,(status,replay_beta)
+assert sql_scalar("SELECT plan_state FROM projects WHERE id='%s'" % beta)=='included'
+assert sql_scalar("SELECT plan_state FROM projects WHERE id='%s'" % alpha)=='plan_limited'
+assert sql_scalar("SELECT plan_state FROM projects WHERE id='%s'" % delta)=='plan_limited'
+status_alpha_after,body_alpha_after=create_goal(alpha,'goal-project-alpha-after-choice')
+assert status_alpha_after==403,(status_alpha_after,body_alpha_after)
+status_beta_after,body_beta_after=create_goal(beta,'goal-project-beta-after-choice')
+assert status_beta_after==201,(status_beta_after,body_beta_after)
+conflict_key=select_plan(delta,True,'plan-choice-alpha-out')
+assert conflict_key[0]==409,conflict_key
+
 # Um período expirado não pode permitir admissão de novo projeto, mesmo depois
 # que o único projeto incluído é arquivado por uma operação de dados de teste.
-sql_exec(f"UPDATE projects SET status='archived', updated_at=now() WHERE id='{alpha}'")
+sql_exec(f"UPDATE projects SET status='archived', updated_at=now() WHERE id IN ('{alpha}','{beta}','{delta}')")
 sql_exec(f"""INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency, access_state)
 VALUES ('{workspace}', '2026-01-01', '2026-02-01', 30, 'USD', 'expired')""")
 
-def request(method,path,body=None,extra_headers=None):
-    headers={'cookie':cookies}
-    if extra_headers: headers.update(extra_headers)
-    if body is not None:
-        body=json.dumps(body); headers['content-type']='application/json'
-    conn.request(method,path,body=body,headers=headers)
-    response=conn.getresponse(); data=response.read().decode()
-    return response.status,dict(response.getheaders()),data
 status,headers,_=request('GET','/v1/integrations/github/install/start?return_to=/projetos&test_installation_id=987003')
 assert status in (302,303),(status,headers)
 install_path=headers.get('location') or headers.get('Location')
@@ -158,6 +219,16 @@ print(json.dumps({
  'beta_project':beta,
  'included_goal_status':status_alpha,
  'limited_goal_status':status_beta,
+ 'capacity_denied_error':denied_capacity.get('error'),
+ 'choice_race_statuses':race_statuses,
+ 'choice_race_winner':winner,
+ 'alpha_after_choice_goal_status':status_alpha_after,
+ 'beta_after_choice_goal_status':status_beta_after,
+ 'post_choice_plan_states':{
+   'octo-org/alpha':sql_scalar("SELECT plan_state FROM projects WHERE id='%s'" % alpha),
+   'octo-org/beta':sql_scalar("SELECT plan_state FROM projects WHERE id='%s'" % beta),
+   'octo-org/delta':sql_scalar("SELECT plan_state FROM projects WHERE id='%s'" % delta),
+ },
  'plan_states':{name:row['plan_state'] for name,row in by_name.items()},
  'expired_gamma_sync':gamma_sync,
  'expired_gamma_plan_state':gamma_repos[0]['plan_state'],

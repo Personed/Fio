@@ -1635,6 +1635,10 @@ function App() {
   const [notificacoes, setNotificacoes] = useState<NotificacaoAgente[]>([]);
   const [priorizacao, setPriorizacao] = useState<PriorizacaoObjetivos | undefined>();
   const [decisaoOcupada, setDecisaoOcupada] = useState('');
+  const [escolhaPlanoOcupada, setEscolhaPlanoOcupada] = useState('');
+  const [erroEscolhaPlano, setErroEscolhaPlano] = useState<{ projectId: string; message: string } | null>(null);
+  const [confirmarExclusaoPlano, setConfirmarExclusaoPlano] = useState('');
+  const planoIdempotencyRef = useRef<Record<string, string>>({});
   const projecaoCursorRef = useRef<Record<string, string>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const ultimaMensagemSeqRef = useRef(0);
@@ -2002,6 +2006,43 @@ function App() {
       await carregar(true);
     } catch {
       setErroAcao('A decisão não foi aplicada; a versão pode ter mudado em outra aba.');
+    }
+  }
+
+  async function escolherPlanoProjeto(projeto: Projeto, include: boolean) {
+    setErroAcao('');
+    setErroEscolhaPlano(null);
+    const operacao = include ? 'include' : 'exclude';
+    const chaveLocal = `${projeto.id}:${operacao}`;
+    if (!planoIdempotencyRef.current[chaveLocal]) {
+      planoIdempotencyRef.current[chaveLocal] = crypto.randomUUID();
+    }
+    setEscolhaPlanoOcupada(chaveLocal);
+    try {
+      await api(`/v1/projects/${projeto.id}/plan-selection`, mutacao('POST', {
+        idempotency_key: planoIdempotencyRef.current[chaveLocal],
+        include,
+        reason: 'escolha manual na área Projetos',
+      }));
+      delete planoIdempotencyRef.current[chaveLocal];
+      setConfirmarExclusaoPlano('');
+      setErroEscolhaPlano(null);
+      await carregar(true);
+    } catch (error) {
+      let codigo = '';
+      try {
+        codigo = JSON.parse((error as Error).message)?.error ?? '';
+      } catch {
+        // resposta não JSON mantém a causa genérica
+      }
+      setErroEscolhaPlano({
+        projectId: projeto.id,
+        message: codigo === 'project_plan_capacity'
+          ? 'A franquia de projetos está cheia; remova explicitamente outro projeto antes de incluir este.'
+          : 'A escolha de franquia não foi aplicada; o projeto pode estar arquivado ou a chave pode ter sido usada em outra operação.',
+      });
+    } finally {
+      setEscolhaPlanoOcupada('');
     }
   }
 
@@ -2387,8 +2428,31 @@ function App() {
                         <div><dt>Próximo passo</dt><dd>{resumo?.next_action ?? 'aguardando projeção'}</dd></div>
                       </dl>
                       {resumo?.missing?.length ? <p className="aviso">Falta: {resumo.missing.join(', ')}</p> : null}
+                      {erroEscolhaPlano?.projectId === projeto.id && <p className="erro" role="alert">{erroEscolhaPlano.message}</p>}
                       <div className="card-actions">
-                        {projeto.plan_state === 'included' ? <button type="button" onClick={() => setActiveProjectId(projeto.id)}>Usar como projeto ativo</button> : <span>Excedente do plano; novos objetivos ficam bloqueados.</span>}
+                        {projeto.plan_state === 'included' ? (
+                          <>
+                            <button type="button" onClick={() => setActiveProjectId(projeto.id)}>Usar como projeto ativo</button>
+                            {confirmarExclusaoPlano === projeto.id ? (
+                              <>
+                                <span>Remover este projeto libera uma vaga, mas novos objetivos nele ficam bloqueados.</span>
+                                <button type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => escolherPlanoProjeto(projeto, false)}>
+                                  {escolhaPlanoOcupada === `${projeto.id}:exclude` ? 'Removendo…' : 'Confirmar remoção'}
+                                </button>
+                                <button type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => setConfirmarExclusaoPlano('')}>Cancelar</button>
+                              </>
+                            ) : (
+                              <button type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => setConfirmarExclusaoPlano(projeto.id)}>Remover da franquia</button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span>Excedente do plano; novos objetivos ficam bloqueados.</span>
+                            <button type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => escolherPlanoProjeto(projeto, true)}>
+                              {escolhaPlanoOcupada === `${projeto.id}:include` ? 'Incluindo…' : 'Incluir na franquia'}
+                            </button>
+                          </>
+                        )}
                         {ligados.slice(0, 1).map((objetivo) => (
                           <span key={objetivo.id}>
                             Objetivo ligado: {objetivo.state}

@@ -1,0 +1,68 @@
+{
+  "scope": "F30 execution-minute conversion browser validation",
+  "desktop": {
+    "width": 1440,
+    "formulaVisible": true,
+    "boundingBox": {
+      "x": 915,
+      "y": 629.921875,
+      "width": 395,
+      "height": 64.59375
+    },
+    "horizontalOverflow": false
+  },
+  "mobile360": {
+    "width": 360,
+    "formulaVisible": true,
+    "boundingBox": {
+      "x": 21,
+      "y": 842.125,
+      "width": 309.875,
+      "height": 89.390625
+    },
+    "horizontalOverflow": false
+  },
+  "assertions": [
+    "taxa de 1 crédito por minuto iniciado visível",
+    "arredondamento uma vez por operação visível",
+    "minutos apresentados como mesma franquia e não segundo saldo",
+    "desktop e 360px sem erro crítico de console"
+  ],
+  "consoleEvents": [
+    {
+      "type": "debug",
+      "text": "[vite] connecting...",
+      "width": 1440
+    },
+    {
+      "type": "debug",
+      "text": "[vite] connected.",
+      "width": 1440
+    },
+    {
+      "type": "info",
+      "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold",
+      "width": 1440
+    },
+    {
+      "type": "debug",
+      "text": "[vite] connecting...",
+      "width": 360
+    },
+    {
+      "type": "debug",
+      "text": "[vite] connected.",
+      "width": 360
+    },
+    {
+      "type": "info",
+      "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold",
+      "width": 360
+    }
+  ],
+  "criticalCount": 0,
+  "screenshots": [
+    "execution-conversion-desktop.png",
+    "execution-conversion-mobile-360.png"
+  ]
+}

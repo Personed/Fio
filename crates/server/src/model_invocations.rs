@@ -2,7 +2,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use fio_adapters::plan_entitlements::check_model_plan_access;
+use fio_adapters::plan_entitlements::{
+    check_model_plan_access, execution_metering_from_contract, execution_metering_worst_case,
+};
 use fio_model::PriceBook;
 use serde::Deserialize;
 use sqlx::Row;
@@ -124,6 +126,10 @@ fn invocation_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "error_kind": row.get::<Option<String>, _>("error_kind"),
         "attempt": row.get::<i32, _>("attempt"),
         "retry_of": row.get::<Option<Uuid>, _>("retry_of"),
+        "model_cost_amount": row.try_get::<Option<i64>, _>("model_cost_amount").ok().flatten(),
+        "execution_ms": row.try_get::<Option<i64>, _>("execution_ms").ok().flatten(),
+        "execution_credit_amount": row.try_get::<Option<i64>, _>("execution_credit_amount").ok().flatten(),
+        "execution_conversion": row.try_get::<Option<serde_json::Value>, _>("execution_conversion").ok().flatten(),
         "proposal": row.get::<serde_json::Value, _>("proposal"),
         "plan": row.get::<serde_json::Value, _>("plan"),
         "created_at": row
@@ -243,13 +249,13 @@ pub async fn create_model_invocation(
         Err(status) => return status.into_response(),
     };
 
-    match check_model_plan_access(&mut tx, auth.workspace_id, None).await {
-        Ok(Ok(_)) => {}
+    let plan_access = match check_model_plan_access(&mut tx, auth.workspace_id, None).await {
+        Ok(Ok(access)) => access,
         Ok(Err(reason)) => {
             return error(StatusCode::FORBIDDEN, "plan_not_entitled", &reason);
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
+    };
 
     let goal = sqlx::query(
         "SELECT g.state, g.version, g.budget_amount, trim(g.budget_currency) AS budget_currency,
@@ -332,7 +338,27 @@ pub async fn create_model_invocation(
             "a moeda do preço versionado diverge do período ou do objetivo",
         );
     }
-    let worst_case = state.model_control.worst_case_amount();
+    const AGENT_MAX_RUNTIME_MS: i64 = 30_000;
+    let Some(execution_metering) =
+        execution_metering_from_contract(&plan_access.contract, AGENT_MAX_RUNTIME_MS)
+    else {
+        return error(
+            StatusCode::CONFLICT,
+            "execution_conversion_invalid",
+            "a conversão contratada de minutos de execução está ausente ou sem versão suportada",
+        );
+    };
+    let Some(execution_worst_case) = execution_metering_worst_case(&execution_metering) else {
+        return error(
+            StatusCode::CONFLICT,
+            "execution_conversion_invalid",
+            "o teto de conversão de execução está inválido",
+        );
+    };
+    let worst_case = state
+        .model_control
+        .worst_case_amount()
+        .saturating_add(execution_worst_case);
     let (workspace_used, workspace_reserved, _) =
         match totals_for_period(&mut tx, auth.workspace_id, period_start).await {
             Ok(totals) => totals,
@@ -398,6 +424,7 @@ pub async fn create_model_invocation(
             "input_micro_minor_per_million": state.model_control.price_book.input_micro_minor_per_million,
             "output_micro_minor_per_million": state.model_control.price_book.output_micro_minor_per_million,
         },
+        "execution_metering": execution_metering,
         "max_input_bytes": 8 * 1024,
         "max_output_bytes": 8 * 1024,
     });
@@ -432,8 +459,8 @@ pub async fn create_model_invocation(
         "INSERT INTO model_invocations (
            workspace_id, id, goal_id, job_id, reservation_id, operation_key,
            selected_model, provider, price_version, status, currency, attempt, retry_of,
-           goal_version, goal_revision, created_by_user_id
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,$12,$13,$14,$15)
+           goal_version, goal_revision, execution_conversion, created_by_user_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,$12,$13,$14,$15,$16)
          RETURNING *",
     )
     .bind(auth.workspace_id)
@@ -450,6 +477,7 @@ pub async fn create_model_invocation(
     .bind(request.retry_of)
     .bind(goal.get::<i32, _>("version"))
     .bind(goal.get::<i32, _>("revision"))
+    .bind(&execution_metering)
     .bind(auth.user_id)
     .fetch_optional(&mut *tx)
     .await;

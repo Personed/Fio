@@ -45,6 +45,10 @@ type CatalogoPlano = {
     currency: string | null;
     test_hypothesis: boolean;
   };
+  conversion?: {
+    credits_per_execution_minute?: number;
+    rounding?: string;
+  };
   limits: {
     active_projects: number;
     concurrent_operations: number;
@@ -2643,6 +2647,13 @@ function App() {
     return `${plano.limits.active_projects} projeto(s), ${plano.limits.concurrent_operations} operação(ões) simultânea(s), ${plano.limits.included_units} unidades, ${plano.limits.execution_minutes} minutos, retenção de ${plano.limits.media_retention_days} dia(s)`;
   }
 
+
+  function resumoConversaoCatalogo(plano: CatalogoPlano) {
+    const taxa = plano.conversion?.credits_per_execution_minute;
+    if (!taxa || plano.conversion?.rounding !== 'per_operation_ceiling') return 'conversão de execução indisponível; ações onerosas ficam bloqueadas';
+    return `${taxa} crédito(s) por minuto iniciado de microVM, arredondado uma vez por operação; minutos são a mesma franquia, não um segundo saldo`;
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -2747,6 +2758,7 @@ function App() {
                           <strong>{plano.display_name} v{plano.version}</strong>
                           <p>Preço de teste: {plano.price.amount_minor === null || !plano.price.currency ? 'não disponível' : (plano.price.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: plano.price.currency })} · moeda {plano.currency} · cobrança {rotuloPeriodicidade(plano.periodicity)}.</p>
                           <p>{resumoLimitesCatalogo(plano)}; mensagens {plano.limits.message_units}; integrações {plano.limits.integration_units}.</p>
+                          <p><small>Execução: {resumoConversaoCatalogo(plano)}.</small></p>
                           <p><small>Cancelamento: leitura, histórico e exportação preservados; cobrança real indisponível neste piloto.</small></p>
                           {contaPlano.current && <p><small>Já há período vigente; alteração de plano/upgrade ainda não está disponível nesta fatia.</small></p>}
                           {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && !contaPlano.current && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (

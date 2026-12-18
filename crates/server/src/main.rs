@@ -311,8 +311,8 @@ async fn openapi() -> Json<serde_json::Value> {
                 "post": { "summary": "Ativa plano revisado com respostas tipadas às perguntas essenciais, limites, captura de ferramentas e primeiro passo somente leitura", "responses": { "200": { "description": "Plano ativo" }, "409": { "description": "Revisão, ambiguidade, ferramenta indisponível ou plano ativo divergente" } } }
             },
             "/v1/goals/{goal_id}/model-invocations": {
-                "post": { "summary": "Autoriza inferência de modelo com reserva, fila durável e modelo explícito", "responses": { "201": { "description": "Invocação criada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Modelo, orçamento ou autorização indisponível" } } },
-                "get": { "summary": "Lista recibos sanitizados de invocações do objetivo", "responses": { "200": { "description": "Invocações" } } }
+                "post": { "summary": "Autoriza inferência de modelo com reserva combinada de modelo/execução, fila durável e modelo explícito", "responses": { "201": { "description": "Invocação criada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Modelo, orçamento ou autorização indisponível" } } },
+                "get": { "summary": "Lista recibos sanitizados de invocações com medição de execução do objetivo", "responses": { "200": { "description": "Invocações" } } }
             },
             "/v1/account/plan": {
                 "get": {

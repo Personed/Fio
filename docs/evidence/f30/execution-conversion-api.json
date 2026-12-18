@@ -1,0 +1,14 @@
+{
+  "scope": "F30 execution-minute conversion API validation",
+  "script": "./scripts/test_model_invocation_api.sh",
+  "result": "passed",
+  "assertions": [
+    "reserva inicial pessimista de 5 créditos na configuração sintética: 4 de modelo mais 1 de execução",
+    "payload e invocação carregam fio-execution-metering-v1 com taxa, arredondamento, runtime máximo e teto",
+    "a conversão copiada na intenção não pode ser reescrita pelo papel da aplicação",
+    "oito criações concorrentes convergem para uma única invocação/reserva",
+    "payload da fila não duplica o pedido em claro",
+    "contrato com esquema de conversão desconhecido retorna 409 execution_conversion_invalid antes de criar invocação, reserva ou job",
+    "isolamento de outro espaço preservado"
+  ]
+}

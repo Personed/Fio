@@ -1,4 +1,6 @@
-use fio_adapters::plan_entitlements::check_model_plan_access;
+use fio_adapters::plan_entitlements::{
+    check_model_plan_access, execution_credits_from_metering, execution_metering_worst_case,
+};
 use fio_adapters::queue::{JobClaim, claim_jobs_for_kinds, load_job_payload};
 use fio_firecracker::agent::{AgentRunInput, AgentRunOutput, run_agent_once};
 use fio_firecracker::contract::{
@@ -363,6 +365,7 @@ struct InvocationStart {
     objective_summary: String,
     goal_version: i32,
     revision: i32,
+    execution_metering: serde_json::Value,
 }
 
 async fn load_and_mark_running(
@@ -372,6 +375,17 @@ async fn load_and_mark_running(
 ) -> Result<Result<InvocationStart, String>, sqlx::Error> {
     let invocation_id = parse_uuid(payload, "invocation_id")
         .map_err(|error| sqlx::Error::Protocol(format!("payload inválido: {error}")))?;
+    let execution_metering = payload
+        .get("execution_metering")
+        .cloned()
+        .ok_or_else(|| sqlx::Error::Protocol("payload sem medição de execução".into()))?;
+    if execution_metering_worst_case(&execution_metering).is_none()
+        || execution_credits_from_metering(&execution_metering, 0).is_none()
+    {
+        return Err(sqlx::Error::Protocol(
+            "medição de execução sem versão ou teto válido".into(),
+        ));
+    }
     let mut tx = pool.begin().await?;
     set_workspace_context(&mut tx, claim.workspace_id).await?;
     let row = sqlx::query(
@@ -626,6 +640,7 @@ async fn load_and_mark_running(
         objective_summary,
         goal_version: expected_version,
         revision: expected_revision,
+        execution_metering,
     };
     tx.commit().await?;
     Ok(Ok(start))
@@ -665,7 +680,14 @@ fn work_request(
             memory_mib: 128,
             disk_mib: 32,
             process_limit: 64,
-            max_runtime_ms: 30_000,
+            max_runtime_ms: start
+                .execution_metering
+                .get("max_runtime_ms")
+                .and_then(|value| value.as_i64())
+                .filter(|value| *value > 0)
+                .ok_or("medição de execução sem runtime máximo válido")?
+                .try_into()
+                .map_err(|_| "runtime máximo de execução fora de representação".to_string())?,
             inactivity_timeout_ms: 8_000,
             max_output_bytes: 64 * 1024,
         },
@@ -785,13 +807,28 @@ struct SuccessReceipt {
     plan: serde_json::Value,
     proposal: serde_json::Value,
     microvm_id: Uuid,
+    execution_ms: i64,
+    execution_credit_amount: i64,
+    total_charge_amount: i64,
 }
 
-fn parse_success(output: &AgentRunOutput) -> Result<SuccessReceipt, String> {
+fn parse_success(
+    output: &AgentRunOutput,
+    execution_metering: &serde_json::Value,
+) -> Result<SuccessReceipt, String> {
     let receipt = output
         .model_receipt
         .clone()
         .ok_or("execução sem recibo de modelo")?;
+    let model_charge = receipt
+        .get("estimated_cost_minor_units")
+        .and_then(|value| value.as_i64())
+        .ok_or("recibo sem custo estimado")?;
+    let execution_ms = i64::try_from(output.total_ms)
+        .map_err(|_| "tempo total da microVM excede representação".to_string())?;
+    let execution_credit_amount = execution_credits_from_metering(execution_metering, execution_ms)
+        .ok_or("conversão de execução sem versão suportada".to_string())?;
+    let total_charge_amount = model_charge.saturating_add(execution_credit_amount);
     Ok(SuccessReceipt {
         model: receipt
             .get("model")
@@ -815,10 +852,7 @@ fn parse_success(output: &AgentRunOutput) -> Result<SuccessReceipt, String> {
             .and_then(|value| value.as_str())
             .ok_or("recibo sem unidade")?
             .to_string(),
-        estimated_cost: receipt
-            .get("estimated_cost_minor_units")
-            .and_then(|value| value.as_i64())
-            .ok_or("recibo sem custo estimado")?,
+        estimated_cost: model_charge,
         input_digest: receipt
             .get("input_digest")
             .and_then(|value| value.as_str())
@@ -847,6 +881,9 @@ fn parse_success(output: &AgentRunOutput) -> Result<SuccessReceipt, String> {
             "output_digest": output.proposal.output_digest,
         }),
         microvm_id: output.microvm_id,
+        execution_ms,
+        execution_credit_amount,
+        total_charge_amount,
     })
 }
 
@@ -888,13 +925,16 @@ async fn finish_success(
     };
     let reservation_id: Uuid = invocation.get("reservation_id");
     let goal_id: Uuid = invocation.get("goal_id");
-    let period_start: chrono::NaiveDate = sqlx::query_scalar(
-        "SELECT period_start FROM cost_reservations WHERE workspace_id = $1 AND id = $2",
+    let reservation_snapshot = sqlx::query(
+        "SELECT period_start, worst_case_amount FROM cost_reservations WHERE workspace_id = $1 AND id = $2",
     )
     .bind(claim.workspace_id)
     .bind(reservation_id)
     .fetch_one(&mut *tx)
     .await?;
+    let period_start: chrono::NaiveDate = reservation_snapshot.get("period_start");
+    let reservation_worst_case: i64 = reservation_snapshot.get("worst_case_amount");
+    let franchise_charge = receipt.total_charge_amount.min(reservation_worst_case);
     lock_period(&mut tx, claim.workspace_id, period_start).await?;
     sqlx::query("SELECT 1 AS found FROM goals WHERE workspace_id = $1 AND id = $2 FOR UPDATE")
         .bind(claim.workspace_id)
@@ -932,11 +972,14 @@ async fn finish_success(
     .bind(goal_id)
     .bind(period_start)
     .bind(&receipt_key)
-    .bind(receipt.estimated_cost)
+    .bind(franchise_charge)
     .bind(invocation.get::<String, _>("currency"))
     .bind(format!(
-        "modelo {}; referência de operação {}",
+        "modelo {} ({} crédito(s)) + execução microVM {} ms ({} crédito(s)); referência de operação {}",
         receipt.model,
+        receipt.estimated_cost,
+        receipt.execution_ms,
+        receipt.execution_credit_amount,
         receipt
             .provider_operation_id
             .as_deref()
@@ -964,6 +1007,7 @@ async fn finish_success(
          SET status = 'succeeded', input_digest = $3, output_digest = $4,
              latency_ms = $5, input_units = $6, output_units = $7, usage_unit = $8,
              estimated_cost_amount = $9, microvm_id = $10, proposal = $11, plan = $12,
+             execution_ms = $13, execution_credit_amount = $14, model_cost_amount = $15,
              error_kind = NULL, finished_at = now()
          WHERE workspace_id = $1 AND id = $2 AND status = 'running'",
     )
@@ -975,10 +1019,13 @@ async fn finish_success(
     .bind(receipt.input_units)
     .bind(receipt.output_units)
     .bind(&receipt.usage_unit)
-    .bind(receipt.estimated_cost)
+    .bind(franchise_charge)
     .bind(receipt.microvm_id)
     .bind(&receipt.proposal)
     .bind(&receipt.plan)
+    .bind(receipt.execution_ms)
+    .bind(receipt.execution_credit_amount)
+    .bind(receipt.estimated_cost)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -1248,11 +1295,12 @@ async fn process_claim(
         }
     };
 
+    let execution_metering = start.execution_metering.clone();
     let run = run_model_work(config, orchestrator, claim.workspace_id, start, price_book).await;
     admission.release().await;
     match run {
         Ok(output) => {
-            let receipt = parse_success(&output)?;
+            let receipt = parse_success(&output, &execution_metering)?;
             let finished = finish_success(pool, &config.worker_id, claim, receipt)
                 .await
                 .map_err(|error| error.to_string())?;

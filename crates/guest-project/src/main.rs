@@ -315,6 +315,14 @@ fn extract_tar_static(payload: &[u8], entry_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn valid_command_args(args: &[String]) -> bool {
+    args.len() <= 16
+        && args.iter().map(String::len).sum::<usize>() <= 1024
+        && args
+            .iter()
+            .all(|arg| !arg.is_empty() && arg.len() <= 128 && !arg.contains('\0'))
+}
+
 fn valid_entry_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -389,6 +397,7 @@ fn execute_payload(
     let memory_bytes = context.memory_bytes;
     let mut command = Command::new(&program);
     command
+        .args(&context.command_args)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
@@ -480,6 +489,7 @@ fn main() {
         || !hex64(&context.payload_digest)
         || context.payload_bytes == 0
         || context.payload_bytes > PROJECT_PAYLOAD_MAX_BYTES
+        || !valid_command_args(&context.command_args)
         || context.protocol_version != PROJECT_PROTOCOL_VERSION
         || context.credential_expires_at_unix <= now
         || context.wall_timeout_ms == 0

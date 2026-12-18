@@ -4,7 +4,7 @@ Este documento descreve a primeira implementação executável da F24. Ela usa u
 
 ## Componentes
 
-- `crates/guest-project`: PID 1 estático da microVM de projeto. Remove privilégios para UID/GID 65534, recebe contexto e chunks de payload por vsock, valida sequência/tamanho/digest no convidado, aplica rlimits e executa o payload sem variáveis de ambiente. O formato `tar_static` extrai somente arquivos/diretórios regulares, sem links, com caminhos confinados, até 64 entradas e digest/versão fixados pelo contrato.
+- `crates/guest-project`: PID 1 estático da microVM de projeto. Remove privilégios para UID/GID 65534, recebe contexto e chunks de payload por vsock, valida sequência/tamanho/digest no convidado, aplica rlimits e executa o único comando contratado com argumentos tipados, sem shell e sem variáveis de ambiente. O formato `tar_static` extrai somente arquivos/diretórios regulares, sem links, com caminhos confinados, até 64 entradas e digest/versão fixados pelo contrato.
 - `crates/firecracker/src/project.rs`: valida o contrato F23 e o digest do payload, cria a microVM com rede desabilitada, media o canal, confere operação/lease/digest/HMAC do resultado e destrói o ambiente.
 - `scripts/build_project_probes.sh`: monta sondas sintéticas x86-64 estáticas para saída controlada, CPU, memória, processos, rede e órfãos. Elas não são executadas no host.
 - `scripts/test_kvm_project.sh`: prova operacional real em KVM.
@@ -26,7 +26,7 @@ Este documento descreve a primeira implementação executável da F24. Ela usa u
 
 1. microVM de agente e microVM de projeto executando concorrentemente com IDs e resultados distintos;
 2. sonda `success` com saída `probe-ok` e código 42, seguida da sonda `large_success` de 209.528 bytes transmitida em chunks com saída `large-ok` e código 43;
-3. pacote tar contendo executável e dependência `data/answer.txt`, com código 44 somente após leitura real da dependência; pacote com `../evil`, symlink e checksum corrompido rejeitados antes da execução;
+3. sonda `args_echo` recebendo argumentos contratados `alpha beta`, com código 45 somente quando argc e conteúdo inicial conferem; pacote tar contendo executável e dependência `data/answer.txt`, com código 44 somente após leitura real da dependência; pacote com `../evil`, symlink e checksum corrompido rejeitados antes da execução;
 4. duas execuções sucessivas com microVMs distintas;
 5. timeout de parede com destruição;
 6. limite de CPU antes do timeout de parede;
@@ -43,7 +43,7 @@ A evidência sanitizada fica em `docs/evidence/f24/`.
 ## Limites desta fatia
 
 - O pacote `tar_static` aceita arquivos fixados pelo digest até 1 MiB; ainda não há manifesto de fontes autorizadas, gerenciador de dependências, cache ou importação real de repositório.
-- Comandos e argumentos do contrato ainda não são executados; a sonda usa entrada fixa para provar o limite de execução.
+- Apenas um comando por execução é suportado nesta fatia; pipelines, múltiplos comandos e resultados separados por comando continuam pendentes.
 - Ainda não há integração com fila, objetivos, ferramentas tipadas, reservas F14 ou reconciliação monetária.
 - A prova usa binários sintéticos controlados, não código real de cliente. Isso demonstra o isolamento operacional, mas não homologa um projeto externo.
 - O controle e o executor ainda rodam no mesmo nó de desenvolvimento; separação física e capacidade/custos continuam pendentes.

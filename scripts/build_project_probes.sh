@@ -164,6 +164,42 @@ buffer:
   .zero 4096
 ASM
 
+write_probe args_echo <<'ASM'
+.intel_syntax noprefix
+.global _start
+_start:
+  mov rbx, [rsp]
+  cmp rbx, 3
+  jne bad
+  mov rsi, [rsp + 16]
+  cmp byte ptr [rsi], 97
+  jne bad
+  mov rsi, [rsp + 24]
+  cmp byte ptr [rsi], 98
+  jne bad
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + message]
+  mov rdx, 8
+  syscall
+  mov rax, 60
+  mov rdi, 45
+  syscall
+bad:
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + bad_message]
+  mov rdx, 9
+  syscall
+  mov rax, 60
+  mov rdi, 24
+  syscall
+message:
+  .ascii "args-ok\n"
+bad_message:
+  .ascii "args-bad\n"
+ASM
+
 write_probe package_success <<'ASM'
 .intel_syntax noprefix
 .global _start

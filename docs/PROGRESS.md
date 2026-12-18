@@ -286,15 +286,21 @@ Implementado em `a9af356`; CI verde (`verify` job 155232312287): primeira fatia 
 
 Ainda não há checkout, retorno/processamento, webhook, concessão, portal, preços comparáveis ou cobrança real. Issues #31/#32 permanecem abertas.
 
+### F31 · [#32](https://github.com/Personed/Fio/issues/32) · PR [#110](https://github.com/Personed/Fio/pull/110)
+
+Implementado em `3684bd6`; CI verde (`verify` job 155257766538): checkout idempotente em modo teste. Comparação mostra preços servidor trial/Solo/Pro antes de contratar. Criação exige dono/CSRF/cliente, usa versão/preço do servidor, persiste intenção, serializa admissão, convergência concorrente `[200,201]`, conflito de chave, uma sessão aberta, termos imutáveis e expiração. Retorno simulado vira `returned`/processamento sem `usage_periods`, concessão, cobrança ou cartão. Navegador real reprovou perda de foco/visibilidade inicial; correção retestada com foco em criação/retorno, reload, desktop/360px e console limpo. Evidências `docs/evidence/f30/plan-catalog.json`, `docs/evidence/f31/checkout-session-browser.json`, ADR `0019-checkout-teste.md`.
+
+Ainda faltam webhook autenticado/conclusão, concessão somente após confirmação, portal, cancelamento, conciliação, renovação/upgrade/downgrade e provedor externo real. Issues #31/#32 permanecem abertas.
+
 
 ## CI da pilha
 
-No último estado observado, os PRs #66–#109 estavam abertos na pilha; o PR #93 passou no CI em `45c6dd0` (`verify`, job 154917550824); o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#110 estavam abertos na pilha; o PR #93 passou no CI em `45c6dd0` (`verify`, job 154917550824); o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#109.
-2. Continuar F31 com checkout idempotente/retorno/processamento/webhook e F30 com renovação/upgrade/downgrade/minutos; persistir artefatos F24/F55 em F26 e integrar geração/importação de evidências às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#110.
+2. Continuar F31 com webhook autenticado/conclusão/concessão pós-confirmação/portal e F30 com renovação/upgrade/downgrade/minutos; persistir artefatos F24/F55 em F26 e integrar geração/importação de evidências às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
 3. Evoluir F55 para aplicativo/repositório real e persistência/manifestos em objetivos; evoluir F24 para pacotes/dependências por fonte autorizada e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
@@ -312,7 +318,7 @@ No último estado observado, os PRs #66–#109 estavam abertos na pilha; o PR #9
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

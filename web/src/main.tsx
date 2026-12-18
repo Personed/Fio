@@ -29,6 +29,7 @@ type Projeto = {
   head_sha: string | null;
   sync_state: string;
   status: string;
+  plan_state: 'included' | 'plan_limited';
   provider: string;
   installation_external_id: string;
   active_facts: number;
@@ -1777,7 +1778,9 @@ function App() {
   }, [activeProjectId]);
 
   const projetoAtivo = useMemo(
-    () => projetos.find((projeto) => projeto.id === activeProjectId) ?? projetos[0],
+    () =>
+      projetos.find((projeto) => projeto.id === activeProjectId && projeto.plan_state === 'included') ??
+      projetos.find((projeto) => projeto.plan_state === 'included'),
     [activeProjectId, projetos],
   );
   const objetivosEmDecisao = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state) && !decisoesHumanas.some((decisao) => decisao.goal_id === objetivo.id && ['pending', 'deferred'].includes(decisao.status)));
@@ -2188,7 +2191,12 @@ function App() {
                 <h2>Primeiro objetivo guiado</h2>
                 <label>Repositório/objetivo ativo
                   <select value={projetoAtivo?.id ?? ''} onChange={(event) => setActiveProjectId(event.target.value)}>
-                    {projetos.map((projeto) => <option key={projeto.id} value={projeto.id}>{projeto.name}</option>)}
+                    {!projetos.some((projeto) => projeto.plan_state === 'included') && <option value="">Nenhum projeto dentro da franquia</option>}
+                    {projetos.map((projeto) => (
+                      <option key={projeto.id} value={projeto.id} disabled={projeto.plan_state !== 'included'}>
+                        {projeto.name}{projeto.plan_state === 'plan_limited' ? ' — fora da franquia do plano' : ''}
+                      </option>
+                    ))}
                   </select>
                 </label>
                 {projetos.length === 0 && <div className="empty"><strong>Nenhum repositório concedido.</strong><span>Instale a GitHub App e conceda apenas os repositórios necessários.</span><a href="/v1/integrations/github/install/start?return_to=/">Conectar GitHub App</a></div>}
@@ -2253,16 +2261,17 @@ function App() {
                   const ligados = objetivos.filter((objetivo) => objetivo.project_id === projeto.id && ['waiting_event', 'paused', 'waiting_decision'].includes(objetivo.state));
                   return (
                     <article className="card" key={projeto.id}>
-                      <header><h3>{projeto.name}</h3><span>{projeto.status} · {projeto.sync_state}</span></header>
+                      <header><h3>{projeto.name}</h3><span>{projeto.status} · {projeto.sync_state} · {projeto.plan_state === 'plan_limited' ? 'fora da franquia' : 'incluído no plano'}</span></header>
                       <dl>
                         <div><dt>Origem</dt><dd>{projeto.provider} · instalação {projeto.installation_external_id}</dd></div>
                         <div><dt>HEAD</dt><dd>{projeto.head_sha ?? 'desconhecido'} em {projeto.default_branch}</dd></div>
+                        <div><dt>Franquia do plano</dt><dd>{projeto.plan_state === 'plan_limited' ? 'excedente; novos objetivos bloqueados' : 'dentro do limite'}</dd></div>
                         <div><dt>Fatos ativos</dt><dd>{projeto.active_facts}</dd></div>
                         <div><dt>Próximo passo</dt><dd>{resumo?.next_action ?? 'aguardando projeção'}</dd></div>
                       </dl>
                       {resumo?.missing?.length ? <p className="aviso">Falta: {resumo.missing.join(', ')}</p> : null}
                       <div className="card-actions">
-                        <button type="button" onClick={() => setActiveProjectId(projeto.id)}>Usar como projeto ativo</button>
+                        {projeto.plan_state === 'included' ? <button type="button" onClick={() => setActiveProjectId(projeto.id)}>Usar como projeto ativo</button> : <span>Excedente do plano; novos objetivos ficam bloqueados.</span>}
                         {ligados.slice(0, 1).map((objetivo) => (
                           <span key={objetivo.id}>
                             Objetivo ligado: {objetivo.state}

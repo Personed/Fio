@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
+use fio_adapters::plan_entitlements::active_project_limit;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -236,6 +237,45 @@ fn test_installation_grant(external_id: &str) -> Result<InstallationGrant, Provi
                 default_branch: "main".into(),
                 permissions: requested_permissions(),
                 metadata: serde_json::json!({"private": false, "test_catalog": ["octo-org/alpha", "octo-org/beta"]}),
+            }],
+        }),
+        "987002" => Ok(InstallationGrant {
+            external_id: external_id.into(),
+            account_login: "octo-org".into(),
+            permissions: requested_permissions(),
+            repositories: vec![
+                RepositoryGrant {
+                    external_id: "21".into(),
+                    owner_login: "octo-org".into(),
+                    name: "alpha".into(),
+                    full_name: "octo-org/alpha".into(),
+                    default_branch: "main".into(),
+                    permissions: requested_permissions(),
+                    metadata: serde_json::json!({"private": false, "test_catalog": "plan-projects"}),
+                },
+                RepositoryGrant {
+                    external_id: "22".into(),
+                    owner_login: "octo-org".into(),
+                    name: "beta".into(),
+                    full_name: "octo-org/beta".into(),
+                    default_branch: "main".into(),
+                    permissions: requested_permissions(),
+                    metadata: serde_json::json!({"private": false, "test_catalog": "plan-projects"}),
+                },
+            ],
+        }),
+        "987003" => Ok(InstallationGrant {
+            external_id: external_id.into(),
+            account_login: "octo-org".into(),
+            permissions: requested_permissions(),
+            repositories: vec![RepositoryGrant {
+                external_id: "31".into(),
+                owner_login: "octo-org".into(),
+                name: "gamma".into(),
+                full_name: "octo-org/gamma".into(),
+                default_branch: "main".into(),
+                permissions: requested_permissions(),
+                metadata: serde_json::json!({"private": false, "test_catalog": "expired-plan-projects"}),
             }],
         }),
         "test-installation-empty" => Ok(InstallationGrant {
@@ -517,7 +557,8 @@ async fn persist_installation_grant(
         .await?;
         installation_id
     };
-    upsert_repositories(&mut tx, workspace_id, installation_id, &grant.repositories).await?;
+    let _ =
+        upsert_repositories(&mut tx, workspace_id, installation_id, &grant.repositories).await?;
     tx.commit().await?;
     Ok(installation_id)
 }
@@ -527,7 +568,19 @@ async fn upsert_repositories(
     workspace_id: Uuid,
     installation_id: Uuid,
     repositories: &[RepositoryGrant],
-) -> Result<(), sqlx::Error> {
+) -> Result<i64, sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('project-plan'))")
+        .bind(workspace_id.to_string())
+        .execute(&mut **tx)
+        .await?;
+    let project_limit = active_project_limit(tx, workspace_id).await?;
+    let mut included_count = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM projects
+         WHERE workspace_id = $1 AND status = 'active' AND plan_state = 'included'",
+    )
+    .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await?;
     let existing_rows = sqlx::query(
         "SELECT external_id FROM installation_repositories
          WHERE workspace_id = $1 AND installation_id = $2 AND access_state <> 'removed'",
@@ -580,13 +633,41 @@ async fn upsert_repositories(
         .bind(&repository.metadata)
         .execute(&mut **tx)
         .await?;
+
+        let project = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM projects
+             WHERE workspace_id = $1 AND installation_id = $2 AND external_id = $3 AND status = 'active'",
+        )
+        .bind(workspace_id)
+        .bind(installation_id)
+        .bind(&repository.external_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(project_id) = project {
+            sqlx::query(
+                "UPDATE projects
+                 SET name = $4, default_branch = $5, updated_at = now()
+                 WHERE workspace_id = $1 AND installation_id = $2 AND id = $3",
+            )
+            .bind(workspace_id)
+            .bind(installation_id)
+            .bind(project_id)
+            .bind(&repository.full_name)
+            .bind(&repository.default_branch)
+            .execute(&mut **tx)
+            .await?;
+            continue;
+        }
+
+        let plan_state = if included_count < i64::from(project_limit) {
+            included_count += 1;
+            "included"
+        } else {
+            "plan_limited"
+        };
         sqlx::query(
-            "INSERT INTO projects (workspace_id, id, installation_id, external_id, name, default_branch, sync_state, status)
-             VALUES ($1, $2, $3, $4, $5, $6, 'pending', 'active')
-             ON CONFLICT (workspace_id, installation_id, external_id)
-             WHERE status = 'active' DO UPDATE SET
-               name = EXCLUDED.name,
-               default_branch = EXCLUDED.default_branch",
+            "INSERT INTO projects (workspace_id, id, installation_id, external_id, name, default_branch, sync_state, status, plan_state)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending', 'active', $7)",
         )
         .bind(workspace_id)
         .bind(Uuid::new_v4())
@@ -594,10 +675,18 @@ async fn upsert_repositories(
         .bind(&repository.external_id)
         .bind(&repository.full_name)
         .bind(&repository.default_branch)
+        .bind(plan_state)
         .execute(&mut **tx)
         .await?;
     }
-    Ok(())
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM projects
+         WHERE workspace_id = $1 AND installation_id = $2 AND status = 'active' AND plan_state = 'plan_limited'",
+    )
+    .bind(workspace_id)
+    .bind(installation_id)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 #[derive(Debug, Serialize)]
@@ -675,6 +764,7 @@ pub struct InstallationRepositoryResponse {
     pub full_name: String,
     pub default_branch: String,
     pub access_state: String,
+    pub plan_state: String,
     pub permissions: serde_json::Value,
     pub missing_permissions: Vec<&'static str>,
 }
@@ -706,10 +796,16 @@ pub async fn list_repositories(
         return Err(StatusCode::NOT_FOUND);
     }
     let rows = sqlx::query(
-        "SELECT external_id, owner_login, name, full_name, default_branch, access_state, permissions
-         FROM installation_repositories
-         WHERE workspace_id = $1 AND installation_id = $2
-         ORDER BY full_name",
+        "SELECT r.external_id, r.owner_login, r.name, r.full_name, r.default_branch, r.access_state,
+                r.permissions, COALESCE(p.plan_state, 'included') AS plan_state
+         FROM installation_repositories r
+         LEFT JOIN projects p
+           ON p.workspace_id = r.workspace_id
+          AND p.installation_id = r.installation_id
+          AND p.external_id = r.external_id
+          AND p.status = 'active'
+         WHERE r.workspace_id = $1 AND r.installation_id = $2
+         ORDER BY r.full_name",
     )
     .bind(auth.workspace_id)
     .bind(installation_id)
@@ -731,6 +827,7 @@ pub async fn list_repositories(
                     full_name: row.get("full_name"),
                     default_branch: row.get("default_branch"),
                     access_state: row.get("access_state"),
+                    plan_state: row.get("plan_state"),
                     missing_permissions: missing_permissions(&permissions),
                     permissions,
                 }
@@ -743,7 +840,28 @@ pub async fn list_repositories(
 pub struct SyncResponse {
     pub installation_id: Uuid,
     pub synchronized_repositories: usize,
+    pub plan_limited_repositories: usize,
     pub access_state: String,
+}
+
+async fn count_plan_limited_projects(
+    state: &AppState,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    installation_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    let mut tx = state.db.pool().begin().await?;
+    set_context(&mut tx, workspace_id, user_id).await?;
+    let count = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM projects
+         WHERE workspace_id = $1 AND installation_id = $2 AND status = 'active' AND plan_state = 'plan_limited'",
+    )
+    .bind(workspace_id)
+    .bind(installation_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(count)
 }
 
 pub async fn sync_installation(
@@ -809,9 +927,21 @@ pub async fn sync_installation(
     match persist_installation_grant(&state, auth.workspace_id, auth.user_id, &grant).await {
         Ok(_) => {
             let _ = record_reconciliation_success(&state, auth.workspace_id, installation_id).await;
+            let plan_limited_repositories = match count_plan_limited_projects(
+                &state,
+                auth.workspace_id,
+                auth.user_id,
+                installation_id,
+            )
+            .await
+            {
+                Ok(count) => count as usize,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
             Json(SyncResponse {
                 installation_id,
                 synchronized_repositories: grant.repositories.len(),
+                plan_limited_repositories,
                 access_state: "active".into(),
             })
             .into_response()

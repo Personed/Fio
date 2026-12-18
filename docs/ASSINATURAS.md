@@ -8,7 +8,9 @@ O responsável assina um espaço com limites compreensíveis. Cada cliente atend
 
 A migração `0030_plan_catalog.sql` cria catálogo global versionado e adiciona contrato imutável/digestado aos períodos de uso. As hipóteses `trial`, `solo` e `pro` já existem em modo teste, sem preço anunciado nem cobrança real. O servidor ignora parâmetros de plano enviados pelo cliente, não renova silenciosamente período vencido, bloqueia nova inferência ou reserva manual quando o estado não permite execução e bloqueia inferência quando já há operação running no limite do plano. O orquestrador reverifica o direito antes de marcar execução: somente leitura falha antes do efeito e libera a reserva; simultaneidade ocupada volta para a fila sem custo. `GET /v1/account/plan` expõe catálogo, contrato, uso, histórico e suporte/exportação em leitura. Ver [ADR 0008](adr/0008-catalogo-planos.md).
 
-Ainda faltam checkout, webhook/renovação, upgrade/downgrade, contagem de projetos ativos, cotas operacionais de mídia/mensagens/integrações, interface visual da conta e conciliação financeira. Esta seção não é uma oferta comercial.
+A migração `0031_project_plan_state.sql` passa a aplicar `active_projects` na admissão de repositórios sincronizados. O primeiro projeto entra na franquia trial restritiva inicial; excedentes ficam `plan_limited`, visíveis e preservados, mas não aceitam novo objetivo/vínculo. Um período vencido não admite novos projetos como incluídos. Ver [ADR 0009](adr/0009-limite-projetos-plano.md).
+
+Ainda faltam checkout, webhook/renovação, upgrade/downgrade, escolha explícita de excedentes, interface visual completa da conta, cotas operacionais de mídia/mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 

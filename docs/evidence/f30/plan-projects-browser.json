@@ -1,0 +1,105 @@
+{
+  "setup": "sync_status=200\nsync {'installation_id': 'e3f3148d-52ae-4f95-b157-3a437fd8ae15', 'synchronized_repositories': 2, 'plan_limited_repositories': 1, 'access_state': 'active'}\nrepos [('octo-org/alpha', 'included'), ('octo-org/beta', 'plan_limited')]\nprojects [('octo-org/alpha', 'included'), ('octo-org/beta', 'plan_limited')]\n",
+  "projectsDom": {
+    "result": {
+      "type": "object",
+      "value": {
+        "cards": [
+          {
+            "name": "octo-org/alpha",
+            "text": "octo-org/alpha\nactive · pending · incluído no plano\nOrigem\ngithub · instalação 987002\nHEAD\ndesconhecido em main\nFranquia do plano\ndentro do limite\nFatos ativos\n0\nPróximo passo\naguardar ou solicitar check da revisão HEAD\nUsar como projeto ativo",
+            "buttons": [
+              "Usar como projeto ativo"
+            ]
+          },
+          {
+            "name": "octo-org/beta",
+            "text": "octo-org/beta\nactive · pending · fora da franquia\nOrigem\ngithub · instalação 987002\nHEAD\ndesconhecido em main\nFranquia do plano\nexcedente; novos objetivos bloqueados\nFatos ativos\n0\nPróximo passo\naguardar ou solicitar check da revisão HEAD\nExcedente do plano; novos objetivos ficam bloqueados.",
+            "buttons": []
+          }
+        ]
+      }
+    }
+  },
+  "select": {
+    "result": {
+      "type": "object",
+      "value": {
+        "value": "49e9a595-7262-4544-a17f-6292132fc66a",
+        "selectedText": "octo-org/alpha",
+        "options": [
+          {
+            "text": "octo-org/alpha",
+            "disabled": false,
+            "selected": true
+          },
+          {
+            "text": "octo-org/beta — fora da franquia do plano",
+            "disabled": true,
+            "selected": false
+          }
+        ]
+      }
+    }
+  },
+  "keyboardSelect": {
+    "result": {
+      "type": "object",
+      "value": {
+        "active": true,
+        "value": "49e9a595-7262-4544-a17f-6292132fc66a",
+        "selectedText": "octo-org/alpha",
+        "focusVisible": true,
+        "outline": "rgb(103, 232, 249) solid 3px"
+      }
+    }
+  },
+  "betaActions": {
+    "result": {
+      "type": "object",
+      "value": {
+        "text": "octo-org/beta\nactive · pending · fora da franquia\nOrigem\ngithub · instalação 987002\nHEAD\ndesconhecido em main\nFranquia do plano\nexcedente; novos objetivos bloqueados\nFatos ativos\n0\nPróximo passo\naguardar ou solicitar check da revisão HEAD\nExcedente do plano; novos objetivos ficam bloqueados.",
+        "actions": []
+      }
+    }
+  },
+  "mobile": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 360,
+        "clientWidth": 360,
+        "scrollWidth": 360,
+        "bodyScrollWidth": 360,
+        "scrollX": 0,
+        "maxScrollX": 0,
+        "cards": [
+          {
+            "name": "octo-org/alpha",
+            "left": 25,
+            "right": 335,
+            "width": 310,
+            "scrollWidth": 308,
+            "clientWidth": 308,
+            "buttons": [
+              "Usar como projeto ativo"
+            ]
+          },
+          {
+            "name": "octo-org/beta",
+            "left": 25,
+            "right": 335,
+            "width": 310,
+            "scrollWidth": 308,
+            "clientWidth": 308,
+            "buttons": []
+          }
+        ],
+        "overflowing": 0
+      }
+    }
+  },
+  "goalDb": "BEGIN\n02ad677a-f6a9-4b22-bd93-6705a185edb3|a35bdce2-7a1b-4a23-9104-56886aaf22db\nProva sintética alpha F30|ready|octo-org/alpha|included\nCOMMIT\n",
+  "console": "total=6 critical=0\n[]",
+  "recording": "/home/ubuntu/screencasts/rec-f30-project-limits/rec-f30-project-limits-edited.mp4"
+}

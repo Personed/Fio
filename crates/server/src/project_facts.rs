@@ -440,7 +440,7 @@ pub async fn list_projects(State(state): State<AppState>, headers: HeaderMap) ->
     }
     let rows = sqlx::query(
         "SELECT project.id, project.name, project.default_branch, project.head_sha, project.sync_state,
-                project.status, installation.provider, installation.external_id AS installation_external_id,
+                project.status, project.plan_state, installation.provider, installation.external_id AS installation_external_id,
                 count(fact.id) FILTER (WHERE NOT fact.obsolete) AS active_facts
          FROM projects project
          JOIN installations installation
@@ -469,6 +469,7 @@ pub async fn list_projects(State(state): State<AppState>, headers: HeaderMap) ->
                     "head_sha": row.get::<Option<String>, _>("head_sha"),
                     "sync_state": row.get::<String, _>("sync_state"),
                     "status": row.get::<String, _>("status"),
+                    "plan_state": row.get::<String, _>("plan_state"),
                     "provider": row.get::<String, _>("provider"),
                     "installation_external_id": row.get::<String, _>("installation_external_id"),
                     "active_facts": row.get::<i64, _>("active_facts"),

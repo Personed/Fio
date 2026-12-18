@@ -79,6 +79,38 @@ pub async fn current_plan_access(
     }))
 }
 
+/// Limite de projetos utilizáveis para trabalho novo. Um espaço sem qualquer
+/// período recebe a hipótese trial como teto restritivo inicial; um espaço que
+/// já teve período, mas não tem período vigente, não admite projeto novo como incluído.
+pub async fn active_project_limit(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+) -> Result<i32, sqlx::Error> {
+    if let Some(access) = current_plan_access(tx, workspace_id).await? {
+        if matches!(access.access_state.as_str(), "trialing" | "active") {
+            return Ok(access.active_projects);
+        }
+        return Ok(0);
+    }
+    let has_period = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM usage_periods WHERE workspace_id = $1)",
+    )
+    .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if has_period {
+        return Ok(0);
+    }
+    sqlx::query_scalar::<_, i32>(
+        "SELECT active_projects FROM plan_catalog_versions
+         WHERE plan_key = 'trial' AND lifecycle_status = 'active'
+         ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map(|value| value.unwrap_or(0))
+}
+
 pub async fn check_plan_execution_state(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,

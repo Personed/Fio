@@ -318,7 +318,7 @@ No último estado observado, os PRs #66–#110 estavam abertos na pilha; o PR #9
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115 → #116.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.
@@ -374,3 +374,11 @@ Implementado em `d7535cc`; CI verde (`verify` job 155364440112): portal de cobra
 Evidência: `./scripts/test_plan_catalog.sh` passou com token claro ausente, imutabilidade, inválido/expirado/revogado, cancelamento `portal_user_requested_test_mode`, replay, payload forjado sem alterar outro cliente e regressão completa `just check`/`just test`/`just e2e`. Navegador real validou preparo/abertura, teclado/foco, manter sem mutação, cancelamento, revogação sem dados, desktop/360px e console limpo. Evidências em `docs/evidence/f31/billing-portal-browser.json` e `billing-portal-expiry-retest.json`; decisão em `docs/adr/0024-portal-cobranca-teste.md`.
 
 Continuam abertos upgrade/downgrade/conversão de trial, conciliação financeira, provedor real e enforcement de minutos/créditos. Não fechar #31/#32.
+
+### F30 · [#31](https://github.com/Personed/Fio/issues/31) · PR [#116](https://github.com/Personed/Fio/pull/116)
+
+Implementado em `6dcfa49`; CI verde (`verify` job 155389327768): conversão operacional de minutos na inferência do agente. A duração real da microVM é copiada para uma única liquidação junto do custo de modelo, com conversão imutável por operação, reserva pessimista incluindo execução, valores liquidados protegidos contra reescrita e bloqueio fail-closed quando a conversão é desconhecida. Não há segundo saldo de minutos.
+
+Evidência: `./scripts/test_model_invocation_api.sh` passou com pior caso 5 (4 modelo + 1 execução), idempotência concorrente, payload sem prompt e zero efeito em conversão inválida. `./scripts/test_model_invocation_kvm.sh` passou em KVM real com `execution_ms`, cobrança combinada 1+1=2, seis sucessos sem medidor duplo, reenfileiramento sem custo, ausência de KVM sem custo e imutabilidade de valores liquidados. `./scripts/test_plan_catalog.sh`, `test_goal_plan_flow`, `just check`, `just test` e `just e2e` passaram. Navegador real mostrou a fórmula e o aviso de mesma franquia em desktop/360px; evidências em `docs/evidence/f30/execution-conversion-*` e ADR `docs/adr/0025-minutos-execucao-creditos.md`.
+
+Limite explícito: execuções duráveis de projeto ainda não estão ligadas ao medidor comercial. Continuam abertos upgrade/downgrade/conversão de trial, conciliação financeira, provedor real e custos externos completos. Não fechar #31.

@@ -184,15 +184,23 @@ Evidência: `./scripts/test_evidence_storage.sh`, `just check`, `just test`, `ju
 
 Limitações: não há geração/importação automática a partir de F17/F24, validação de prova de outra base/teste pulado no ciclo de revisão, projeção externa do cliente, replicação multi-nó/backup/restauração, superseding/importação ou sanitização binária de cliente. Links são internos ao espaço autenticado. A issue #27 deve permanecer aberta.
 
+### F24 · [#25](https://github.com/Personed/Fio/issues/25) · PR [#94](https://github.com/Personed/Fio/pull/94)
+
+Implementado: transporte inicial de artefatos confinados da microVM de projeto, incorporando no topo da pilha o delta de payload em chunks, pacote `tar_static` e argumentos contratados. O protocolo v3 coleta somente arquivos regulares em `/work/out`, monta tar sem compressão com caminhos confinados, limita quantidade/bytes, envia chunks ordenados e autentica digest/quantidade/tamanho no resultado HMAC. O host valida novamente tar, checksum, caminhos, duplicidade, tipos e limites antes de disponibilizar metadados/bytes em memória. Política sem `file` descarta artefatos sem devolver bytes; symlinks são rejeitados; o PID 1 convidado encerra processos restantes antes da coleta e a microVM é destruída.
+
+Evidência: `./scripts/test_kvm_project.sh`, `just check`, `just test`, `just e2e` e `just test-kvm` passaram na árvore `9143597` em KVM real. A prova cobriu artefato de 122.880 bytes em múltiplos chunks com SHA íntegro, symlink rejeitado, política negada, payloads/pacotes/argumentos, concorrência agente/projeto, limites, timeout, digest adulterado, órfãos e ausência de KVM sem fallback. Evidência sintética em `docs/evidence/f24-artifacts/`.
+
+Limitações: artefatos ainda não são persistidos automaticamente em F26 nem ligados a objetivos/fila/custos; não há runtime Playwright/navegador, dependências por fonte autorizada, repositório real, homologação com código de cliente nem separação física do executor. A issue #25 deve permanecer aberta.
+
 ## CI da pilha
 
-No último estado observado, os PRs #66–#93 estavam abertos na pilha; o PR #93 passou no CI em `45c6dd0` (`verify`, job 154917550824); o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#94 estavam abertos na pilha; o PR #93 passou no CI em `45c6dd0` (`verify`, job 154917550824); o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#93.
-2. Integrar a geração/importação de evidências F26 às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
-3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#94.
+2. Persistir artefatos F24 em F26 e integrar geração/importação de evidências às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
+3. Evoluir F24 para runtime Playwright/navegador, pacotes/dependências por fonte autorizada e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
 
@@ -209,7 +217,7 @@ No último estado observado, os PRs #66–#93 estavam abertos na pilha; o PR #93
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

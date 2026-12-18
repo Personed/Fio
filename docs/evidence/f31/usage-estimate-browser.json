@@ -1,0 +1,33 @@
+{
+  "scope": "F31 usage estimate browser validation",
+  "desktop": {
+    "exampleVisible": true,
+    "overageNotSoldVisible": true,
+    "soloExamplePriceVisible": true,
+    "proExamplePriceVisible": true,
+    "soloAverageVisible": true,
+    "proAverageVisible": true,
+    "notOverageVisible": true,
+    "trialNoAverageVisible": true,
+    "externalCostsVisible": true,
+    "noDoubleDebitVisible": true,
+    "realToolCoverageVisible": true,
+    "horizontalOverflow": false,
+    "accountFocusVisible": true,
+    "keyboardComparisonVisible": true
+  },
+  "mobile360": {
+    "estimateVisible": true,
+    "externalVisible": true,
+    "horizontalOverflow": false
+  },
+  "assertions": [
+    "comparação mostra exemplo de 61s com minutos, créditos e preço estimado antes de contratar",
+    "média contábil por minuto é identificada como não tarifa de excedente",
+    "excedente aparece como bloqueado, não cobrado no piloto",
+    "custos externos mostram cobertura limitada do piloto e proíbem dupla cobrança",
+    "desktop, teclado e 360px sem overflow nem erro crítico de console"
+  ],
+  "consoleEvents": [],
+  "criticalCount": 0
+}

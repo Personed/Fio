@@ -791,6 +791,47 @@ assert current['contract']['limits']['concurrent_operations']!=99
 assert current['contract']['conversion']['schema']=='fio-plan-conversion-v1'
 assert current['contract']['conversion']['external_costs']=='visible_never_double_debited'
 assert current['contract']['external_cost_policy']['never_double_debited'] is True
+catalog_by_plan={item['plan_key']:item for item in account['catalog'] if item['lifecycle_status']=='active' and item['version']==1}
+solo_usage_estimate=catalog_by_plan['solo']['usage_estimate']
+pro_usage_estimate=catalog_by_plan['pro']['usage_estimate']
+trial_usage_estimate=catalog_by_plan['trial']['usage_estimate']
+assert solo_usage_estimate['schema']=='fio-plan-usage-estimate-v1'
+assert solo_usage_estimate['estimation_kind']=='included_usage_estimate_not_metered_overage'
+assert solo_usage_estimate['execution_minutes_included']==300
+assert solo_usage_estimate['credits_per_execution_minute']==1
+assert solo_usage_estimate['example']=={'continuous_seconds':61,'billable_minutes':2,'credits':2}
+assert solo_usage_estimate['included_minute_average_price']['amount_decimal']=='0.0967',solo_usage_estimate
+assert solo_usage_estimate['included_minute_average_price']['not_overage_price'] is True
+assert solo_usage_estimate['example_usage_price_estimate']['amount_decimal']=='0.1933',solo_usage_estimate
+assert solo_usage_estimate['example_usage_price_estimate']['not_overage_price'] is True
+assert solo_usage_estimate['additional_usage']=='blocked_not_billed_in_test_pilot'
+assert solo_usage_estimate['external_costs']['policy']=='visible_never_double_debited'
+assert solo_usage_estimate['external_costs']['test_provider_amount_minor']==0
+assert solo_usage_estimate['external_costs']['coverage']=='test_provider_zero_only_real_tool_costs_pending'
+assert solo_usage_estimate['external_costs']['double_debit']=='forbidden'
+assert pro_usage_estimate['included_minute_average_price']['amount_decimal']=='0.0825',pro_usage_estimate
+assert pro_usage_estimate['example_usage_price_estimate']['amount_decimal']=='0.1650',pro_usage_estimate
+assert trial_usage_estimate['included_minute_average_price'] is None,trial_usage_estimate
+assert trial_usage_estimate['example_usage_price_estimate'] is None,trial_usage_estimate
+assert solo_usage_estimate['price_disclosure']=='positive_test_price'
+assert pro_usage_estimate['price_disclosure']=='positive_test_price'
+assert trial_usage_estimate['price_disclosure']=='free_zero_test_price'
+missing_price_insert=sql("""INSERT INTO plan_catalog_versions (
+    plan_key, version, display_name, lifecycle_status, currency, periodicity, provider_price_id,
+    active_projects, concurrent_operations, included_units, execution_minutes, media_retention_days,
+    message_units, integration_units, included_tools, conversion
+) VALUES (
+    'broken_missing_price', 1, 'Catálogo sem preço de teste', 'active', 'USD', 'monthly', 'missing-test-price',
+    1, 1, 1, 1, 1, 0, 1,
+    '[\"project.read\"]'::jsonb,
+    '{\"schema\":\"fio-plan-conversion-v1\",\"credits_per_execution_minute\":1,\"rounding\":\"per_operation_ceiling\",\"external_costs\":\"visible_never_double_debited\"}'::jsonb
+)""",user_name='fio_migrator',password='fio_migrator')
+assert missing_price_insert.returncode==0,missing_price_insert.stderr
+status,account_missing_price=req('GET','/v1/account/plan',csrf_token=False); need(status,200,'catálogo com preço ausente')
+missing_price_estimate={item['plan_key']:item for item in account_missing_price['catalog']}['broken_missing_price']['usage_estimate']
+assert missing_price_estimate['price_disclosure']=='unavailable_fail_closed',missing_price_estimate
+assert missing_price_estimate['included_minute_average_price'] is None,missing_price_estimate
+assert missing_price_estimate['example_usage_price_estimate'] is None,missing_price_estimate
 trial_duration=sql(f"SELECT set_config('app.workspace_id', '{workspace}', false), set_config('app.user_id', '{user}', false); SELECT (period_start=created_at::date)::text || ':' || (period_end-period_start)::text FROM usage_periods WHERE workspace_id='{workspace}'")
 assert trial_duration.stdout.strip().splitlines()[-1]=='true:7',trial_duration.stdout
 
@@ -1005,6 +1046,18 @@ print(json.dumps({
  'trial_conversion_after_trial_expiry_start':expired_conversion_completed['paid_period_start'],
  'trial_conversion_after_trial_expiry_differs_from_copy':expired_conversion_completed['paid_period_start']!=expired_trial_original_end,
  'trial_conversion_after_trial_expiry_periods':expired_conversion_lines,
+ 'usage_estimate_solo_average':solo_usage_estimate['included_minute_average_price']['amount_decimal'],
+ 'usage_estimate_pro_average':pro_usage_estimate['included_minute_average_price']['amount_decimal'],
+ 'usage_estimate_trial_average_absent':trial_usage_estimate['included_minute_average_price'] is None,
+ 'usage_estimate_example':solo_usage_estimate['example'],
+ 'usage_estimate_solo_example_price':solo_usage_estimate['example_usage_price_estimate']['amount_decimal'],
+ 'usage_estimate_pro_example_price':pro_usage_estimate['example_usage_price_estimate']['amount_decimal'],
+ 'usage_estimate_trial_example_price_absent':trial_usage_estimate['example_usage_price_estimate'] is None,
+ 'usage_estimate_additional_usage':solo_usage_estimate['additional_usage'],
+ 'usage_estimate_external_policy':solo_usage_estimate['external_costs']['policy'],
+ 'usage_estimate_external_coverage':solo_usage_estimate['external_costs']['coverage'],
+ 'usage_estimate_missing_price_disclosure':missing_price_estimate['price_disclosure'],
+ 'usage_estimate_external_double_debit':solo_usage_estimate['external_costs']['double_debit'],
  'trial_period_days':int(trial_duration.stdout.strip().splitlines()[-1].split(':')[1]),
  'pre_activation_status':pre_activation_status,
  'invite_replay':replay_invite['idempotent_replay'],

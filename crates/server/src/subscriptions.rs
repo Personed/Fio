@@ -13,6 +13,110 @@ use crate::AppState;
 use crate::auth::{authenticate, now_unix, set_context, sha256_hex, valid_csrf};
 use crate::costs::totals_for_period;
 
+fn rounded_major_decimal(numerator_minor: i64, divisor_minutes: i32) -> Option<String> {
+    if numerator_minor < 0 || divisor_minutes <= 0 {
+        return None;
+    }
+    let minutes = i64::from(divisor_minutes);
+    let scaled = numerator_minor.checked_mul(100)?.checked_add(minutes / 2)?;
+    let units = scaled.checked_div(minutes)?;
+    Some(format!("{}.{:04}", units / 10_000, units % 10_000))
+}
+
+fn average_price_decimal(amount_minor: i64, execution_minutes: i32) -> Option<String> {
+    rounded_major_decimal(amount_minor, execution_minutes)
+}
+
+fn example_price_decimal(
+    amount_minor: i64,
+    execution_minutes: i32,
+    billable_minutes: i64,
+) -> Option<String> {
+    if billable_minutes <= 0 {
+        return None;
+    }
+    let numerator = amount_minor.checked_mul(billable_minutes)?;
+    rounded_major_decimal(numerator, execution_minutes)
+}
+
+fn usage_estimate_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
+    let conversion = row.get::<serde_json::Value, _>("conversion");
+    let credits_per_minute = conversion
+        .get("credits_per_execution_minute")
+        .and_then(serde_json::Value::as_i64);
+    let rounding = conversion
+        .get("rounding")
+        .and_then(serde_json::Value::as_str);
+    let execution_minutes = row.get::<i32, _>("execution_minutes");
+    let price_amount = row
+        .try_get::<Option<i64>, _>("price_amount_minor")
+        .ok()
+        .flatten();
+    let price_currency = row
+        .try_get::<Option<String>, _>("price_currency")
+        .ok()
+        .flatten();
+    let example_billable_minutes: i64 = if rounding == Some("per_operation_ceiling") {
+        2
+    } else {
+        0
+    };
+    let price_disclosure = match price_amount {
+        Some(amount) if amount > 0 => "positive_test_price",
+        Some(_) => "free_zero_test_price",
+        None => "unavailable_fail_closed",
+    };
+    let positive_price = price_amount.filter(|amount| *amount > 0);
+    let average_price = positive_price.and_then(|amount| {
+        average_price_decimal(amount, execution_minutes).map(|amount_decimal| {
+            serde_json::json!({
+                "amount_decimal": amount_decimal,
+                "currency": price_currency.clone().unwrap_or_else(|| row.get::<String, _>("currency")),
+                "basis": "included_subscription_bundle_average",
+                "not_overage_price": true,
+                "rounding": "nearest_0.0001_major_unit",
+            })
+        })
+    });
+    let example_price = positive_price.and_then(|amount| {
+        example_price_decimal(amount, execution_minutes, example_billable_minutes).map(
+            |amount_decimal| {
+                serde_json::json!({
+                    "amount_decimal": amount_decimal,
+                    "currency": price_currency.unwrap_or_else(|| row.get::<String, _>("currency")),
+                    "basis": "included_usage_example_average",
+                    "not_overage_price": true,
+                    "rounding": "nearest_0.0001_major_unit",
+                })
+            },
+        )
+    });
+    serde_json::json!({
+        "schema": "fio-plan-usage-estimate-v1",
+        "estimation_kind": "included_usage_estimate_not_metered_overage",
+        "price_disclosure": price_disclosure,
+        "execution_minutes_included": execution_minutes,
+        "credits_per_execution_minute": credits_per_minute,
+        "rounding": rounding,
+        "example": {
+            "continuous_seconds": 61,
+            "billable_minutes": example_billable_minutes,
+            "credits": credits_per_minute.map(|credits| credits * example_billable_minutes),
+        },
+        "included_minute_average_price": average_price,
+        "example_usage_price_estimate": example_price,
+        "additional_usage": "blocked_not_billed_in_test_pilot",
+        "external_costs": {
+            "policy": conversion.get("external_costs").cloned().unwrap_or(serde_json::Value::Null),
+            "test_provider_amount_minor": 0,
+            "currency": row.get::<String, _>("currency"),
+            "coverage": "test_provider_zero_only_real_tool_costs_pending",
+            "payer_visibility": "separate_payer_and_origin_required",
+            "double_debit": "forbidden",
+        },
+    })
+}
+
 fn catalog_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
     serde_json::json!({
         "plan_key": row.get::<String, _>("plan_key"),
@@ -38,6 +142,7 @@ fn catalog_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         },
         "included_tools": row.get::<serde_json::Value, _>("included_tools"),
         "conversion": row.get::<serde_json::Value, _>("conversion"),
+        "usage_estimate": usage_estimate_json(row),
     })
 }
 

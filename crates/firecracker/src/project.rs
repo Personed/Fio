@@ -1,10 +1,11 @@
 use crate::contract::{WorkKind, WorkRequest, issue_credential, microvm_spec_from_work, now_unix};
 use crate::{DestroyReceipt, FirecrackerError, FirecrackerOrchestrator, MicroVm, Result};
 use fio_guest_protocol::{
-    PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES, PROJECT_PROTOCOL_VERSION,
-    PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame, ProjectPackageFormat, ProjectResult,
-    ProjectResultAuthFields, ProjectWorkContext, compute_project_auth, encode_frame,
-    frame_payload_length,
+    PROJECT_ARTIFACT_CHUNK_BYTES, PROJECT_ARTIFACT_MAX_BYTES, PROJECT_ARTIFACT_MAX_FILE_BYTES,
+    PROJECT_ARTIFACT_MAX_FILES, PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES,
+    PROJECT_PROTOCOL_VERSION, PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame,
+    ProjectPackageFormat, ProjectResult, ProjectResultAuthFields, ProjectWorkContext,
+    compute_project_auth, encode_frame, frame_payload_length,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -45,6 +46,9 @@ pub struct ProjectRunOutput {
     pub operation_id: Uuid,
     pub microvm_id: Uuid,
     pub result: ProjectResult,
+    pub artifact_files: Vec<ProjectArtifactFile>,
+    #[serde(skip)]
+    pub artifacts_tar: Vec<u8>,
     pub boot_config_ms: u128,
     pub channel_ms: u128,
     pub total_ms: u128,
@@ -57,6 +61,8 @@ fn validate_result(
     lease_generation: u32,
     credential_token: &str,
     output_bytes: u64,
+    artifacts_tar: &[u8],
+    artifact_file_count: u32,
 ) -> Result<()> {
     if result.operation_id != operation_id || result.lease_generation != lease_generation {
         return Err(FirecrackerError::InvalidApiResponse(
@@ -75,6 +81,14 @@ fn validate_result(
             "digest da saída do projeto diverge".into(),
         ));
     }
+    if result.artifact_bytes != artifacts_tar.len() as u64
+        || result.artifact_count != artifact_file_count
+        || result.artifact_digest != hex::encode(Sha256::digest(artifacts_tar))
+    {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "metadados de artefatos divergem do pacote recebido".into(),
+        ));
+    }
     let expected_auth = compute_project_auth(
         credential_token,
         &ProjectResultAuthFields {
@@ -85,6 +99,9 @@ fn validate_result(
             stdout_digest: result.stdout_digest.clone(),
             stderr_digest: result.stderr_digest.clone(),
             truncated: result.truncated,
+            artifact_bytes: result.artifact_bytes,
+            artifact_count: result.artifact_count,
+            artifact_digest: result.artifact_digest.clone(),
         },
     );
     if !constant_time_eq(&expected_auth, &result.response_auth) {
@@ -125,7 +142,7 @@ async fn exchange_with_project(
     vm: &MicroVm,
     context: &ProjectWorkContext,
     payload: &[u8],
-) -> Result<(ProjectResult, u128)> {
+) -> Result<(ProjectResult, Vec<u8>, u128)> {
     let started = Instant::now();
     let mut stream =
         crate::connect_control_channel(vm.jail_root(), PROJECT_VSOCK_PORT, Duration::from_secs(15))
@@ -148,18 +165,72 @@ async fn exchange_with_project(
         )
         .await?;
     }
-    let frame: ProjectGuestFrame = tokio::time::timeout(
-        Duration::from_millis(context.wall_timeout_ms).saturating_add(Duration::from_secs(8)),
-        read_frame::<ProjectGuestFrame>(&mut stream),
-    )
+    let wait =
+        Duration::from_millis(context.wall_timeout_ms).saturating_add(Duration::from_secs(8));
+    let mut artifacts = Vec::new();
+    let mut expected_sequence = 0_u32;
+    let mut final_chunk_seen = false;
+    let result = tokio::time::timeout(wait, async {
+        loop {
+            match read_frame::<ProjectGuestFrame>(&mut stream).await? {
+                ProjectGuestFrame::ArtifactChunk {
+                    sequence,
+                    data_hex,
+                    final_chunk,
+                } => {
+                    if final_chunk_seen || sequence != expected_sequence {
+                        return Err(FirecrackerError::InvalidApiResponse(
+                            "sequência de artefatos divergente".into(),
+                        ));
+                    }
+                    if data_hex.len() % 2 != 0 {
+                        return Err(FirecrackerError::InvalidApiResponse(
+                            "chunk de artefato hexadecimal inválido".into(),
+                        ));
+                    }
+                    let chunk = hex::decode(&data_hex).map_err(|_| {
+                        FirecrackerError::InvalidApiResponse(
+                            "chunk de artefato não é hexadecimal".into(),
+                        )
+                    })?;
+                    if chunk.is_empty()
+                        || chunk.len() > PROJECT_ARTIFACT_CHUNK_BYTES
+                        || (!final_chunk && chunk.len() != PROJECT_ARTIFACT_CHUNK_BYTES)
+                    {
+                        return Err(FirecrackerError::InvalidApiResponse(
+                            "chunk de artefato fora do limite contratado".into(),
+                        ));
+                    }
+                    if artifacts.len().saturating_add(chunk.len()) as u64
+                        > context.artifact_bytes_limit.min(PROJECT_ARTIFACT_MAX_BYTES)
+                    {
+                        return Err(FirecrackerError::InvalidApiResponse(
+                            "artefatos excedem o limite contratado".into(),
+                        ));
+                    }
+                    artifacts.extend_from_slice(&chunk);
+                    expected_sequence = expected_sequence.checked_add(1).ok_or_else(|| {
+                        FirecrackerError::InvalidApiResponse(
+                            "sequência de artefatos excedeu o limite".into(),
+                        )
+                    })?;
+                    final_chunk_seen = final_chunk;
+                }
+                ProjectGuestFrame::Result(result) => break Ok(result),
+            }
+        }
+    })
     .await
     .map_err(|_| {
         FirecrackerError::InvalidApiResponse("tempo esgotado aguardando projeto".into())
     })??;
-    vm.touch_activity().await;
-    match frame {
-        ProjectGuestFrame::Result(result) => Ok((result, started.elapsed().as_millis())),
+    if !artifacts.is_empty() && !final_chunk_seen {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "pacote de artefatos terminou sem chunk final".into(),
+        ));
     }
+    vm.touch_activity().await;
+    Ok((result, artifacts, started.elapsed().as_millis()))
 }
 
 fn valid_path_component(name: &str) -> bool {
@@ -189,6 +260,171 @@ fn valid_entry_for_format(entry_name: &str, package_format: ProjectPackageFormat
                 && entry_name.split('/').all(valid_path_component)
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectArtifactFile {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+}
+
+fn tar_number(field: &[u8]) -> Result<u64> {
+    let end = field
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(field.len());
+    let text = std::str::from_utf8(&field[..end])
+        .map_err(|_| {
+            FirecrackerError::InvalidApiResponse("campo octal do artefato inválido".into())
+        })?
+        .trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    if text.len() > 21 || !text.bytes().all(|byte| matches!(byte, b'0'..=b'7')) {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "campo octal do artefato inválido".into(),
+        ));
+    }
+    u64::from_str_radix(text, 8).map_err(|_| {
+        FirecrackerError::InvalidApiResponse("campo octal do artefato excede limite".into())
+    })
+}
+
+fn tar_text(field: &[u8]) -> Result<String> {
+    let end = field
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(field.len());
+    std::str::from_utf8(&field[..end])
+        .map(str::to_string)
+        .map_err(|_| FirecrackerError::InvalidApiResponse("nome de artefato não é UTF-8".into()))
+}
+
+fn validate_tar_checksum(header: &[u8]) -> Result<()> {
+    let stored = tar_number(&header[148..156])?;
+    let calculated = header
+        .iter()
+        .enumerate()
+        .map(|(index, byte)| {
+            if (148..156).contains(&index) {
+                u32::from(b' ')
+            } else {
+                u32::from(*byte)
+            }
+        })
+        .sum::<u32>();
+    if u64::from(calculated) != stored {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "checksum do pacote de artefatos diverge".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn valid_artifact_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 128 && path.split('/').all(valid_path_component)
+}
+
+pub fn validate_project_artifact_tar(bytes: &[u8]) -> Result<Vec<ProjectArtifactFile>> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() as u64 > PROJECT_ARTIFACT_MAX_BYTES {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "pacote de artefatos excede o limite".into(),
+        ));
+    }
+    let mut files = Vec::new();
+    let mut paths = std::collections::BTreeSet::new();
+    let mut offset = 0_usize;
+    let mut total_bytes = 0_u64;
+    let mut seen_end = false;
+    while offset.saturating_add(512) <= bytes.len() {
+        let header = &bytes[offset..offset + 512];
+        if header.iter().all(|byte| *byte == 0) {
+            if bytes[offset..].len() < 1024 || !bytes[offset..].iter().all(|byte| *byte == 0) {
+                return Err(FirecrackerError::InvalidApiResponse(
+                    "final do pacote de artefatos inválido".into(),
+                ));
+            }
+            seen_end = true;
+            break;
+        }
+        validate_tar_checksum(header)?;
+        let mut name = tar_text(&header[0..100])?;
+        let prefix = tar_text(&header[345..500])?;
+        if !prefix.is_empty() {
+            name = format!("{prefix}/{name}");
+        }
+        if !valid_artifact_path(&name) || !paths.insert(name.clone()) {
+            return Err(FirecrackerError::InvalidApiResponse(
+                "caminho de artefato inseguro ou repetido".into(),
+            ));
+        }
+        if header[156] != b'0' && header[156] != 0 {
+            return Err(FirecrackerError::InvalidApiResponse(
+                "tipo de artefato não permitido".into(),
+            ));
+        }
+        let size = tar_number(&header[124..136])?;
+        if size > PROJECT_ARTIFACT_MAX_FILE_BYTES {
+            return Err(FirecrackerError::InvalidApiResponse(
+                "arquivo de artefato fora do limite".into(),
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(size);
+        if files.len() as u32 >= PROJECT_ARTIFACT_MAX_FILES
+            || total_bytes > PROJECT_ARTIFACT_MAX_BYTES
+        {
+            return Err(FirecrackerError::InvalidApiResponse(
+                "artefatos excedem os limites contratados".into(),
+            ));
+        }
+        let data_start = offset.checked_add(512).ok_or_else(|| {
+            FirecrackerError::InvalidApiResponse("pacote de artefatos excede offset".into())
+        })?;
+        let data_end = data_start
+            .checked_add(usize::try_from(size).map_err(|_| {
+                FirecrackerError::InvalidApiResponse("arquivo de artefato grande demais".into())
+            })?)
+            .ok_or_else(|| {
+                FirecrackerError::InvalidApiResponse("arquivo de artefato excede offset".into())
+            })?;
+        if data_end > bytes.len() {
+            return Err(FirecrackerError::InvalidApiResponse(
+                "arquivo de artefato truncado".into(),
+            ));
+        }
+        let content = bytes[data_start..data_end].to_vec();
+        files.push(ProjectArtifactFile {
+            sha256: hex::encode(Sha256::digest(&content)),
+            size_bytes: size,
+            path: name,
+            bytes: content,
+        });
+        let padded = size
+            .checked_add(511)
+            .ok_or_else(|| FirecrackerError::InvalidApiResponse("padding inválido".into()))?
+            / 512
+            * 512;
+        offset = data_start
+            .checked_add(usize::try_from(padded).map_err(|_| {
+                FirecrackerError::InvalidApiResponse("padding grande demais".into())
+            })?)
+            .ok_or_else(|| {
+                FirecrackerError::InvalidApiResponse("pacote de artefatos excede offset".into())
+            })?;
+    }
+    if !seen_end {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "pacote de artefatos sem bloco final".into(),
+        ));
+    }
+    Ok(files)
 }
 
 /// Executa um pacote de projeto em microVM exclusiva e sempre a destrói antes de retornar.
@@ -245,6 +481,8 @@ pub async fn run_project_once(
         || input.output_bytes == 0
         || input.output_bytes > 16 * 1024
         || input.output_bytes > input.work.limits.max_output_bytes
+        || input.work.output.max_total_bytes > PROJECT_ARTIFACT_MAX_BYTES
+        || input.work.output.max_artifacts > PROJECT_ARTIFACT_MAX_FILES
     {
         return Err(FirecrackerError::InvalidSpec(
             "limites de projeto fora do contrato inicial".into(),
@@ -264,6 +502,12 @@ pub async fn run_project_once(
     let operation_id = input.work.operation_id;
     let credential = issue_credential(&input.work, &input.control_secret, 1, 60, now_unix())
         .map_err(|error| FirecrackerError::InvalidSpec(error.to_string()))?;
+    let file_artifacts_allowed = input
+        .work
+        .output
+        .allowed_artifact_kinds
+        .iter()
+        .any(|kind| kind == "file");
     let context = ProjectWorkContext {
         operation_id,
         lease_generation: credential.lease_generation,
@@ -281,6 +525,16 @@ pub async fn run_project_once(
         max_processes: input.max_processes,
         memory_bytes: input.memory_bytes,
         output_bytes: input.output_bytes,
+        artifact_bytes_limit: if file_artifacts_allowed {
+            input.work.output.max_total_bytes
+        } else {
+            0
+        },
+        artifact_count_limit: if file_artifacts_allowed {
+            input.work.output.max_artifacts
+        } else {
+            0
+        },
     };
 
     let started = Instant::now();
@@ -290,24 +544,39 @@ pub async fn run_project_once(
     let log_tail = crate::tail_text(&vm.jail_root().join("firecracker.log"), 8000).await;
     let microvm_id = vm.id();
     let receipt: DestroyReceipt = vm.destroy().await?;
-    let (result, channel_ms) = exchange.map_err(|error| {
+    let (result, artifacts_tar, channel_ms) = exchange.map_err(|error| {
         if log_tail.trim().is_empty() {
             error
         } else {
             FirecrackerError::InvalidApiResponse(format!("{error}; log do convidado: {log_tail}"))
         }
     })?;
+    let artifact_files = validate_project_artifact_tar(&artifacts_tar)?;
+    if !artifact_files.is_empty() && !file_artifacts_allowed {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "artefato de arquivo retornou fora da política contratada".into(),
+        ));
+    }
+    if artifact_files.len() as u32 > context.artifact_count_limit {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "quantidade de artefatos excede a política contratada".into(),
+        ));
+    }
     validate_result(
         &result,
         operation_id,
         1,
         &credential.token,
         context.output_bytes,
+        &artifacts_tar,
+        artifact_files.len() as u32,
     )?;
     Ok(ProjectRunOutput {
         operation_id,
         microvm_id,
         result,
+        artifact_files,
+        artifacts_tar,
         boot_config_ms,
         channel_ms,
         total_ms: started.elapsed().as_millis(),
@@ -318,6 +587,48 @@ pub async fn run_project_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_tar(entries: &[(&str, u8, &[u8])]) -> Vec<u8> {
+        fn octal(field: &mut [u8], value: u64) {
+            let text = format!("{:0width$o}", value, width = field.len() - 1);
+            field[..text.len()].copy_from_slice(text.as_bytes());
+        }
+        let mut archive = Vec::new();
+        for (name, typeflag, content) in entries {
+            let mut header = [0_u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            octal(&mut header[100..108], 0o400);
+            octal(&mut header[124..136], content.len() as u64);
+            header[148..156].fill(b' ');
+            header[156] = *typeflag;
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            let checksum = header.iter().map(|byte| u32::from(*byte)).sum::<u32>();
+            let checksum_text = format!("{checksum:06o}\0 ");
+            header[148..156].copy_from_slice(checksum_text.as_bytes());
+            archive.extend_from_slice(&header);
+            archive.extend_from_slice(content);
+            archive.extend_from_slice(&vec![0_u8; (512 - content.len() % 512) % 512]);
+        }
+        archive.extend_from_slice(&[0_u8; 1024]);
+        archive
+    }
+
+    #[test]
+    fn artefato_tar_valido_e_rejeicoes_de_seguranca() {
+        let valid = test_tar(&[("out/empty.bin", b'0', b""), ("out/data.bin", b'0', b"abc")]);
+        let files = validate_project_artifact_tar(&valid).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].bytes, b"abc");
+
+        let traversal = test_tar(&[("../evil", b'0', b"x")]);
+        assert!(validate_project_artifact_tar(&traversal).is_err());
+        let link = test_tar(&[("out/link", b'2', b"")]);
+        assert!(validate_project_artifact_tar(&link).is_err());
+        let mut corrupted = test_tar(&[("out/data.bin", b'0', b"abc")]);
+        corrupted[0] = b'z';
+        assert!(validate_project_artifact_tar(&corrupted).is_err());
+    }
 
     #[test]
     fn resultado_alterado_e_recusado() {
@@ -335,6 +646,9 @@ mod tests {
                 stdout_digest: stdout_digest.clone(),
                 stderr_digest: stderr_digest.clone(),
                 truncated: false,
+                artifact_bytes: 0,
+                artifact_count: 0,
+                artifact_digest: hex::encode(Sha256::digest(b"")),
             },
         );
         let mut result = ProjectResult {
@@ -347,10 +661,13 @@ mod tests {
             truncated: false,
             stdout_digest,
             stderr_digest,
+            artifact_bytes: 0,
+            artifact_count: 0,
+            artifact_digest: hex::encode(Sha256::digest(b"")),
             response_auth: auth,
         };
-        validate_result(&result, operation_id, 1, token, 4096).unwrap();
+        validate_result(&result, operation_id, 1, token, 4096, b"", 0).unwrap();
         result.stdout.push('!');
-        assert!(validate_result(&result, operation_id, 1, token, 4096).is_err());
+        assert!(validate_result(&result, operation_id, 1, token, 4096, b"", 0).is_err());
     }
 }

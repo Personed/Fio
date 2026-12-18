@@ -1,8 +1,9 @@
 use fio_guest_protocol::{
-    PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES, PROJECT_PROTOCOL_VERSION,
-    PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame, ProjectPackageFormat, ProjectResult,
-    ProjectResultAuthFields, ProjectWorkContext, compute_project_auth, encode_frame,
-    frame_payload_length,
+    PROJECT_ARTIFACT_CHUNK_BYTES, PROJECT_ARTIFACT_MAX_BYTES, PROJECT_ARTIFACT_MAX_FILE_BYTES,
+    PROJECT_ARTIFACT_MAX_FILES, PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES,
+    PROJECT_PROTOCOL_VERSION, PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame,
+    ProjectPackageFormat, ProjectResult, ProjectResultAuthFields, ProjectWorkContext,
+    compute_project_auth, encode_frame, frame_payload_length,
 };
 use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
@@ -10,6 +11,7 @@ use std::io::{Read, Write};
 use std::os::unix::io::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -315,6 +317,172 @@ fn extract_tar_static(payload: &[u8], entry_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn visit_artifact_dir(
+    directory: &Path,
+    prefix: &str,
+    depth: u8,
+    files: &mut Vec<(String, Vec<u8>)>,
+    total_bytes: &mut u64,
+    byte_limit: u64,
+    count_limit: u32,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Err("árvore de artefatos excede a profundidade contratada".into());
+    }
+    let entries = std::fs::read_dir(directory)
+        .map_err(|error| format!("ler diretório de artefatos: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("ler entrada de artefato: {error}"))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "nome de artefato não é UTF-8".to_string())?;
+        let relative = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if !valid_package_path(&relative) {
+            return Err("caminho de artefato inseguro".into());
+        }
+        let metadata = entry
+            .metadata()
+            .map_err(|error| format!("metadados de artefato: {error}"))?;
+        if metadata.file_type().is_symlink() {
+            return Err("link simbólico não é permitido em artefatos".into());
+        }
+        if metadata.file_type().is_dir() {
+            visit_artifact_dir(
+                &entry.path(),
+                &relative,
+                depth + 1,
+                files,
+                total_bytes,
+                byte_limit,
+                count_limit,
+            )?;
+            continue;
+        }
+        if !metadata.file_type().is_file() {
+            return Err("tipo de artefato não permitido".into());
+        }
+        if metadata.len() > PROJECT_ARTIFACT_MAX_FILE_BYTES || metadata.len() > byte_limit {
+            return Err("arquivo de artefato fora do limite contratado".into());
+        }
+        if files.len() as u32 >= count_limit.min(PROJECT_ARTIFACT_MAX_FILES) {
+            return Err("quantidade de artefatos excede o limite contratado".into());
+        }
+        *total_bytes = total_bytes.saturating_add(metadata.len());
+        if *total_bytes > byte_limit.min(PROJECT_ARTIFACT_MAX_BYTES) {
+            return Err("artefatos excedem o limite total contratado".into());
+        }
+        let bytes =
+            std::fs::read(entry.path()).map_err(|error| format!("ler artefato: {error}"))?;
+        files.push((relative, bytes));
+    }
+    Ok(())
+}
+
+fn collect_artifact_files(
+    byte_limit: u64,
+    count_limit: u32,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let root = Path::new("/work/out");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let metadata = std::fs::symlink_metadata(root)
+        .map_err(|error| format!("metadados do diretório de artefatos: {error}"))?;
+    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+        return Err("saída de artefatos não é um diretório regular".into());
+    }
+    let mut files = Vec::new();
+    let mut total_bytes = 0_u64;
+    visit_artifact_dir(
+        root,
+        "",
+        0,
+        &mut files,
+        &mut total_bytes,
+        byte_limit.min(PROJECT_ARTIFACT_MAX_BYTES),
+        count_limit.min(PROJECT_ARTIFACT_MAX_FILES),
+    )?;
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(files)
+}
+
+fn write_octal(field: &mut [u8], value: u64) {
+    let width = field.len().saturating_sub(1);
+    let text = format!("{:0width$o}", value, width = width);
+    let bytes = text.as_bytes();
+    let copy_len = bytes.len().min(field.len());
+    field[..copy_len].copy_from_slice(&bytes[..copy_len]);
+}
+
+fn artifact_tar_header(path: &str, size: u64) -> Result<[u8; 512], String> {
+    let mut header = [0_u8; 512];
+    let (name, prefix) = if path.len() <= 100 {
+        (path.to_string(), String::new())
+    } else {
+        let mut selected = None;
+        for (index, byte) in path.bytes().enumerate() {
+            if byte == b'/' {
+                let prefix = &path[..index];
+                let name = &path[index + 1..];
+                if prefix.len() <= 155 && name.len() <= 100 {
+                    selected = Some((name.to_string(), prefix.to_string()));
+                }
+            }
+        }
+        selected.ok_or_else(|| "caminho de artefato não cabe no formato tar".to_string())?
+    };
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    write_octal(&mut header[100..108], 0o400);
+    write_octal(&mut header[108..116], 65534);
+    write_octal(&mut header[116..124], 65534);
+    write_octal(&mut header[124..136], size);
+    write_octal(&mut header[136..148], 0);
+    header[148..156].fill(b' ');
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    if !prefix.is_empty() {
+        header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+    }
+    let checksum = header.iter().map(|byte| u32::from(*byte)).sum::<u32>();
+    let checksum_text = format!("{checksum:06o}\0 ");
+    header[148..156].copy_from_slice(checksum_text.as_bytes());
+    Ok(header)
+}
+
+fn pack_artifacts(files: &[(String, Vec<u8>)], max_bytes: u64) -> Result<Vec<u8>, String> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut archive = Vec::new();
+    for (path, bytes) in files {
+        let padding = (512 - (bytes.len() % 512)) % 512;
+        let projected = archive.len() as u64 + 512 + bytes.len() as u64 + padding as u64 + 1024;
+        if projected > max_bytes.min(PROJECT_ARTIFACT_MAX_BYTES) {
+            return Err("pacote de artefatos excede o limite".into());
+        }
+        archive.extend_from_slice(&artifact_tar_header(path, bytes.len() as u64)?);
+        archive.extend_from_slice(bytes);
+        archive.extend_from_slice(&vec![0_u8; padding]);
+    }
+    archive.extend_from_slice(&[0_u8; 1024]);
+    Ok(archive)
+}
+
+fn collect_artifacts(byte_limit: u64, count_limit: u32) -> Result<(Vec<u8>, u32), String> {
+    if byte_limit == 0 || count_limit == 0 {
+        return Ok((Vec::new(), 0));
+    }
+    let files = collect_artifact_files(byte_limit, count_limit)?;
+    let count = files.len() as u32;
+    Ok((pack_artifacts(&files, byte_limit)?, count))
+}
+
 fn valid_command_args(args: &[String]) -> bool {
     args.len() <= 16
         && args.iter().map(String::len).sum::<usize>() <= 1024
@@ -395,6 +563,9 @@ fn execute_payload(
     let cpu_seconds = context.cpu_seconds;
     let max_processes = context.max_processes;
     let memory_bytes = context.memory_bytes;
+    let artifact_file_bytes = context
+        .artifact_bytes_limit
+        .clamp(1024 * 1024, PROJECT_ARTIFACT_MAX_FILE_BYTES);
     let mut command = Command::new(&program);
     command
         .args(&context.command_args)
@@ -412,7 +583,7 @@ fn execute_payload(
                 (libc::RLIMIT_CPU, cpu_seconds),
                 (libc::RLIMIT_NPROC, max_processes),
                 (libc::RLIMIT_AS, memory_bytes),
-                (libc::RLIMIT_FSIZE, 1024 * 1024),
+                (libc::RLIMIT_FSIZE, artifact_file_bytes),
             ] {
                 let limit = libc::rlimit {
                     rlim_cur: value,
@@ -496,6 +667,8 @@ fn main() {
         || context.wall_timeout_ms > 30_000
         || context.output_bytes == 0
         || context.output_bytes > 16 * 1024
+        || context.artifact_bytes_limit > PROJECT_ARTIFACT_MAX_BYTES
+        || context.artifact_count_limit > PROJECT_ARTIFACT_MAX_FILES
     {
         fail("contexto de projeto fora do contrato mínimo ou credencial vencida");
     }
@@ -517,6 +690,11 @@ fn main() {
                     .unwrap_or_else(|_| std::fs::File::open("/dev/null").unwrap()),
             ),
         };
+    let (artifact_tar, artifact_count, artifact_error) =
+        match collect_artifacts(context.artifact_bytes_limit, context.artifact_count_limit) {
+            Ok((tar, count)) => (tar, count, String::new()),
+            Err(error) => (Vec::new(), 0, error),
+        };
     let (stdout, stdout_truncated) =
         read_capped(&mut stdout_read, context.output_bytes).unwrap_or_else(|_| (Vec::new(), false));
     let (stderr, stderr_truncated) =
@@ -528,11 +706,19 @@ fn main() {
         }
         stderr_bytes.extend_from_slice(execution_error.as_bytes());
     }
+    if !artifact_error.is_empty() {
+        if !stderr_bytes.is_empty() {
+            stderr_bytes.push(b'\n');
+        }
+        stderr_bytes.extend_from_slice(artifact_error.as_bytes());
+    }
     let stdout_text = String::from_utf8_lossy(&stdout).to_string();
     let stderr_text = String::from_utf8_lossy(&stderr_bytes).to_string();
     let stdout_digest = hex::encode(Sha256::digest(stdout_text.as_bytes()));
     let stderr_digest = hex::encode(Sha256::digest(stderr_text.as_bytes()));
     let truncated = stdout_truncated || stderr_truncated;
+    let artifact_bytes = artifact_tar.len() as u64;
+    let artifact_digest = hex::encode(Sha256::digest(&artifact_tar));
     let response_auth = compute_project_auth(
         &context.credential_token,
         &ProjectResultAuthFields {
@@ -543,6 +729,9 @@ fn main() {
             stdout_digest: stdout_digest.clone(),
             stderr_digest: stderr_digest.clone(),
             truncated,
+            artifact_bytes,
+            artifact_count,
+            artifact_digest: artifact_digest.clone(),
         },
     );
     let result = ProjectResult {
@@ -555,8 +744,24 @@ fn main() {
         truncated,
         stdout_digest,
         stderr_digest,
+        artifact_bytes,
+        artifact_count,
+        artifact_digest,
         response_auth,
     };
+    for (index, chunk) in artifact_tar
+        .chunks(PROJECT_ARTIFACT_CHUNK_BYTES)
+        .enumerate()
+    {
+        let frame = ProjectGuestFrame::ArtifactChunk {
+            sequence: index as u32,
+            data_hex: hex::encode(chunk),
+            final_chunk: index + 1 == artifact_tar.chunks(PROJECT_ARTIFACT_CHUNK_BYTES).count(),
+        };
+        if let Err(error) = write_frame(&mut stream, &frame) {
+            fail(&error);
+        }
+    }
     if let Err(error) = write_frame(&mut stream, &ProjectGuestFrame::Result(result)) {
         fail(&error);
     }

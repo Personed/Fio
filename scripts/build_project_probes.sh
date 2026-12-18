@@ -349,3 +349,94 @@ PYTAR
 rm -rf "$package_dir"
 
 sha256sum "$out"/*.bin "$out/package.tar" "$out/package_bad.tar" "$out/package_link.tar" "$out/package_checksum.tar"
+
+write_probe artifact_success <<'ASM'
+.intel_syntax noprefix
+.global _start
+_start:
+  mov rax, 258
+  mov rdi, -100
+  lea rsi, [rip + outdir]
+  mov rdx, 448
+  syscall
+  mov rax, 257
+  mov rdi, -100
+  lea rsi, [rip + artifact_path]
+  mov rdx, 577
+  mov r10, 420
+  syscall
+  test rax, rax
+  js open_failed
+  mov rbx, rax
+  mov r12d, 30
+write_loop:
+  mov rax, 1
+  mov rdi, rbx
+  lea rsi, [rip + buffer]
+  mov rdx, 4096
+  syscall
+  test rax, rax
+  jle write_failed
+  dec r12d
+  jnz write_loop
+  mov rax, 3
+  mov rdi, rbx
+  syscall
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + message]
+  mov rdx, 12
+  syscall
+  mov rax, 60
+  mov rdi, 46
+  syscall
+write_failed:
+  mov rax, 60
+  mov rdi, 16
+  syscall
+open_failed:
+  mov rax, 60
+  mov rdi, 15
+  syscall
+message:
+  .ascii "artifact-ok\n"
+outdir:
+  .asciz "out"
+artifact_path:
+  .asciz "out/blob.bin"
+buffer:
+  .zero 4096
+ASM
+
+write_probe artifact_link <<'ASM'
+.intel_syntax noprefix
+.global _start
+_start:
+  mov rax, 258
+  mov rdi, -100
+  lea rsi, [rip + outdir]
+  mov rdx, 448
+  syscall
+  mov rax, 266
+  lea rdi, [rip + target]
+  mov rsi, -100
+  lea rdx, [rip + linkpath]
+  syscall
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + message]
+  mov rdx, 14
+  syscall
+  mov rax, 60
+  mov rdi, 47
+  syscall
+message:
+  .ascii "artifact-link\n"
+outdir:
+  .asciz "out"
+target:
+  .asciz "blob.bin"
+linkpath:
+  .asciz "out/link"
+ASM
+cp "$out/artifact_success.bin" "$out/artifact_denied.bin"

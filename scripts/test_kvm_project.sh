@@ -34,7 +34,7 @@ project_pid=$!
 wait "$agent_pid"
 wait "$project_pid"
 
-for mode in success large args package package-bad package-link package-checksum sequence timeout cpu memory disk network fork tamper; do
+for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied sequence timeout cpu memory disk network fork tamper; do
   sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
   run_as_root FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
 done
@@ -81,6 +81,30 @@ package_checksum=load('package-checksum.json')
 assert package_checksum['result']['exit_code'] is None
 assert 'checksum' in package_checksum['result']['stderr']
 assert package_checksum['destroyed_at_epoch_seconds']>0
+artifact=load('artifact.json')
+assert artifact['result']['exit_code']==46
+assert artifact['result']['stdout']=='artifact-ok\n'
+assert artifact['result']['artifact_count']==1
+assert len(artifact['artifact_files'])==1
+blob=artifact['artifact_files'][0]
+assert blob['path']=='blob.bin'
+assert blob['size_bytes']==122880
+import hashlib
+assert blob['sha256']==hashlib.sha256(bytes(122880)).hexdigest()
+assert artifact['result']['artifact_bytes']>122880
+assert artifact['destroyed_at_epoch_seconds']>0
+artifact_link=load('artifact-link.json')
+assert artifact_link['result']['exit_code']==47
+assert artifact_link['result']['artifact_count']==0
+assert artifact_link['artifact_files']==[]
+assert 'link simbólico' in artifact_link['result']['stderr']
+assert artifact_link['destroyed_at_epoch_seconds']>0
+artifact_denied=load('artifact-denied.json')
+assert artifact_denied['result']['exit_code']==46
+assert artifact_denied['result']['artifact_count']==0
+assert artifact_denied['artifact_files']==[]
+assert artifact_denied['result']['stderr']==''
+assert artifact_denied['destroyed_at_epoch_seconds']>0
 sequence=load('sequence.json')
 assert sequence['distinct_microvms'] is True
 assert sequence['first']['microvm_id']!=sequence['second']['microvm_id']
@@ -125,6 +149,10 @@ print(json.dumps({
   'package_traversal_rejected': package_bad['result']['exit_code'] is None,
   'package_link_rejected': package_link['result']['exit_code'] is None,
   'package_checksum_rejected': package_checksum['result']['exit_code'] is None,
+  'artifact_chunked_exit': artifact['result']['exit_code'],
+  'artifact_file_bytes': blob['size_bytes'],
+  'artifact_link_rejected': artifact_link['result']['artifact_count']==0,
+  'artifact_policy_denied': artifact_denied['result']['artifact_count']==0,
   'agent_project_concurrent_distinct': True,
   'sequence_distinct_microvms': sequence['distinct_microvms'],
   'timeout_destroyed': timeout['result']['timed_out'] and bool(timeout['destroyed_at_epoch_seconds']),

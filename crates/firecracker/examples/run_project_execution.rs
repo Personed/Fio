@@ -80,16 +80,21 @@ fn work_request(
             process_limit: 32,
             max_runtime_ms: 10_000,
             inactivity_timeout_ms: 5_000,
-            max_output_bytes: 16 * 1024,
+            max_output_bytes: 192 * 1024,
         },
         network: NetworkPolicy {
             default_deny: true,
             allowed_control_channels: vec!["vsock:1053".into()],
         },
         output: OutputPolicy {
-            allowed_artifact_kinds: vec!["stdout".into(), "stderr".into(), "exit".into()],
-            max_artifacts: 3,
-            max_total_bytes: 16 * 1024,
+            allowed_artifact_kinds: vec![
+                "stdout".into(),
+                "stderr".into(),
+                "exit".into(),
+                "file".into(),
+            ],
+            max_artifacts: 8,
+            max_total_bytes: 192 * 1024,
         },
         context: None,
         issued_at_unix: now,
@@ -123,7 +128,7 @@ async fn run_probe(
     } else {
         vec![]
     };
-    let work = work_request(
+    let mut work = work_request(
         workspace_id,
         &operation_key,
         &kernel,
@@ -132,6 +137,11 @@ async fn run_probe(
         &entry_name,
         command_args,
     )?;
+    if probe == "artifact_denied" {
+        work.output
+            .allowed_artifact_kinds
+            .retain(|kind| kind != "file");
+    }
     Ok(run_project_once(
         orchestrator,
         ProjectRunInput {
@@ -163,7 +173,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let orchestrator = orchestrator();
     match mode.as_str() {
         "success" | "large" | "args" | "package" | "package-bad" | "package-link"
-        | "package-checksum" | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
+        | "package-checksum" | "artifact" | "artifact-link" | "artifact-denied" | "timeout"
+        | "cpu" | "memory" | "disk" | "network" | "fork" => {
             let (probe, wall, cpu_seconds) = match mode.as_str() {
                 "large" => ("large_success", Duration::from_secs(2), 5),
                 "args" => ("args_echo", Duration::from_secs(2), 5),
@@ -171,6 +182,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "package-bad" => ("package_bad", Duration::from_secs(2), 5),
                 "package-link" => ("package_link", Duration::from_secs(2), 5),
                 "package-checksum" => ("package_checksum", Duration::from_secs(2), 5),
+                "artifact" => ("artifact_success", Duration::from_secs(2), 5),
+                "artifact-link" => ("artifact_link", Duration::from_secs(2), 5),
+                "artifact-denied" => ("artifact_denied", Duration::from_secs(2), 5),
                 "timeout" => ("loop", Duration::from_millis(500), 5),
                 "cpu" => ("loop", Duration::from_secs(5), 1),
                 "fork" => ("fork_saturation", Duration::from_millis(700), 5),

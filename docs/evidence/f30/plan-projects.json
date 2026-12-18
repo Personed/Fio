@@ -1,21 +1,34 @@
 {
   "stage": "plan_projects_ok",
   "installation_sync": {
-    "installation_id": "3ed538a8-b315-4210-a5ea-478f6e6b6242",
+    "installation_id": "98e16c32-add9-466f-a0b9-a7a47ec133ae",
     "synchronized_repositories": 2,
     "plan_limited_repositories": 1,
     "access_state": "active"
   },
-  "alpha_project": "bdf9ee16-87d9-4e70-9ae2-e963825f92eb",
-  "beta_project": "5fba7321-3b61-40eb-a289-d76758698bbc",
+  "alpha_project": "256c6d9e-acf1-48df-9423-b0bf6fa29c8b",
+  "beta_project": "618dcd57-8cc7-4af8-9c7c-df87d9edec12",
   "included_goal_status": 201,
   "limited_goal_status": 403,
+  "capacity_denied_error": "project_plan_capacity",
+  "choice_race_statuses": [
+    200,
+    409
+  ],
+  "choice_race_winner": "beta",
+  "alpha_after_choice_goal_status": 403,
+  "beta_after_choice_goal_status": 201,
+  "post_choice_plan_states": {
+    "octo-org/alpha": "plan_limited",
+    "octo-org/beta": "included",
+    "octo-org/delta": "plan_limited"
+  },
   "plan_states": {
     "octo-org/alpha": "included",
     "octo-org/beta": "plan_limited"
   },
   "expired_gamma_sync": {
-    "installation_id": "f60fd069-d182-41cc-9238-9b63e12c0a79",
+    "installation_id": "9edac64e-5310-4946-aea6-3633489987c7",
     "synchronized_repositories": 1,
     "plan_limited_repositories": 1,
     "access_state": "active"

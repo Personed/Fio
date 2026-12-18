@@ -1,0 +1,131 @@
+{
+  "scope": "Focused retest of local project plan capacity error",
+  "worktree": "/tmp/fio-f30-project-choice-worktree",
+  "database": "fio_project_choice_retest",
+  "initialProjects": [
+    {
+      "active_facts": 0,
+      "default_branch": "main",
+      "head_sha": null,
+      "id": "5650b3fa-d563-4482-8d13-6ce624a801b7",
+      "installation_external_id": "987002",
+      "name": "octo-org/alpha",
+      "plan_state": "included",
+      "provider": "github",
+      "status": "active",
+      "sync_state": "pending"
+    },
+    {
+      "active_facts": 0,
+      "default_branch": "main",
+      "head_sha": null,
+      "id": "94778d99-ec84-4ad8-bf17-79ad89ac2ffc",
+      "installation_external_id": "987002",
+      "name": "octo-org/beta",
+      "plan_state": "plan_limited",
+      "provider": "github",
+      "status": "active",
+      "sync_state": "pending"
+    }
+  ],
+  "capacityError": {
+    "result": {
+      "type": "object",
+      "value": {
+        "found": true,
+        "text": "A franquia de projetos está cheia; remova explicitamente outro projeto antes de incluir este.",
+        "role": "alert",
+        "insideCard": true,
+        "errorRect": {
+          "top": 736,
+          "bottom": 813,
+          "left": 658,
+          "right": 1203
+        },
+        "cardRect": {
+          "top": 494,
+          "bottom": 915,
+          "left": 641,
+          "right": 1220
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 841
+        },
+        "visible": true,
+        "fullyVisible": true,
+        "scrollY": 0,
+        "states": {
+          "alpha": true,
+          "betaLimited": true
+        }
+      }
+    }
+  },
+  "dbAfterChoice": "              set_config              |              set_config              \n--------------------------------------+--------------------------------------\n 2c0854fe-6792-42c5-828c-2555cb73fb7c | e29edd9f-f183-4c69-bcd3-7f1b67d173c5\n(1 row)\n\n      name      |  plan_state  \n----------------+--------------\n octo-org/alpha | plan_limited\n octo-org/beta  | included\n(2 rows)\n\n action  |  from_state  |   to_state   \n---------+--------------+--------------\n exclude | included     | plan_limited\n include | plan_limited | included\n(2 rows)\n\n",
+  "afterResyncProjects": [
+    {
+      "active_facts": 0,
+      "default_branch": "main",
+      "head_sha": null,
+      "id": "5650b3fa-d563-4482-8d13-6ce624a801b7",
+      "installation_external_id": "987002",
+      "name": "octo-org/alpha",
+      "plan_state": "plan_limited",
+      "provider": "github",
+      "status": "active",
+      "sync_state": "pending"
+    },
+    {
+      "active_facts": 0,
+      "default_branch": "main",
+      "head_sha": null,
+      "id": "94778d99-ec84-4ad8-bf17-79ad89ac2ffc",
+      "installation_external_id": "987002",
+      "name": "octo-org/beta",
+      "plan_state": "included",
+      "provider": "github",
+      "status": "active",
+      "sync_state": "pending"
+    }
+  ],
+  "desktopLayout": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 1280,
+        "clientWidth": 1265,
+        "scrollWidth": 1265,
+        "scrollX": 0,
+        "maxScrollX": 0,
+        "overflowing": 0
+      }
+    }
+  },
+  "mobile360": {
+    "result": {
+      "type": "object",
+      "value": {
+        "innerWidth": 360,
+        "clientWidth": 360,
+        "scrollWidth": 360,
+        "bodyScrollWidth": 360,
+        "scrollX": 0,
+        "maxScrollX": 0,
+        "overflowing": 0,
+        "cards": [
+          310,
+          310
+        ]
+      }
+    }
+  },
+  "consoleSummary": "total=6 critical=0\n[]",
+  "screenshots": {
+    "erro_local_beta": "/tmp/fio-f30-choice-retest-artifacts/erro-local-visivel-beta.png",
+    "beta_incluido_final": "/tmp/fio-f30-choice-retest-artifacts/beta-incluido-final.png",
+    "apos_resync": "/tmp/fio-f30-choice-retest-artifacts/apos-resync-projetos.png",
+    "mobile360": "/tmp/fio-f30-choice-retest-artifacts/mobile-360-projetos.png"
+  },
+  "recording": "/home/ubuntu/screencasts/rec-f30-choice-error-retest/rec-f30-choice-error-retest-edited.mp4"
+}

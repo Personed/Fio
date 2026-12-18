@@ -174,6 +174,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/projects": {
                 "get": { "summary": "Lista projetos, origem, HEAD e contagem de fatos", "responses": { "200": { "description": "Projetos" }, "401": { "description": "Sessão inválida" } } }
             },
+            "/v1/projects/{project_id}/plan-selection": {
+                "post": { "summary": "Inclui ou remove explicitamente projeto da franquia com auditoria e idempotência", "responses": { "200": { "description": "Escolha aplicada ou repetida" }, "400": { "description": "Entrada inválida" }, "401": { "description": "Sessão inválida" }, "403": { "description": "CSRF inválido" }, "404": { "description": "Projeto ausente" }, "409": { "description": "Franquia cheia, projeto arquivado ou chave em conflito" } } }
+            },
             "/v1/projects/{project_id}/memory/facts": {
                 "get": { "summary": "Lista fatos de memória e tombstones do projeto", "responses": { "200": { "description": "Fatos" }, "404": { "description": "Projeto ausente" } } },
                 "post": { "summary": "Cria ou substitui fato rastreável com fonte, revisão, escopo e validade", "responses": { "201": { "description": "Fato persistido" }, "400": { "description": "Entrada inválida" } } }
@@ -393,6 +396,10 @@ fn app(state: AppState) -> Router {
             get(conversation::list_messages).post(conversation::create_message),
         )
         .route("/v1/projects", get(project_facts::list_projects))
+        .route(
+            "/v1/projects/{project_id}/plan-selection",
+            post(project_facts::select_project_plan),
+        )
         .route(
             "/v1/projects/{project_id}/facts/summary",
             get(project_facts::facts_summary),

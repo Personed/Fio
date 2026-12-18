@@ -12,9 +12,11 @@ A migração `0031_project_plan_state.sql` passa a aplicar `active_projects` na 
 
 A migração `0032_plan_catalog_versioning.sql` garante no máximo uma versão ativa por plano, limita o ciclo de vida a transições controladas, restringe o catálogo a leitura pelo papel da aplicação e faz novos períodos usarem a versão ativa vigente sem reescrever contratos antigos. Ver [ADR 0010](adr/0010-versionamento-operacional-planos.md).
 
+A migração `0033_project_plan_selection.sql` adiciona escolha explícita da franquia: projetos excedentes podem ser incluídos somente depois que o responsável remove outro projeto, com auditoria, idempotência e bloqueio de disputa simultânea. A sincronização preserva a escolha e não promove/rebaixa automaticamente. Ver [ADR 0011](adr/0011-escolha-explicita-projetos-franquia.md).
+
 O menu Conta já consulta `/v1/account/plan` e mostra, em modo teste, período vigente/ausente, uso, digest do contrato, histórico, exportação textual e comparação das hipóteses ativas com moeda, periodicidade, projetos, simultaneidade, unidades, minutos, retenção, mensagens e integrações. Não há preço anunciado nem botão de contratação/alteração.
 
-Ainda faltam checkout, webhook/renovação, upgrade/downgrade, escolha explícita de excedentes, portal/ações comerciais, cotas operacionais de mídia/mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
+Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, cotas operacionais de mídia/mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 

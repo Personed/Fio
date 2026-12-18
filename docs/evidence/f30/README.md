@@ -21,7 +21,7 @@ Arquivos:
 
 Limitações explícitas:
 
-- ainda não há checkout, webhook/renovação comercial auditada, upgrade/downgrade, escolha explícita de excedentes, portal/ações comerciais nem cotas operacionais específicas de mídia/mensagens/integrações;
+- ainda não há checkout, webhook/renovação comercial auditada, upgrade/downgrade, portal/ações comerciais nem cotas operacionais específicas de mídia/mensagens/integrações;
 - os identificadores de provedor são sintéticos e nenhum preço real foi anunciado/cobrado;
 - a contagem de simultaneidade considera execução running, não trabalho apenas pendente na fila;
 - F30 permanece aberta.
@@ -35,3 +35,7 @@ Limitações explícitas:
 ## Conta e catálogo visíveis
 
 `account-plan-browser.json` consolida validação adversarial em navegador real do menu Conta. Foram cobertos estado sem período, trial vigente inserido conforme migração, uso/contrato/datas em pt-BR, comparação trial/Solo/Pro sem preço inventado, ausência de botão falso de contratação, teclado/foco, desktop, zoom 125%, 360 px e console sem erro crítico.
+
+## Escolha explícita da franquia
+
+`project-choice-browser.json` e `project-choice-browser-retest.json` consolidam duas rodadas adversariais em navegador real. A primeira encontrou erro de franquia cheia fora da área visível; a implementação foi corrigida para renderizar o `role=alert` dentro do cartão. A segunda confirmou visibilidade sem rolagem, remoção com confirmação/cancelamento, inclusão após vaga livre, persistência após reload/sync, desktop, 360 px e console sem erro crítico. `./scripts/test_plan_projects.sh` também cobre capacidade cheia, liberação idempotente, disputa simultânea beta/delta com exatamente uma inclusão, troca de autorização para novos objetivos e conflito de chave.

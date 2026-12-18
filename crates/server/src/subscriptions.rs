@@ -117,6 +117,27 @@ fn usage_estimate_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
     })
 }
 
+fn commercial_roles_json(
+    billing_customer_created_by_workspace_owner: Option<bool>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-commercial-roles-v1",
+        "workspace_subscription_payer": {
+            "role": "workspace_owner_subscription_payer",
+            "pays_for": "workspace_subscription",
+            "billing_customer_created_by_workspace_owner": billing_customer_created_by_workspace_owner,
+            "distinct_from_delivery_preview_recipient": true,
+        },
+        "delivery_preview_recipient": {
+            "role": "external_client_delivery_recipient",
+            "workspace_member": false,
+            "subscription_required": false,
+            "credential": "independent_preview_session",
+            "workspace_auth_session_shared": false,
+        },
+    })
+}
+
 fn catalog_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
     serde_json::json!({
         "plan_key": row.get::<String, _>("plan_key"),
@@ -530,13 +551,24 @@ pub async fn accept_trial_invitation(
     invitation_response(&inserted, false)
 }
 
-fn billing_customer_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_json::Value {
+fn billing_customer_json(
+    row: &sqlx::postgres::PgRow,
+    replay: bool,
+    created_by_workspace_owner: Option<bool>,
+) -> serde_json::Value {
     serde_json::json!({
         "schema": "fio-billing-customer-v1",
         "id": row.get::<Uuid, _>("id"),
         "provider": row.get::<String, _>("provider"),
         "provider_customer_id": row.get::<String, _>("provider_customer_id"),
         "status": row.get::<String, _>("status"),
+        "payer_role": if created_by_workspace_owner == Some(false) {
+            "workspace_owner_mismatch_fail_closed"
+        } else {
+            "workspace_owner_subscription_payer"
+        },
+        "payment_scope": "workspace_subscription_not_delivery_recipient",
+        "created_by_workspace_owner": created_by_workspace_owner,
         "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
         "idempotent_replay": replay,
     })
@@ -750,6 +782,22 @@ pub async fn create_checkout_session(
             "associe o cliente de cobrança antes do checkout",
         );
     };
+    let workspace_owner_id =
+        match sqlx::query_scalar::<_, Uuid>("SELECT owner_user_id FROM workspaces WHERE id=$1")
+            .bind(auth.workspace_id)
+            .fetch_optional(&mut *tx)
+            .await
+        {
+            Ok(Some(owner_user_id)) => owner_user_id,
+            _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+    if customer.get::<Uuid, _>("created_by_user_id") != workspace_owner_id {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "billing_payer_not_workspace_owner",
+            "o cliente de cobrança não pertence ao dono pagador deste espaço",
+        );
+    }
     let catalog = sqlx::query(
         "SELECT catalog.version, catalog.currency, price.amount_minor, price.currency AS price_currency
          FROM plan_catalog_versions catalog
@@ -2687,6 +2735,13 @@ pub async fn create_billing_portal_session(
     let Some(customer) = customer else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if customer.get::<Uuid, _>("created_by_user_id") != auth.user_id {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "billing_payer_not_workspace_owner",
+            "o cliente de cobrança não pertence ao dono pagador deste espaço",
+        );
+    }
     let portal_id = Uuid::new_v4();
     let provider_portal_session_id = format!("bps_test_{}", Uuid::new_v4().simple());
     let token = format!("pt_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -2786,7 +2841,11 @@ pub async fn ensure_billing_customer(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     if let Some(existing) = existing {
-        let body = billing_customer_json(&existing, true);
+        let body = billing_customer_json(
+            &existing,
+            true,
+            Some(existing.get::<Uuid, _>("created_by_user_id") == auth.user_id),
+        );
         if tx.commit().await.is_err() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -2824,7 +2883,11 @@ pub async fn ensure_billing_customer(
     let Some((row, replay)) = row else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let body = billing_customer_json(&row, replay);
+    let body = billing_customer_json(
+        &row,
+        replay,
+        Some(row.get::<Uuid, _>("created_by_user_id") == auth.user_id),
+    );
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -2908,6 +2971,18 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(row) => row,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let workspace_owner_id =
+        match sqlx::query_scalar::<_, Uuid>("SELECT owner_user_id FROM workspaces WHERE id = $1")
+            .bind(auth.workspace_id)
+            .fetch_optional(&mut *tx)
+            .await
+        {
+            Ok(Some(owner_user_id)) => owner_user_id,
+            _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+    let billing_customer_created_by_workspace_owner = billing_customer
+        .as_ref()
+        .map(|row| row.get::<Uuid, _>("created_by_user_id") == workspace_owner_id);
     let expired = sqlx::query(
         "UPDATE checkout_sessions SET status='expired', updated_at=now()
          WHERE workspace_id=$1 AND status IN ('created','returned') AND expires_at <= now()",
@@ -2962,7 +3037,8 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             "current": current,
             "history": history,
             "catalog": catalog,
-            "billing_customer": billing_customer.as_ref().map(|row| billing_customer_json(row, false)),
+            "billing_customer": billing_customer.as_ref().map(|row| billing_customer_json(row, false, billing_customer_created_by_workspace_owner)),
+            "commercial_roles": commercial_roles_json(billing_customer_created_by_workspace_owner),
             "billing_subscription": billing_subscription.as_ref().map(|row| billing_subscription_json(row, false)),
             "latest_plan_change": latest_plan_change.as_ref().map(|row| billing_plan_change_json(row, false)),
             "latest_checkout": latest_checkout.as_ref().map(|row| checkout_session_json(row, false)),

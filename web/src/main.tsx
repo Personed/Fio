@@ -98,6 +98,9 @@ type ClienteCobranca = {
   provider: string;
   provider_customer_id: string;
   status: string;
+  payer_role?: string;
+  payment_scope?: string;
+  created_by_workspace_owner?: boolean | null;
 };
 
 type CheckoutTeste = {
@@ -172,6 +175,22 @@ type ContaPlano = {
   history: PeriodoPlano[];
   catalog: CatalogoPlano[];
   billing_customer: ClienteCobranca | null;
+  commercial_roles?: {
+    schema?: string;
+    workspace_subscription_payer?: {
+      role?: string;
+      pays_for?: string;
+      billing_customer_created_by_workspace_owner?: boolean | null;
+      distinct_from_delivery_preview_recipient?: boolean;
+    };
+    delivery_preview_recipient?: {
+      role?: string;
+      workspace_member?: boolean;
+      subscription_required?: boolean;
+      credential?: string;
+      workspace_auth_session_shared?: boolean;
+    };
+  };
   billing_subscription: AssinaturaCobranca | null;
   latest_checkout: CheckoutTeste | null;
   latest_plan_change: MudancaPlano | null;
@@ -2802,6 +2821,32 @@ function App() {
     return `${exemploTexto}; ${precoExemploTexto}; ${mediaTexto}; ${excedente}`;
   }
 
+  function papeisComerciaisValidos() {
+    const papeis = contaPlano?.commercial_roles;
+    const pagador = papeis?.workspace_subscription_payer;
+    const destinatario = papeis?.delivery_preview_recipient;
+    const propriedadePagadorValida = contaPlano?.billing_customer
+      ? pagador?.billing_customer_created_by_workspace_owner === true
+      : pagador?.billing_customer_created_by_workspace_owner === null;
+    return papeis?.schema === 'fio-commercial-roles-v1'
+      && pagador?.role === 'workspace_owner_subscription_payer'
+      && pagador.pays_for === 'workspace_subscription'
+      && pagador.distinct_from_delivery_preview_recipient === true
+      && propriedadePagadorValida
+      && destinatario?.role === 'external_client_delivery_recipient'
+      && destinatario.workspace_member === false
+      && destinatario.subscription_required === false
+      && destinatario.credential === 'independent_preview_session'
+      && destinatario.workspace_auth_session_shared === false;
+  }
+
+  function resumoPapeisComerciais() {
+    if (!papeisComerciaisValidos()) {
+      return 'separação entre assinante e destinatário indisponível; checkout comercial bloqueado';
+    }
+    return 'quem paga a assinatura é o dono do espaço; destinatários de prévia são contatos externos do cliente e, quando uma prévia for autorizada, não viram membros nem precisam de assinatura para avaliar';
+  }
+
   function resumoCustosExternosCatalogo(plano: CatalogoPlano) {
     const externos = plano.usage_estimate?.external_costs;
     if (externos?.policy !== 'visible_never_double_debited' || externos.double_debit !== 'forbidden' || externos.coverage !== 'test_provider_zero_only_real_tool_costs_pending') {
@@ -2863,17 +2908,18 @@ function App() {
                 {contaPlano && (
                   <>
                     <p>Histórico: {contaPlano.history.length} período(s) preservado(s); exportação incluída: {contaPlano.support.export_included ? 'sim' : 'não'}.</p>
+                    <p><small>Papéis comerciais: {resumoPapeisComerciais()}.</small></p>
                     {contaPlano.billing_customer ? (
                       <p>Cobrança de teste associada: {contaPlano.billing_customer.provider} · cliente {contaPlano.billing_customer.provider_customer_id.slice(0, 14)}… · sem cartão armazenado.</p>
                     ) : (
                       <div className="card-actions">
-                        <button type="button" disabled={cobrancaOcupada} onClick={associarCobrancaTeste}>{cobrancaOcupada ? 'Associando…' : 'Associar cobrança de teste'}</button>
+                        <button type="button" disabled={cobrancaOcupada || !papeisComerciaisValidos()} onClick={associarCobrancaTeste}>{cobrancaOcupada ? 'Associando…' : 'Associar cobrança de teste'}</button>
                         {erroCobranca && <p className="erro" role="alert">{erroCobranca}</p>}
                       </div>
                     )}
                     {contaPlano.billing_customer && (
                       <div className="card-actions">
-                        <button type="button" disabled={portalCobrancaOcupado} onClick={prepararPortalCobranca}>{portalCobrancaOcupado ? 'Preparando…' : 'Preparar portal de cobrança de teste'}</button>
+                        <button type="button" disabled={portalCobrancaOcupado || !papeisComerciaisValidos()} onClick={prepararPortalCobranca}>{portalCobrancaOcupado ? 'Preparando…' : 'Preparar portal de cobrança de teste'}</button>
                         {portalCobrancaUrl && <a href={portalCobrancaUrl} target="_blank" rel="noopener noreferrer">Abrir portal de cobrança de teste</a>}
                         <button type="button" disabled={portalCobrancaOcupado} onClick={revogarPortaisCobranca}>Revogar portais abertos</button>
                         {portalCobrancaRevogado && <span role="status">Portais abertos revogados.</span>}
@@ -2947,7 +2993,7 @@ function App() {
                           {contaPlano.current && !avaliacaoConvertivel && <p><small>Já há período vigente; use a mudança programada exibida acima quando houver assinatura ativa.</small></p>}
                           {avaliacaoConvertivel && ['solo', 'pro'].includes(plano.plan_key) && <p><small>Conversão da avaliação: o período pago começa ao fim da avaliação em {formatarData(contaPlano.current!.period_end)}; se ela terminar antes da confirmação, começa na confirmação. Não há prorrateio nem sobreposição de franquias. A cobrança de teste é confirmada no checkout.</small></p>}
                           {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && (!contaPlano.current || avaliacaoConvertivel) && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
-                            <button type="button" disabled={checkoutOcupado === plano.plan_key} onClick={() => criarCheckoutTeste(plano.plan_key as 'solo' | 'pro')}>{checkoutOcupado === plano.plan_key ? 'Criando…' : avaliacaoConvertivel ? `Converter avaliação para ${plano.display_name}` : 'Criar checkout de teste'}</button>
+                            <button type="button" disabled={checkoutOcupado === plano.plan_key || !papeisComerciaisValidos()} onClick={() => criarCheckoutTeste(plano.plan_key as 'solo' | 'pro')}>{checkoutOcupado === plano.plan_key ? 'Criando…' : avaliacaoConvertivel ? `Converter avaliação para ${plano.display_name}` : 'Criar checkout de teste'}</button>
                           )}
                         </article>
                       ))}

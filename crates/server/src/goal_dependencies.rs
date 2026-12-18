@@ -767,6 +767,18 @@ pub async fn create_goal_dependency(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    if apply_retroactive_dependency_signals_tx(
+        &mut tx,
+        auth.workspace_id,
+        request.predecessor_goal_id,
+        expected_revision,
+        &criterion_key,
+    )
+    .await
+    .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let body = dependency_json(&row);
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -836,6 +848,53 @@ pub async fn list_goal_dependencies(
         })).collect::<Vec<_>>(),
     }))
     .into_response()
+}
+
+async fn apply_retroactive_dependency_signals_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    predecessor_goal_id: Uuid,
+    expected_revision: i32,
+    criterion_key: &str,
+) -> Result<(), sqlx::Error> {
+    let signals = sqlx::query(
+        "SELECT s.revision, s.signal_type, s.signal_key, s.result, s.source_event_id, gp.project_id
+         FROM goal_signal_results s
+         JOIN goal_projects gp
+           ON gp.workspace_id = s.workspace_id
+          AND gp.goal_id = s.goal_id
+          AND gp.revision = s.revision
+         WHERE s.workspace_id = $1
+           AND s.goal_id = $2
+           AND s.revision = $3
+           AND s.criterion_key = $4
+           AND s.result = 'proven'
+           AND s.source_event_id IS NOT NULL
+         ORDER BY s.created_at DESC
+         LIMIT 10",
+    )
+    .bind(workspace_id)
+    .bind(predecessor_goal_id)
+    .bind(expected_revision)
+    .bind(criterion_key)
+    .fetch_all(&mut **tx)
+    .await?;
+    for signal in signals {
+        apply_dependency_signal_tx(
+            tx,
+            workspace_id,
+            predecessor_goal_id,
+            signal.get::<i32, _>("revision"),
+            signal.get::<Uuid, _>("project_id"),
+            criterion_key,
+            signal.get::<String, _>("signal_type").as_str(),
+            signal.get::<String, _>("signal_key").as_str(),
+            signal.get::<String, _>("result").as_str(),
+            signal.get::<Uuid, _>("source_event_id"),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

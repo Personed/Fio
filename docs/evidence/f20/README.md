@@ -1,6 +1,6 @@
 # Evidência F20 — primeira fatia de dependências entre objetivos
 
-Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos, condição de liberação, prevenção de ciclos, retomada por prova compatível, remoção por acesso revogado, interface do dono e caminhos iniciais `wait_fix`/`use_stable`. Cobre integração transacional com passos `wait` de planos ativos em ambos os modos e injeção automática da espera em rascunho novo antes do primeiro efeito e recusa de ativação quando ela é removida. Não cobre geração automática desses passos pelo modelo, avaliação retroativa nem propagação completa de compromissos/entregas por clientes.
+Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos, condição de liberação, prevenção de ciclos, retomada por prova compatível, remoção por acesso revogado, interface do dono e caminhos iniciais `wait_fix`/`use_stable`. Cobre integração transacional com passos `wait` de planos ativos em ambos os modos e injeção automática da espera em rascunho novo antes do primeiro efeito e recusa de ativação quando ela é removida. Não cobre geração automática desses passos pelo modelo, fluxo completo de nova falha/correção entre revisões, reteste/entrega posterior nem propagação completa de compromissos/entregas por clientes.
 
 ## Comando e ambiente
 
@@ -15,6 +15,7 @@ Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos,
 - `cliente-a.json`, `cliente-b.json`, `vinculo-segundo-dependente.json` e `estado-final.txt`: três dependentes elegíveis foram retomados independentemente pela mesma prova; dois deles estavam ligados a clientes/destinatários distintos e a verificação cruzada confirmou zero cliente trocado, mensagem, decisão humana ou concessão criada/transferida.
 - `estado-final.txt`: dependente `wait_fix` ficou `ready:2`; dependente com revisão vencida permaneceu esperando e teve evento `rejected`; `use_stable` ficou `ready:2` no momento da escolha e depois registrou `correction_registered` sem nova mudança; projeto alheio permaneceu `waiting_event:1`; vínculos afetados pela revogação ficaram `removed`, enquanto o vínculo independente permaneceu `active`.
 - `vinculo-revogavel.json` e `revogado-lista.json`: remoção durável após webhook de repositório removido, evento `removed` idempotente e ausência de `released` quando prova posterior chegou.
+- `retroativo-vinculo.json`, `retroativo-predecessor.json` e `retroativo-dependente.json`: prova GitHub persistida antes do vínculo foi avaliada na criação da dependência; o dependente saiu de `waiting_event` para `ready:2` com um único evento `released`, sem segundo webhook.
 - `teste-fluxo.txt`: saída consolidada do teste.
 
 

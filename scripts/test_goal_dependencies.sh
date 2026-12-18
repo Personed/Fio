@@ -320,6 +320,35 @@ plan_stable_choice_payload=$(db_at_workspace "SELECT payload->>'plan_steps_resum
 [[ "$plan_stable_choice_payload" == "1" ]]
 plan_stable_goal_after_create=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$plan_stable_dependent'")
 [[ "$plan_stable_goal_after_create" == "ready:1" ]]
+# Avaliação retroativa: prova persistida antes do vínculo libera o dependente
+# na criação da dependência, sem exigir um segundo evento.
+create_goal /tmp/fio-dependency-retro-predecessor.json dep-retro-origem 'Motor com prova anterior ao vínculo' "$project_motor" correcao '{"type":"event","event":"github.check_run","project_id":"11111111-1111-1111-1111-111111111111","check_name":"retro-tests","sha":"retro111","criterion_key":"correcao"}'
+retro_predecessor=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-retro-predecessor.json"))["id"])')
+retro_payload='{"action":"completed","installation":{"id":991001},"repository":{"id":9101,"name":"motor","full_name":"octo-org/motor","default_branch":"main"},"check_run":{"name":"retro-tests","status":"completed","conclusion":"success","head_sha":"retro111","updated_at":"2026-01-03T00:05:00Z","details_url":"https://example.test/checks/retro"}}'
+post_webhook dependency-retro-proof check_run "$retro_payload"
+retro_predecessor_state=''
+for attempt in $(seq 1 30); do
+  retro_predecessor_state=$(db_at_workspace "SELECT state FROM goals WHERE id='$retro_predecessor'")
+  [[ "$retro_predecessor_state" == "verifying" ]] && break
+  sleep 0.5
+done
+[[ "$retro_predecessor_state" == "verifying" ]]
+create_goal /tmp/fio-dependency-retro-dependent.json dep-retro-dependente 'Aplicativo criado após a prova' "$project_app" uso "{\"type\":\"event\",\"event\":\"goal_dependency\",\"predecessor_goal_id\":\"$retro_predecessor\",\"criterion_key\":\"correcao\"}"
+retro_dependent=$(python3 -c 'import json; print(json.load(open("/tmp/fio-dependency-retro-dependent.json"))["id"])')
+retro_dep_payload=$(python3 - "$retro_predecessor" "$project_motor" <<'PY'
+import json,sys
+print(json.dumps({'predecessor_goal_id':sys.argv[1],'criterion_key':'correcao','fact_scope':{'signal_types':['github.check_run'],'project_ids':[sys.argv[2]]},'release_mode':'wait_fix'}))
+PY
+)
+status=$(api_post "/v1/goals/$retro_dependent/dependencies" "$retro_dep_payload" /tmp/fio-dependency-retro-created.json)
+[[ "$status" == "201" ]]
+retro_state=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$retro_dependent'")
+[[ "$retro_state" == "ready:2" ]]
+retro_release=$(db_at_workspace "SELECT count(*) FROM dependency_events WHERE dependent_goal_id='$retro_dependent' AND event_type='released' AND payload->>'source_event_id' IS NOT NULL")
+[[ "$retro_release" == "1" ]]
+retro_payload_json=$(db_at_workspace "SELECT payload->>'signal_type' FROM dependency_events WHERE dependent_goal_id='$retro_dependent' AND event_type='released'")
+[[ "$retro_payload_json" == "github.check_run" ]]
+
 # Um rascunho novo criado depois do vínculo herda um passo wait tipado da dependência,
 # antes de qualquer passo act, sem depender de obediência do modelo.
 create_goal /tmp/fio-dependency-injection-goal.json dep-injection 'Aplicativo novo com dependência injetada' "$project_app" uso '{}'
@@ -528,4 +557,4 @@ assert body['events']==[], body
 PY
 fi
 
-echo "dependências F20 validadas: vínculo versionado com escopo/condição/vetor, idempotência, conflito, ciclo/self inclusive em corrida e escopo inválido, prova compatível acordando três dependentes elegíveis sem transferência, revisão vencida recusada, caminho wait_fix colocando objetivo pronto em espera, integração com passos de plano nos dois modos, injeção de espera em rascunho novo com bloqueio se removida e caminho use_stable preservando versão e registrando correção, queda abrupta/reinício com evento repetido deduplicado, remoção por acesso revogado sem retomada posterior, projeto alheio inalterado e isolamento"
+echo "dependências F20 validadas: vínculo versionado com escopo/condição/vetor, idempotência, conflito, ciclo/self inclusive em corrida e escopo inválido, prova compatível acordando três dependentes elegíveis sem transferência e avaliação retroativa sem segundo evento, revisão vencida recusada, caminho wait_fix colocando objetivo pronto em espera, integração com passos de plano nos dois modos, injeção de espera em rascunho novo com bloqueio se removida e caminho use_stable preservando versão e registrando correção, queda abrupta/reinício com evento repetido deduplicado, remoção por acesso revogado sem retomada posterior, projeto alheio inalterado e isolamento"

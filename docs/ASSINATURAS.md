@@ -10,7 +10,9 @@ A migração `0030_plan_catalog.sql` cria catálogo global versionado e adiciona
 
 A migração `0031_project_plan_state.sql` passa a aplicar `active_projects` na admissão de repositórios sincronizados. O primeiro projeto entra na franquia trial restritiva inicial; excedentes ficam `plan_limited`, visíveis e preservados, mas não aceitam novo objetivo/vínculo. Um período vencido não admite novos projetos como incluídos. Ver [ADR 0009](adr/0009-limite-projetos-plano.md).
 
-Ainda faltam checkout, webhook/renovação, upgrade/downgrade, escolha explícita de excedentes, interface visual completa da conta, cotas operacionais de mídia/mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
+O menu Conta já consulta `/v1/account/plan` e mostra, em modo teste, período vigente/ausente, uso, digest do contrato, histórico, exportação textual e comparação das hipóteses ativas com moeda, periodicidade, projetos, simultaneidade, unidades, minutos, retenção, mensagens e integrações. Não há preço anunciado nem botão de contratação/alteração.
+
+Ainda faltam checkout, webhook/renovação, upgrade/downgrade, escolha explícita de excedentes, portal/ações comerciais, cotas operacionais de mídia/mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 

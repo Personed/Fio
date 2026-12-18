@@ -13,6 +13,54 @@ type Sessao = {
   workspace_slug: string;
 };
 
+type UsoPlano = {
+  used: number;
+  reserved: number;
+  external_reserved_not_debited: number;
+  available: number;
+};
+
+type PeriodoPlano = {
+  period_start: string;
+  period_end: string;
+  plan_key: string;
+  catalog_version: number;
+  access_state: string;
+  limit_amount: number;
+  currency: string;
+  contract_digest: string;
+  usage: UsoPlano;
+};
+
+type CatalogoPlano = {
+  plan_key: string;
+  version: number;
+  display_name: string;
+  lifecycle_status: string;
+  currency: string;
+  periodicity: string;
+  limits: {
+    active_projects: number;
+    concurrent_operations: number;
+    included_units: number;
+    execution_minutes: number;
+    media_retention_days: number;
+    message_units: number;
+    integration_units: number;
+  };
+};
+
+type ContaPlano = {
+  current: PeriodoPlano | null;
+  history: PeriodoPlano[];
+  catalog: CatalogoPlano[];
+  support: {
+    read_access_after_cancel: boolean;
+    export_included: boolean;
+    history_rows_included: number;
+  };
+};
+
 type Instalacao = {
   id: string;
   external_id: string;
@@ -1568,6 +1616,8 @@ function App() {
   const [area, setArea] = useState<Area>('conversa');
   const [saude, setSaude] = useState<Carregamento>('verificando');
   const [sessao, setSessao] = useState<Sessao | null | 'verificando'>('verificando');
+  const [contaPlano, setContaPlano] = useState<ContaPlano | null>(null);
+  const [contaPlanoErro, setContaPlanoErro] = useState(false);
   const [instalacoes, setInstalacoes] = useState<Instalacao[]>([]);
   const [projetos, setProjetos] = useState<Projeto[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
@@ -1629,6 +1679,13 @@ function App() {
           return;
         }
         throw error;
+      }
+      try {
+        setContaPlano(await api<ContaPlano>('/v1/account/plan'));
+        setContaPlanoErro(false);
+      } catch {
+        setContaPlano(null);
+        setContaPlanoErro(true);
       }
       const [inst, proj, goals, clients] = await Promise.all([
         api<Instalacao[]>('/v1/integrations/github/installations'),
@@ -2123,6 +2180,34 @@ function App() {
     }
   }
 
+  function formatarData(data: string) {
+    return new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', dateStyle: 'short' }).format(new Date(`${data}T00:00:00Z`));
+  }
+
+  function nomePeriodo(periodo: PeriodoPlano) {
+    return contaPlano?.catalog.find((plano) => plano.plan_key === periodo.plan_key && plano.version === periodo.catalog_version)?.display_name ?? periodo.plan_key;
+  }
+
+  function rotuloPeriodicidade(periodicity: string) {
+    return periodicity === 'monthly' ? 'mensal' : periodicity === 'once' ? 'única' : periodicity;
+  }
+
+  function rotuloEstadoPlano(state: string) {
+    const nomes: Record<string, string> = {
+      trialing: 'avaliação',
+      active: 'ativa',
+      read_only: 'somente leitura',
+      suspended: 'suspensa',
+      cancelled: 'cancelada',
+      expired: 'vencida',
+    };
+    return nomes[state] ?? state;
+  }
+
+  function resumoLimitesCatalogo(plano: CatalogoPlano) {
+    return `${plano.limits.active_projects} projeto(s), ${plano.limits.concurrent_operations} operação(ões) simultânea(s), ${plano.limits.included_units} unidades, ${plano.limits.execution_minutes} minutos, retenção de ${plano.limits.media_retention_days} dia(s)`;
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -2135,6 +2220,38 @@ function App() {
           {sessao === 'verificando' ? <p>Verificando sessão…</p> : autenticado ? (
             <>
               <p>{sessao.display_name}<br /><small>{sessao.workspace_name}</small></p>
+              <section className="conta-plano" aria-label="Assinatura em modo teste">
+                <h2>Assinatura em modo teste</h2>
+                {contaPlanoErro && <p className="aviso">Assinatura indisponível no momento; os dados não foram inventados.</p>}
+                {contaPlano?.current ? (
+                  <>
+                    <p><strong>{nomePeriodo(contaPlano.current)} v{contaPlano.current.catalog_version}</strong> · {rotuloEstadoPlano(contaPlano.current.access_state)} · até {formatarData(contaPlano.current.period_end)}</p>
+                    <dl>
+                      <div><dt>Uso do período</dt><dd>{contaPlano.current.usage.used} usado · {contaPlano.current.usage.reserved} reservado · {contaPlano.current.usage.available} disponível de {contaPlano.current.limit_amount} unidades ({contaPlano.current.currency})</dd></div>
+                      <div><dt>Contrato</dt><dd>cópia imutável {contaPlano.current.contract_digest.slice(0, 12)}…</dd></div>
+                    </dl>
+                  </>
+                ) : !contaPlanoErro && <p>Nenhum período vigente. Leitura, histórico e exportação permanecem disponíveis quando houver contrato anterior.</p>}
+                {contaPlano && (
+                  <>
+                    <p>Histórico: {contaPlano.history.length} período(s) preservado(s); exportação incluída: {contaPlano.support.export_included ? 'sim' : 'não'}.</p>
+                    {contaPlano.history.slice(0, 3).map((periodo) => (
+                      <p key={`${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {rotuloEstadoPlano(periodo.access_state)}.</small></p>
+                    ))}
+                    <details className="comparar-planos">
+                      <summary>Comparar hipóteses de plano</summary>
+                      {contaPlano.catalog.filter((plano) => plano.lifecycle_status === 'active').map((plano) => (
+                        <article key={`${plano.plan_key}-${plano.version}`}>
+                          <strong>{plano.display_name} v{plano.version}</strong>
+                          <p>Preço: não anunciado nesta fase · moeda {plano.currency} · cobrança {rotuloPeriodicidade(plano.periodicity)}.</p>
+                          <p>{resumoLimitesCatalogo(plano)}; mensagens {plano.limits.message_units}; integrações {plano.limits.integration_units}.</p>
+                          <p><small>Cancelamento: leitura, histórico e exportação preservados; contratação/alteração ainda indisponível.</small></p>
+                        </article>
+                      ))}
+                    </details>
+                  </>
+                )}
+              </section>
               <button type="button" onClick={sair}>Sair</button>
             </>
           ) : <a className="login" href="/v1/auth/github/start?return_to=/">Entrar com GitHub</a>}

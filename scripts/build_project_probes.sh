@@ -32,6 +32,23 @@ message:
   .ascii "probe-ok\n"
 ASM
 
+write_probe large_success <<'ASM'
+.intel_syntax noprefix
+.global _start
+_start:
+  mov rax, 1
+  mov rdi, 1
+  lea rsi, [rip + message]
+  mov rdx, 9
+  syscall
+  mov rax, 60
+  mov rdi, 43
+  syscall
+message:
+  .ascii "large-ok\n"
+  .zero 204800
+ASM
+
 write_probe loop <<'ASM'
 .intel_syntax noprefix
 .global _start

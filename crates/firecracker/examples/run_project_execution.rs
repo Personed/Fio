@@ -138,8 +138,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "success".into());
     let orchestrator = orchestrator();
     match mode.as_str() {
-        "success" | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
+        "success" | "large" | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
             let (probe, wall, cpu_seconds) = match mode.as_str() {
+                "large" => ("large_success", Duration::from_secs(2), 5),
                 "timeout" => ("loop", Duration::from_millis(500), 5),
                 "cpu" => ("loop", Duration::from_secs(5), 1),
                 "fork" => ("fork_saturation", Duration::from_millis(700), 5),

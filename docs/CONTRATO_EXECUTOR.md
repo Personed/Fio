@@ -1,6 +1,6 @@
 # Contrato controle ↔ orquestrador ↔ microVM
 
-Este documento fixa a versão 1 do contrato implementado em `crates/firecracker/src/contract.rs`. Ele separa três planos:
+Este documento fixa a versão 2 do contrato implementado em `crates/firecracker/src/contract.rs`. Ele separa três planos:
 
 1. **Controle Rust**: sessões, autorização, custos, fila, estado durável e reconciliação. Nunca executa código de cliente e nunca envia credenciais permanentes ao executor.
 2. **Orquestrador Rust no nó KVM**: confere disponibilidade, digest de kernel/rootfs, capacidade e ciclo de vida Firecracker/Jailer. Não tem acesso direto ao banco nem credenciais de clientes.
@@ -10,7 +10,7 @@ Não existe fallback para execução de código de cliente no host. Se KVM, Fire
 
 ## Pedido versionado
 
-`WorkRequest` usa `contract_version = 1` e contém:
+`WorkRequest` usa `contract_version = 2` e contém:
 
 - `operation_id` UUID e `operation_key` estável;
 - `workspace_opaque`, sempre digest opaco, nunca o UUID interno do espaço;
@@ -25,6 +25,8 @@ Não existe fallback para execução de código de cliente no host. Se KVM, Fire
 - emissão e vencimento.
 
 A serialização de assinatura é JSON canônico com chaves ordenadas. Digitais têm 64 caracteres hexadecimais. Pedido vencido, versão divergente, limite ausente, imagem sem digest ou variável com nome de segredo/token é recusado antes do aceite.
+
+Na versão 2, o transporte inicial de código de projeto não exige que todo o payload caiba no quadro de contexto. O contexto declara `payload_digest`, `payload_bytes` e `protocol_version = 2`; o controle envia chunks ordenados de até 16 KiB por vsock até 1 MiB. O convidado rejeita sequência divergente, tamanho excedente e digest final divergente antes de executar. Isso amplia pacotes sem abrir rede, montar diretório do host ou persistir resíduo.
 
 ## Credencial e canal
 

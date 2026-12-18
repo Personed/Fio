@@ -1,4 +1,5 @@
 use fio_guest_protocol::{
+    PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES, PROJECT_PROTOCOL_VERSION,
     PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame, ProjectResult,
     ProjectResultAuthFields, ProjectWorkContext, compute_project_auth, encode_frame,
     frame_payload_length,
@@ -94,6 +95,62 @@ fn listen_vsock() -> Result<UnixStream, String> {
     Ok(unsafe { UnixStream::from_raw_fd(accepted) })
 }
 
+fn valid_hex64(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn read_payload(stream: &mut UnixStream, context: &ProjectWorkContext) -> Result<Vec<u8>, String> {
+    let mut payload = Vec::new();
+    let mut expected_sequence = 0_u32;
+    loop {
+        let frame = read_frame::<ProjectHostFrame>(stream)?;
+        let ProjectHostFrame::PayloadChunk {
+            sequence,
+            data_hex,
+            final_chunk,
+        } = frame
+        else {
+            return Err("contexto de trabalho repetido no canal de payload".into());
+        };
+        if sequence != expected_sequence {
+            return Err(format!(
+                "sequência de payload divergente: esperada {expected_sequence}, recebida {sequence}"
+            ));
+        }
+        if data_hex.len() % 2 != 0 {
+            return Err("chunk de payload hexadecimal inválido".into());
+        }
+        let chunk = hex::decode(&data_hex).map_err(|_| "chunk não é hexadecimal".to_string())?;
+        if chunk.is_empty()
+            || chunk.len() > PROJECT_PAYLOAD_CHUNK_BYTES
+            || (!final_chunk && chunk.len() != PROJECT_PAYLOAD_CHUNK_BYTES)
+        {
+            return Err("chunk de payload fora do limite contratado".into());
+        }
+        if payload.len().saturating_add(chunk.len()) as u64 > context.payload_bytes {
+            return Err("payload excedeu o tamanho anunciado".into());
+        }
+        payload.extend_from_slice(&chunk);
+        expected_sequence = expected_sequence
+            .checked_add(1)
+            .ok_or_else(|| "sequência de payload excedeu o limite".to_string())?;
+        if final_chunk {
+            if payload.len() as u64 != context.payload_bytes {
+                return Err("tamanho final do payload diverge do contrato".into());
+            }
+            break;
+        }
+    }
+    if payload.len() as u64 > PROJECT_PAYLOAD_MAX_BYTES {
+        return Err("payload excede o limite do protocolo".into());
+    }
+    let digest = hex::encode(Sha256::digest(&payload));
+    if digest != context.payload_digest {
+        return Err("digest do payload diverge dentro do convidado".into());
+    }
+    Ok(payload)
+}
+
 fn valid_entry_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -117,11 +174,10 @@ fn read_capped(file: &mut std::fs::File, limit: u64) -> Result<(Vec<u8>, bool), 
 
 fn execute_payload(
     context: &ProjectWorkContext,
+    payload: &[u8],
 ) -> Result<(Option<i32>, bool, String, std::fs::File, std::fs::File), String> {
-    let payload =
-        hex::decode(&context.payload_hex).map_err(|_| "payload não é hexadecimal".to_string())?;
-    if payload.is_empty() || payload.len() > 16 * 1024 {
-        return Err("payload fora do limite inicial".into());
+    if payload.is_empty() || payload.len() as u64 > PROJECT_PAYLOAD_MAX_BYTES {
+        return Err("payload fora do limite contratado".into());
     }
     if !valid_entry_name(&context.entry_name) {
         return Err("nome de entrada inseguro".into());
@@ -237,16 +293,22 @@ fn main() {
     };
     let context = match read_frame::<ProjectHostFrame>(&mut stream) {
         Ok(ProjectHostFrame::WorkContext(context)) => context,
+        Ok(ProjectHostFrame::PayloadChunk { .. }) => {
+            fail("payload chegou antes do contexto de trabalho")
+        }
         Err(error) => fail(&error),
     };
-    let hex64 =
-        |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let hex64 = valid_hex64;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
     if !hex64(&context.workspace_opaque)
         || !hex64(&context.credential_token)
+        || !hex64(&context.payload_digest)
+        || context.payload_bytes == 0
+        || context.payload_bytes > PROJECT_PAYLOAD_MAX_BYTES
+        || context.protocol_version != PROJECT_PROTOCOL_VERSION
         || context.credential_expires_at_unix <= now
         || context.wall_timeout_ms == 0
         || context.wall_timeout_ms > 30_000
@@ -256,8 +318,12 @@ fn main() {
         fail("contexto de projeto fora do contrato mínimo ou credencial vencida");
     }
 
+    let payload = match read_payload(&mut stream, &context) {
+        Ok(payload) => payload,
+        Err(error) => fail(&error),
+    };
     let (exit_code, timed_out, execution_error, mut stdout_read, mut stderr_read) =
-        match execute_payload(&context) {
+        match execute_payload(&context, &payload) {
             Ok(result) => result,
             Err(error) => (
                 None,

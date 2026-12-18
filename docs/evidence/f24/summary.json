@@ -12,15 +12,28 @@
     "stdout": "probe-ok\n",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 83,
-    "channel_ms": 1251,
-    "total_ms": 1366,
+    "boot_config_ms": 63,
+    "channel_ms": 1301,
+    "total_ms": 1393,
     "microvm_destroyed": true
+  },
+  "large_streamed": {
+    "exit_code": 43,
+    "timed_out": false,
+    "stdout": "large-ok\n",
+    "stderr": "",
+    "truncated": false,
+    "boot_config_ms": 77,
+    "channel_ms": 1249,
+    "total_ms": 1354,
+    "microvm_destroyed": true,
+    "payload_bytes": 209528,
+    "transport": "chunks vsock com digest validado no convidado"
   },
   "sequence": {
     "distinct_microvms": true,
-    "first_total_ms": 1256,
-    "second_total_ms": 1480,
+    "first_total_ms": 1377,
+    "second_total_ms": 1270,
     "first_destroyed": true,
     "second_destroyed": true
   },
@@ -30,9 +43,9 @@
     "stdout": "",
     "stderr": "tempo limite excedido",
     "truncated": false,
-    "boot_config_ms": 61,
-    "channel_ms": 1701,
-    "total_ms": 1795,
+    "boot_config_ms": 63,
+    "channel_ms": 1749,
+    "total_ms": 1835,
     "microvm_destroyed": true
   },
   "cpu": {
@@ -41,9 +54,9 @@
     "stdout": "",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 59,
-    "channel_ms": 2168,
-    "total_ms": 2256,
+    "boot_config_ms": 70,
+    "channel_ms": 2285,
+    "total_ms": 2387,
     "microvm_destroyed": true
   },
   "memory": {
@@ -53,8 +66,8 @@
     "stderr": "",
     "truncated": false,
     "boot_config_ms": 66,
-    "channel_ms": 1158,
-    "total_ms": 1259,
+    "channel_ms": 1269,
+    "total_ms": 1361,
     "microvm_destroyed": true
   },
   "disk": {
@@ -63,9 +76,9 @@
     "stdout": "disk-start\n",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 59,
-    "channel_ms": 1217,
-    "total_ms": 1305,
+    "boot_config_ms": 68,
+    "channel_ms": 1286,
+    "total_ms": 1384,
     "microvm_destroyed": true
   },
   "network": {
@@ -74,9 +87,9 @@
     "stdout": "network-blocked\n",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 60,
-    "channel_ms": 1170,
-    "total_ms": 1262,
+    "boot_config_ms": 63,
+    "channel_ms": 1192,
+    "total_ms": 1283,
     "microvm_destroyed": true
   },
   "fork_saturation": {
@@ -85,9 +98,9 @@
     "stdout": "",
     "stderr": "tempo limite excedido",
     "truncated": false,
-    "boot_config_ms": 60,
-    "channel_ms": 2069,
-    "total_ms": 2158,
+    "boot_config_ms": 65,
+    "channel_ms": 1880,
+    "total_ms": 1972,
     "microvm_destroyed": true
   },
   "tamper": {
@@ -105,8 +118,10 @@
     "firecracker": "Firecracker v1.18.0",
     "jailer": "Jailer v1.18.0",
     "kernel": "vmlinux-6.18.65",
-    "rootfs_sha256": "fa805b31bb0dcbec89679e7503ed95fb83fe9b7576efb1245cf6587720bd979e",
-    "guest_project_sha256": "20390e3de5fd0fe8db37119931a19524c38f178016fa5303286943f3622570ab"
+    "executor_contract_version": 2,
+    "project_protocol_version": 2,
+    "rootfs_sha256": "8353eb7300bb7be80f93510b15b257c1b0aed064967385b60904016c0b1fb137",
+    "guest_project_sha256": "58c13453f3950ff9a3a882f51070ca7b6dcf73c99abd186b0faff670980d67fc"
   },
   "notes": "sondas sintéticas controladas; nenhum código de cliente real, segredo ou dado pessoal"
 }

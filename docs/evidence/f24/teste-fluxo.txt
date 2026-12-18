@@ -1,0 +1,16 @@
+{
+  "success_exit": 42,
+  "large_streamed_exit": 43,
+  "agent_project_concurrent_distinct": true,
+  "sequence_distinct_microvms": true,
+  "timeout_destroyed": true,
+  "cpu_limited": true,
+  "memory_blocked": true,
+  "disk_limited": true,
+  "network_blocked": true,
+  "fork_saturation_contained": true,
+  "tamper_rejected": true,
+  "orphans_reconciled": 1,
+  "no_kvm_fallback": false
+}
+prova KVM de projeto validada em /tmp/fio-f24-kvm-report

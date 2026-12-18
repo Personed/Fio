@@ -150,14 +150,29 @@ def insert_invite(invite_id,token,suffix,expires_sql):
     FROM plan_catalog_versions WHERE plan_key='trial' AND lifecycle_status='active' ORDER BY version DESC LIMIT 1""",user_name='fio_migrator',password='fio_migrator')
     assert result.returncode==0,result.stderr
 
-# Convite trial controlado: operador cria apenas hash; token inválido falha; token real é de uso único por espaço.
-invite_token='a'*64
+# Convite trial controlado: a emissão operacional usa CLI privilegiada, grava apenas hash e expõe o token uma única vez na saída.
 invite_id='abababab-abab-abab-abab-ababababab01'
+issue_env={'MIGRATION_DATABASE_URL':'postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_plan_catalog_test'}
+issue_result=subprocess.run([
+ 'target/debug/fio-admin','issue-trial-invite','--id',invite_id,'--expires-in-hours','24',
+ '--operator','operador-sintetico','--reason','validacao-controlada-f30'
+],env=issue_env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert issue_result.returncode==0,issue_result.stderr
+issued=json.loads(issue_result.stdout)
+invite_token=issued['token']
+assert issued['invite_id']==invite_id and re.fullmatch(r'[0-9a-f]{64}',invite_token),issued
+assert 'validacao-controlada-f30' not in invite_token
 invite_hash=hashlib.sha256(invite_token.encode()).hexdigest()
-invite_insert=sql(f"""INSERT INTO plan_activation_invites (id, token_hash, plan_key, catalog_version, period_days, expires_at_unix, created_by)
-SELECT '{invite_id}', decode('{invite_hash}', 'hex'), plan_key, version, 7, CAST(EXTRACT(EPOCH FROM now() + interval '1 day') AS bigint), 'operador-sintetico'
-FROM plan_catalog_versions WHERE plan_key='trial' AND lifecycle_status='active' ORDER BY version DESC LIMIT 1""",user_name='fio_migrator',password='fio_migrator',check=False)
-assert invite_insert.returncode==0,invite_insert.stderr
+stored_invite=sql(f"SELECT encode(token_hash,'hex') || ':' || created_by || ':' || issuance_reason || ':' || ((token_hash = decode('{invite_token}','hex'))::text) FROM plan_activation_invites WHERE id='{invite_id}'",user_name='fio_migrator',password='fio_migrator').stdout.strip().splitlines()[-1]
+stored_hash,stored_operator,stored_reason,stored_plaintext=stored_invite.split(':',3)
+assert stored_hash==invite_hash,(stored_hash,invite_hash)
+assert stored_operator=='operador-sintetico',stored_invite
+assert stored_reason=='validacao-controlada-f30',stored_invite
+assert stored_plaintext=='false',stored_invite
+bad_period=subprocess.run([
+ 'target/debug/fio-admin','issue-trial-invite','--period-days','8','--operator','operador-sintetico','--reason','duracao-invalida'
+],env=issue_env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert bad_period.returncode!=0 and '7 dias' in bad_period.stderr,bad_period.stderr
 status,invalid_invite=req('POST','/v1/account/trial-invitations/accept',{'token':'b'*64})
 assert status in (403,404),(status,invalid_invite)
 status,accepted=req('POST','/v1/account/trial-invitations/accept',{'token':invite_token})
@@ -340,6 +355,10 @@ print(json.dumps({
  'trial_period_days':int(trial_duration.stdout.strip().splitlines()[-1].split(':')[1]),
  'pre_activation_status':pre_activation_status,
  'invite_replay':replay_invite['idempotent_replay'],
+ 'invite_issue_operator':stored_operator,
+ 'invite_issue_reason':stored_reason,
+ 'invite_hash_only':stored_plaintext=='false',
+ 'invite_fixed_period_rejected':bad_period.returncode!=0,
  'expired_invite_error':expired_invite_denied.get('error'),
  'retired_invite_error':retired_invite_denied.get('error'),
  'invite_race_statuses':race_statuses,

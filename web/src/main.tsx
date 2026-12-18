@@ -50,10 +50,18 @@ type CatalogoPlano = {
   };
 };
 
+type ClienteCobranca = {
+  id: string;
+  provider: string;
+  provider_customer_id: string;
+  status: string;
+};
+
 type ContaPlano = {
   current: PeriodoPlano | null;
   history: PeriodoPlano[];
   catalog: CatalogoPlano[];
+  billing_customer: ClienteCobranca | null;
   support: {
     read_access_after_cancel: boolean;
     export_included: boolean;
@@ -1637,6 +1645,8 @@ function App() {
   const [sessao, setSessao] = useState<Sessao | null | 'verificando'>('verificando');
   const [contaPlano, setContaPlano] = useState<ContaPlano | null>(null);
   const [contaPlanoErro, setContaPlanoErro] = useState(false);
+  const [cobrancaOcupada, setCobrancaOcupada] = useState(false);
+  const [erroCobranca, setErroCobranca] = useState('');
   const [conviteTrial, setConviteTrial] = useState('');
   const [conviteTrialOcupado, setConviteTrialOcupado] = useState(false);
   const [erroConviteTrial, setErroConviteTrial] = useState('');
@@ -1883,6 +1893,20 @@ function App() {
   );
   const objetivosEmDecisao = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state) && !decisoesHumanas.some((decisao) => decisao.goal_id === objetivo.id && ['pending', 'deferred'].includes(decisao.status)));
   const criterioVisivel = objetivoForm.success_condition.trim() && objetivoForm.title.trim() && objetivoForm.request_text.trim() && objetivoForm.expected_outcome.trim() && projetoAtivo;
+
+  async function associarCobrancaTeste() {
+    setErroCobranca('');
+    setCobrancaOcupada(true);
+    try {
+      await api('/v1/account/billing-customer', mutacao('POST', {}));
+      setContaPlano(await api<ContaPlano>('/v1/account/plan'));
+      setContaPlanoErro(false);
+    } catch {
+      setErroCobranca('Não foi possível associar a cobrança de teste; apenas o dono do espaço pode executar esta ação.');
+    } finally {
+      setCobrancaOcupada(false);
+    }
+  }
 
   async function ativarConviteTrial(event: React.FormEvent) {
     event.preventDefault();
@@ -2425,6 +2449,14 @@ function App() {
                 {contaPlano && (
                   <>
                     <p>Histórico: {contaPlano.history.length} período(s) preservado(s); exportação incluída: {contaPlano.support.export_included ? 'sim' : 'não'}.</p>
+                    {contaPlano.billing_customer ? (
+                      <p>Cobrança de teste associada: {contaPlano.billing_customer.provider} · cliente {contaPlano.billing_customer.provider_customer_id.slice(0, 14)}… · sem cartão armazenado.</p>
+                    ) : (
+                      <div className="card-actions">
+                        <button type="button" disabled={cobrancaOcupada} onClick={associarCobrancaTeste}>{cobrancaOcupada ? 'Associando…' : 'Associar cobrança de teste'}</button>
+                        {erroCobranca && <p className="erro" role="alert">{erroCobranca}</p>}
+                      </div>
+                    )}
                     {contaPlano.history.slice(0, 3).map((periodo) => (
                       <p key={`${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {rotuloEstadoPlano(periodo.access_state)}.</small></p>
                     ))}

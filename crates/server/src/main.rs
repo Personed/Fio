@@ -320,6 +320,12 @@ async fn openapi() -> Json<serde_json::Value> {
                     "responses": { "200": { "description": "Assinatura e catálogo" }, "401": { "description": "Sessão inválida" } }
                 }
             },
+            "/v1/account/billing-customer": {
+                "post": {
+                    "summary": "Associa cliente de cobrança de teste ao espaço com unicidade e sem cartão",
+                    "responses": { "201": { "description": "Cliente criado" }, "200": { "description": "Cliente existente reconciliado" }, "403": { "description": "CSRF ou usuário sem ser dono" } }
+                }
+            },
             "/v1/account/trial-invitations/accept": {
                 "post": {
                     "summary": "Consome convite trial controlado sem criar cobrança ou renovação automática",
@@ -541,6 +547,10 @@ fn app(state: AppState) -> Router {
         .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
         .route("/v1/account/plan", get(subscriptions::account_plan))
+        .route(
+            "/v1/account/billing-customer",
+            post(subscriptions::ensure_billing_customer),
+        )
         .route(
             "/v1/account/trial-invitations/accept",
             post(subscriptions::accept_trial_invitation),

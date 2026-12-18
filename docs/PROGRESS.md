@@ -176,14 +176,22 @@ Evidência: `just check`, `just test`, `just e2e` e `just test-kvm` passaram na 
 
 Limitações: o catálogo ainda não cobre eventos de entrega/fonte/cliente/executor; o admission control cobre vagas concorrentes de inferência, mas ainda não mede memória/categorias de microVM; notificações são internas, sem envio externo/consentimento de canal; fonte desatualizada é parcial e resumo semântico multi-projeto continua aberto. A issue #22 deve permanecer aberta.
 
+### F26 · [#27](https://github.com/Personed/Fio/issues/27) · PR [#93](https://github.com/Personed/Fio/pull/93)
+
+Implementado: camada inicial de armazenamento/apresentação de evidências por objetivo/revisão sem bytes volumosos no PostgreSQL. A migração aditiva `0029_evidence_storage.sql` cria manifestos, objetos e links com RLS forçada. O manifesto normaliza critério, repositórios, base, árvore, ambiente, digest/teste/resultado/saída, origem, relógio, retenção e asserções; metadados publicáveis passam por sanitização antes de persistir. Os bytes ficam em filesystem privado configurável, com classe `technical_original`/`client_media`, formato/MIME/digest/tamanho/quantidade/retenção limitados, texto/JSON de cliente reescrito, original técnico com segredo bloqueado e binário de cliente recusado até existir sanitização visual/áudio. Criação de manifesto/objeto é idempotente sob trava transacional, inclusive convergência concorrente e recuperação de intenção `pending`. Links curtos exigem sessão no mesmo espaço e token digest/expirável; leitura valida estado, validade e checksum, quarentena divergência e não serve bytes adulterados. O worker PostgreSQL `evidence_retention` expira logicamente, remove bytes e só então marca `deleted_at_unix`, com retry idempotente após falha temporária. A Conversa exibe manifestos, asserções, digest, retenção, estados, teste falho e indisponibilidade sem afirmar vídeo acessível.
+
+Evidência: `./scripts/test_evidence_storage.sh`, `just check`, `just test`, `just e2e` e `just test-kvm` passaram na árvore `45c6dd0` em PostgreSQL real e KVM real. A prova cobriu idempotência/concorrência, recuperação `pending`, sanitização de metadados e conteúdo, bloqueio de segredo/binário de cliente, limite de tamanho/quantidade, acesso cruzado negado, URL expirada, checksum divergente, quarentena, remoção física com retry e listagem expirada sem disponibilidade. Navegador real validou desktop/360 px após correção de grid/overflow e abertura de objeto sanitizado; evidências em `docs/evidence/f26/` com animação e capturas sintéticas. CI do PR #93 estava pendente no checkpoint.
+
+Limitações: não há geração/importação automática a partir de F17/F24, validação de prova de outra base/teste pulado no ciclo de revisão, projeção externa do cliente, replicação multi-nó/backup/restauração, superseding/importação ou sanitização binária de cliente. Links são internos ao espaço autenticado. A issue #27 deve permanecer aberta.
+
 ## CI da pilha
 
-No último estado observado, os PRs #66–#92 estavam abertos na pilha; o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#93 estavam abertos na pilha; o PR #92 passou no CI em `11e1a3a` (`verify`, job 154854490371); o PR #91 passou em `dbf4859` (`verify`, job 154838644801) e havia passado em `a0488fb`/`d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#92.
-2. Continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#93.
+2. Integrar a geração/importação de evidências F26 às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
 3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
@@ -201,7 +209,7 @@ No último estado observado, os PRs #66–#92 estavam abertos na pilha; o PR #92
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

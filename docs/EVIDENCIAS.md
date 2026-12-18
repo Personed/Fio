@@ -19,7 +19,7 @@ O manifesto vincula um objetivo a critério, repositórios, revisão base, revis
 
 A criação de link exige sessão e CSRF. A leitura exige sessão autenticada no mesmo espaço, token curto válido, objeto ativo, retenção vigente e checksum igual ao manifesto. A política RLS impede consulta cruzada mesmo quando UUID e token são conhecidos por outro espaço. A resposta usa `Cache-Control: private, no-store`. Divergência de checksum coloca o objeto em quarentena e não serve os bytes.
 
-O agendamento de retenção é persistido na mesma transação da intenção do objeto como trabalho durável `evidence_retention`. O worker expira `pending`, `active` e `quarantined`, remove o objeto do armazenamento e marca `deleted_at_unix`. A listagem também executa expiração preguiçosa como defesa adicional quando encontra objeto vencido. Não há processo ou conexão permanente por assinante; o worker é compartilhado e usa a fila PostgreSQL existente.
+O agendamento de retenção é persistido na mesma transação da intenção do objeto como trabalho durável `evidence_retention`. O worker primeiro expira `pending`, `active` e `quarantined`, depois remove os bytes e só então marca `deleted_at_unix`. Falha temporária de remoção volta para a fila e é repetida; arquivo já ausente é sucesso idempotente. A listagem também executa expiração lógica preguiçosa como defesa adicional quando encontra objeto vencido, sem marcar remoção física que não aconteceu. Não há processo ou conexão permanente por assinante; o worker é compartilhado e usa a fila PostgreSQL existente.
 
 ## Rotas
 

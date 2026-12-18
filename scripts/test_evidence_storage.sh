@@ -230,18 +230,35 @@ objects=[m for m in listing['manifests'] if m['id']==manifest_id][0]['objects']
 client_row=[row for row in objects if row['id']==client_object][0]
 assert client_row['state']=='quarantined' and not client_row['available']
 
-# Expiração remove o objeto do armazenamento e a listagem não alega disponibilidade.
+# Expiração remove o objeto do armazenamento; falha de remoção é repetida sem reexecutar efeito externo.
 technical_id=technical['id']
 technical_file=pathlib.Path('/tmp/fio-evidence-storage-test')/workspace/technical_id/(technical['sha256']+'.bin')
 assert technical_file.exists(), technical_file
-subprocess.run(['psql','-h','127.0.0.1','-U','fio_app','-d','fio_evidence_test','-v','ON_ERROR_STOP=1','-c',
-  f"BEGIN; SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '00000000-0000-0000-0000-000000000000', true); UPDATE evidence_objects SET expires_at_unix=1 WHERE workspace_id='{workspace}' AND id='{technical_id}'; UPDATE job_queue_index q SET run_at_unix=0 FROM jobs j WHERE q.workspace_id=j.workspace_id AND q.id=j.id AND j.kind='evidence_retention' AND j.payload->>'object_id'='{technical_id}'; COMMIT;"],
+technical_dir=technical_file.parent
+technical_dir.chmod(0o500)
+retention_sql=f"BEGIN; SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '00000000-0000-0000-0000-000000000000', true); UPDATE evidence_objects SET expires_at_unix=1 WHERE workspace_id='{workspace}' AND id='{technical_id}'; UPDATE job_queue_index q SET run_at_unix=0 FROM jobs j WHERE q.workspace_id=j.workspace_id AND q.id=j.id AND j.kind='evidence_retention' AND j.payload->>'object_id'='{technical_id}'; COMMIT;"
+subprocess.run(['psql','-h','127.0.0.1','-U','fio_app','-d','fio_evidence_test','-v','ON_ERROR_STOP=1','-c',retention_sql],
   env=dict(os.environ,PGPASSWORD='fio_app'),check=True,stdout=subprocess.DEVNULL)
 import time
+
+def scalar_sql(sql):
+    command=f"SELECT set_config('app.workspace_id', '{workspace}', false); {sql}"
+    output=subprocess.check_output(['psql','-h','127.0.0.1','-U','fio_app','-d','fio_evidence_test','-Atc',command],env=dict(os.environ,PGPASSWORD='fio_app')).decode().strip().splitlines()
+    return output[-1] if output else ''
+for _ in range(40):
+    if scalar_sql(f"SELECT state FROM evidence_objects WHERE workspace_id='{workspace}' AND id='{technical_id}'") == 'expired': break
+    time.sleep(0.25)
+time.sleep(0.8)
+assert technical_file.exists(), 'falha de permissão não foi preservada para retry'
+assert scalar_sql(f"SELECT COALESCE(deleted_at_unix::text,'null') FROM evidence_objects WHERE workspace_id='{workspace}' AND id='{technical_id}'") == 'null'
+technical_dir.chmod(0o700)
+subprocess.run(['psql','-h','127.0.0.1','-U','fio_app','-d','fio_evidence_test','-v','ON_ERROR_STOP=1','-c',
+  f"BEGIN; SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '00000000-0000-0000-0000-000000000000', true); UPDATE job_queue_index q SET run_at_unix=0, attempts=1 FROM jobs j WHERE q.workspace_id=j.workspace_id AND q.id=j.id AND j.kind='evidence_retention' AND j.payload->>'object_id'='{technical_id}'; COMMIT;"],
+  env=dict(os.environ,PGPASSWORD='fio_app'),check=True,stdout=subprocess.DEVNULL)
 for _ in range(40):
     if not technical_file.exists(): break
     time.sleep(0.25)
-assert not technical_file.exists(), 'worker durável não removeu o objeto expirado'
+assert not technical_file.exists(), 'worker durável não removeu o objeto expirado após retry'
 status,listing=req('GET',f'/v1/goals/{goal_id}/evidence-manifests',csrf_token=False); need(status,200,'listar expiração')
 objects=[m for m in listing['manifests'] if m['id']==manifest_id][0]['objects']
 technical_row=[row for row in objects if row['id']==technical_id][0]

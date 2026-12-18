@@ -354,9 +354,11 @@ fn object_path(config: &EvidenceConfig, storage_key: &str) -> PathBuf {
     path
 }
 
-async fn delete_storage_keys(config: &EvidenceConfig, keys: Vec<String>) {
-    for key in keys {
-        let _ = tokio::fs::remove_file(object_path(config, &key)).await;
+async fn delete_storage_key(config: &EvidenceConfig, key: &str) -> Result<(), std::io::Error> {
+    match tokio::fs::remove_file(object_path(config, key)).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -366,26 +368,19 @@ async fn expire_workspace_objects(
 ) -> Result<(), StatusCode> {
     let mut tx = begin_evidence_tx(state, auth).await?;
     let now = now_unix();
-    let rows = sqlx::query(
+    sqlx::query(
         "UPDATE evidence_objects
-         SET state = 'expired', deleted_at_unix = $3
-         WHERE workspace_id = $1 AND state IN ('pending','active','quarantined') AND expires_at_unix <= $2
-         RETURNING storage_key",
+         SET state = 'expired'
+         WHERE workspace_id = $1 AND state IN ('pending','active','quarantined') AND expires_at_unix <= $2",
     )
     .bind(auth.workspace_id)
     .bind(now)
-    .bind(now)
-    .fetch_all(&mut *tx)
+    .execute(&mut *tx)
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let keys = rows
-        .iter()
-        .map(|row| row.get::<String, _>("storage_key"))
-        .collect::<Vec<_>>();
     tx.commit()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    delete_storage_keys(&state.evidence, keys).await;
     Ok(())
 }
 
@@ -1071,7 +1066,7 @@ async fn process_retention_job(
     state: &AppState,
     workspace_id: Uuid,
     payload: serde_json::Value,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), String> {
     let Some(object_id) = payload
         .get("object_id")
         .and_then(|value| value.as_str())
@@ -1087,26 +1082,60 @@ async fn process_retention_job(
         return Ok(());
     };
     let now = now_unix();
-    let mut tx = state.db.pool().begin().await?;
-    set_context(&mut tx, workspace_id, user_id).await?;
+    let mut tx = state
+        .db
+        .pool()
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
+    set_context(&mut tx, workspace_id, user_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let row = sqlx::query(
         "UPDATE evidence_objects
-         SET state='expired', deleted_at_unix=$3
+         SET state='expired'
          WHERE workspace_id=$1 AND id=$2
-           AND expires_at_unix<=$3
-           AND state IN ('pending','active','quarantined')
+           AND (
+             (expires_at_unix<=$3 AND state IN ('pending','active','quarantined'))
+             OR (state='expired' AND deleted_at_unix IS NULL)
+           )
          RETURNING storage_key",
     )
     .bind(workspace_id)
     .bind(object_id)
     .bind(now)
     .fetch_optional(&mut *tx)
-    .await?;
+    .await
+    .map_err(|error| error.to_string())?;
     let key = row.map(|row| row.get::<String, _>("storage_key"));
-    tx.commit().await?;
-    if let Some(key) = key {
-        delete_storage_keys(&state.evidence, vec![key]).await;
-    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    let Some(key) = key else {
+        return Ok(());
+    };
+    delete_storage_key(&state.evidence, &key)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut tx = state
+        .db
+        .pool()
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
+    set_context(&mut tx, workspace_id, user_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    sqlx::query(
+        "UPDATE evidence_objects
+         SET deleted_at_unix=$3
+         WHERE workspace_id=$1 AND id=$2 AND state='expired' AND deleted_at_unix IS NULL",
+    )
+    .bind(workspace_id)
+    .bind(object_id)
+    .bind(now_unix())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
     Ok(())
 }
 

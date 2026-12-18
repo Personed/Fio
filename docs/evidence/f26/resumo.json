@@ -21,17 +21,17 @@
     "listagem marcou expirado sem alegar disponibilidade",
     "criação idempotente concorrente convergiu para um único objeto",
     "repetição após intenção pendente recuperou escrita e ativação sem duplicar objeto",
-    "limite de quantidade por manifesto retornou 409 no objeto excedente"
+    "limite de quantidade por manifesto retornou 409 no objeto excedente",
+    "falha temporária de remoção física foi preservada e vencida por retry durável"
   ],
   "backend_result": {
     "stage1": "ok",
-    "manifest_id": "737417a9-6007-4ec8-b468-3d6365ee8268",
-    "client_object": "3c60b7f7-dca0-4a17-bb38-76574f953dd6",
-    "technical_object": "da73db6a-c518-45a0-8fb7-5251d95b82be",
-    "failed_manifest": "97a450b6-00b7-4464-a2be-47d26f87b983",
+    "manifest_id": "94546f77-428c-4596-82cc-f6b15ea14cdf",
+    "client_object": "4537b5ba-955d-4b32-ba4b-0ece872a6190",
+    "technical_object": "6bbd632c-ec55-4308-bee0-111f7aa9f9d0",
+    "failed_manifest": "4a540eeb-d184-44ef-924c-7795408f8c8c",
     "sha256": "35683a5b8cc929c31b0d095e107280138b98eeb44d9bc7ff57e8f3838b12d20e",
-    "metadata_sanitized": true,
-    "unsafe_file_names_rejected": 2
+    "retention_delete_retry": true
   },
   "limitations": [
     "filesystem local do nó de controle, sem replicação multi-nó",

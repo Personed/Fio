@@ -66,6 +66,7 @@ type Instalacao = {
   external_id: string;
   account_login: string;
   access_state: string;
+  plan_state: 'included' | 'plan_limited';
   missing_permissions: string[];
   repositories: number;
 };
@@ -1641,6 +1642,9 @@ function App() {
   const [escolhaPlanoOcupada, setEscolhaPlanoOcupada] = useState('');
   const [erroEscolhaPlano, setErroEscolhaPlano] = useState<{ projectId: string; message: string } | null>(null);
   const [confirmarExclusaoPlano, setConfirmarExclusaoPlano] = useState('');
+  const [confirmarExclusaoIntegracao, setConfirmarExclusaoIntegracao] = useState('');
+  const [erroEscolhaIntegracao, setErroEscolhaIntegracao] = useState<{ installationId: string; message: string } | null>(null);
+  const integracaoIdempotencyRef = useRef<Record<string, string>>({});
   const planoIdempotencyRef = useRef<Record<string, string>>({});
   const projecaoCursorRef = useRef<Record<string, string>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
@@ -1841,6 +1845,16 @@ function App() {
     if (activeProjectId) localStorage.setItem('fio.projeto', activeProjectId);
   }, [activeProjectId]);
 
+  useEffect(() => {
+    if (!confirmarExclusaoIntegracao) return;
+    document.getElementById(`confirmar-remocao-integracao-${confirmarExclusaoIntegracao}`)?.focus();
+  }, [confirmarExclusaoIntegracao]);
+
+  useEffect(() => {
+    if (!confirmarExclusaoPlano) return;
+    document.getElementById(`confirmar-remocao-projeto-${confirmarExclusaoPlano}`)?.focus();
+  }, [confirmarExclusaoPlano]);
+
   const projetoAtivo = useMemo(
     () =>
       projetos.find((projeto) => projeto.id === activeProjectId && projeto.plan_state === 'included') ??
@@ -2040,6 +2054,36 @@ function App() {
     }
   }
 
+  async function escolherPlanoIntegracao(instalacao: Instalacao, include: boolean) {
+    setErroAcao('');
+    setErroEscolhaIntegracao(null);
+    const operacao = include ? 'include' : 'exclude';
+    const chaveLocal = `${instalacao.id}:${operacao}`;
+    if (!integracaoIdempotencyRef.current[chaveLocal]) integracaoIdempotencyRef.current[chaveLocal] = crypto.randomUUID();
+    setEscolhaPlanoOcupada(chaveLocal);
+    try {
+      await api(`/v1/integrations/github/installations/${instalacao.id}/plan`, mutacao('POST', {
+        idempotency_key: integracaoIdempotencyRef.current[chaveLocal],
+        include,
+        reason: 'escolha manual na área Projetos',
+      }));
+      delete integracaoIdempotencyRef.current[chaveLocal];
+      setConfirmarExclusaoIntegracao('');
+      await carregar(true);
+    } catch (error) {
+      let codigo = '';
+      try { codigo = JSON.parse((error as Error).message)?.error ?? ''; } catch { /* resposta não JSON */ }
+      setErroEscolhaIntegracao({
+        installationId: instalacao.id,
+        message: codigo === 'integration_plan_capacity'
+          ? 'A franquia de integrações está cheia; remova explicitamente outra integração antes de incluir esta.'
+          : 'A escolha da integração não foi aplicada; confira estado, permissão e idempotência.',
+      });
+    } finally {
+      setEscolhaPlanoOcupada('');
+    }
+  }
+
   async function escolherPlanoProjeto(projeto: Projeto, include: boolean) {
     setErroAcao('');
     setErroEscolhaPlano(null);
@@ -2068,7 +2112,9 @@ function App() {
       }
       setErroEscolhaPlano({
         projectId: projeto.id,
-        message: codigo === 'project_plan_capacity'
+        message: codigo === 'integration_plan_limited'
+          ? 'A integração deste projeto está fora da franquia; inclua a integração antes do projeto.'
+          : codigo === 'project_plan_capacity'
           ? 'A franquia de projetos está cheia; remova explicitamente outro projeto antes de incluir este.'
           : 'A escolha de franquia não foi aplicada; o projeto pode estar arquivado ou a chave pode ter sido usada em outra operação.',
       });
@@ -2473,6 +2519,30 @@ function App() {
               <p>Status, origem, próximo passo e fatos preservados. Dados revogados permanecem marcados como obsoletos no servidor.</p>
               <SecaoPrioridadeObjetivos priorizacao={priorizacao} />
               <div className="cards">
+                {instalacoes.map((instalacao) => (
+                  <article className="card" key={`instalacao-${instalacao.id}`}>
+                    <header><h3>Instalação {instalacao.external_id}</h3><span>{instalacao.access_state} · {instalacao.plan_state === 'plan_limited' ? 'fora da franquia' : 'incluída no plano'}</span></header>
+                    <dl>
+                      <div><dt>Conta</dt><dd>{instalacao.account_login || 'não informada'}</dd></div>
+                      <div><dt>Repositórios concedidos</dt><dd>{instalacao.repositories}</dd></div>
+                      <div><dt>Franquia</dt><dd>{instalacao.plan_state === 'plan_limited' ? 'excedente; projetos desta origem não podem ser incluídos' : 'dentro do limite de integrações'}</dd></div>
+                    </dl>
+                    {erroEscolhaIntegracao?.installationId === instalacao.id && <p className="erro" role="alert">{erroEscolhaIntegracao.message}</p>}
+                    <div className="card-actions">
+                      {instalacao.plan_state === 'included' ? (
+                        confirmarExclusaoIntegracao === instalacao.id ? (
+                          <>
+                            <span>Remover a integração também impede novos objetivos nos projetos dependentes.</span>
+                            <button id={`confirmar-remocao-integracao-${instalacao.id}`} type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => escolherPlanoIntegracao(instalacao, false)}>{escolhaPlanoOcupada === `${instalacao.id}:exclude` ? 'Removendo…' : 'Confirmar remoção'}</button>
+                            <button type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => setConfirmarExclusaoIntegracao('')}>Cancelar</button>
+                          </>
+                        ) : <button type="button" disabled={escolhaPlanoOcupada !== '' || instalacao.access_state !== 'active'} onClick={() => setConfirmarExclusaoIntegracao(instalacao.id)}>Remover da franquia</button>
+                      ) : (
+                        <button type="button" disabled={escolhaPlanoOcupada !== '' || instalacao.access_state !== 'active'} onClick={() => escolherPlanoIntegracao(instalacao, true)}>{escolhaPlanoOcupada === `${instalacao.id}:include` ? 'Incluindo…' : 'Incluir na franquia'}</button>
+                      )}
+                    </div>
+                  </article>
+                ))}
                 {projetos.length === 0 && <div className="empty"><strong>Nenhum projeto vinculado.</strong><span>Conecte uma instalação e conceda um repositório para começar.</span></div>}
                 {projetos.map((projeto) => {
                   const resumo = resumos[projeto.id]?.evaluation;
@@ -2496,7 +2566,7 @@ function App() {
                             {confirmarExclusaoPlano === projeto.id ? (
                               <>
                                 <span>Remover este projeto libera uma vaga, mas novos objetivos nele ficam bloqueados.</span>
-                                <button type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => escolherPlanoProjeto(projeto, false)}>
+                                <button id={`confirmar-remocao-projeto-${projeto.id}`} type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => escolherPlanoProjeto(projeto, false)}>
                                   {escolhaPlanoOcupada === `${projeto.id}:exclude` ? 'Removendo…' : 'Confirmar remoção'}
                                 </button>
                                 <button type="button" disabled={escolhaPlanoOcupada !== ''} onClick={() => setConfirmarExclusaoPlano('')}>Cancelar</button>

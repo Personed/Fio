@@ -48,3 +48,7 @@ Limitações explícitas:
 ## Franquia de retenção de mídia
 
 `../f26/resultado-backend.json` passa a incluir `retention_limit_error=plan_media_retention_exceeded`: em trial com franquia de 3 dias, manifesto novo pedindo 4 dias é recusado antes de persistir; manifesto de 1 dia e a expiração durável existente continuam funcionando. A prova V29 usa 3 dias no mesmo teto trial.
+
+## Franquia explícita de integrações
+
+`integration-franchise.json` registra classificação de excedente, `integration_plan_capacity` e disputa simultânea `[200,409]`. `integration-franchise-browser.json` registra navegador real com erro local, confirmação, degradação de dependentes, não promoção, reload, desktop e 360 px. `integration-franchise-focus-retest.json` registra a correção de foco por teclado em integração e projeto.

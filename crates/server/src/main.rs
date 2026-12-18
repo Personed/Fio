@@ -161,6 +161,12 @@ async fn openapi() -> Json<serde_json::Value> {
                     "responses": { "200": { "description": "Sincronização concluída" }, "401": { "description": "Sessão inválida" }, "403": { "description": "CSRF inválido" }, "409": { "description": "Instalação suspensa ou revogada" } }
                 }
             },
+            "/v1/integrations/github/installations/{installation_id}/plan": {
+                "post": {
+                    "summary": "Escolhe explicitamente integração incluída na franquia sem promover projetos automaticamente",
+                    "responses": { "200": { "description": "Escolha aplicada ou repetida" }, "401": { "description": "Sessão inválida" }, "403": { "description": "CSRF inválido" }, "404": { "description": "Instalação ausente" }, "409": { "description": "Franquia ocupada ou conflito de idempotência" } }
+                }
+            },
             "/v1/webhooks/github": {
                 "post": {
                     "summary": "Persiste eventos assinados antes de processá-los pela fila durável",
@@ -395,6 +401,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/integrations/github/installations/{installation_id}/sync",
             post(integrations::sync_installation),
+        )
+        .route(
+            "/v1/integrations/github/installations/{installation_id}/plan",
+            post(integrations::select_integration_plan),
         )
         .route("/v1/webhooks/github", post(integrations::webhook))
         .route(

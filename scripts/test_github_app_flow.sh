@@ -137,6 +137,17 @@ installation_id=$(json_eval 'data[0]["id"]')
 [[ "$(json_eval 'data[0]["repositories"]')" == "1" ]]
 [[ "$(json_eval 'data[0]["missing_permissions"]')" == "[]" ]]
 
+curl -sS -D /tmp/fio-github-headers -o /dev/null \
+  -H "Cookie: $owner_cookies" \
+  "$base/v1/integrations/github/install/start?return_to=/projetos&test_installation_id=987002"
+second_location=$(extract_header location)
+curl -sS -o /dev/null -H "Cookie: $owner_cookies" "$base$second_location"
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/integrations/github/installations"
+[[ "$(json_eval 'len(data)')" == "2" ]]
+second_state=$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["plan_state"] for row in data if row["external_id"]=="987002"))')
+[[ "$second_state" == "plan_limited" ]]
+[[ "$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["plan_state"] for row in data if row["external_id"]=="987001"))')" == "included" ]]
+
 expect_status 200 \
   -H "Cookie: $owner_cookies" \
   "$base/v1/integrations/github/installations/$installation_id/repositories"
@@ -464,6 +475,81 @@ assert all(fact['obsolete'] for fact in data['facts'])
 assert data['evaluation']['open_pull_requests'] == 0
 PY3
 
+# Franquia de integrações: inclusão é explícita, capacidade ocupa uma vez e
+# exclusão não promove outra integração automaticamente.
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/integrations/github/installations"
+second_installation=$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["id"] for row in data if row["external_id"]=="987002"))')
+[[ "$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["plan_state"] for row in data if row["external_id"]=="987002"))')" == "plan_limited" ]]
+expect_status 200 -X POST -H "Cookie: $owner_cookies" -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data '{"include":true,"idempotency_key":"integration-choice-second","reason":"teste de franquia"}' \
+  "$base/v1/integrations/github/installations/$second_installation/plan"
+[[ "$(json_eval 'data["plan_state"]')" == "included" ]]
+curl -sS -D /tmp/fio-github-headers -o /dev/null -H "Cookie: $owner_cookies" \
+  "$base/v1/integrations/github/install/start?return_to=/projetos&test_installation_id=987003"
+third_location=$(extract_header location)
+curl -sS -o /dev/null -H "Cookie: $owner_cookies" "$base$third_location"
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/integrations/github/installations"
+third_installation=$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["id"] for row in data if row["external_id"]=="987003"))')
+[[ "$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["plan_state"] for row in data if row["external_id"]=="987003"))')" == "plan_limited" ]]
+expect_status 409 -X POST -H "Cookie: $owner_cookies" -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data '{"include":true,"idempotency_key":"integration-choice-third-denied","reason":"capacidade ocupada"}' \
+  "$base/v1/integrations/github/installations/$third_installation/plan"
+[[ "$(json_eval 'data["error"]')" == "integration_plan_capacity" ]]
+expect_status 200 -X POST -H "Cookie: $owner_cookies" -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data '{"include":false,"idempotency_key":"integration-choice-second-out","reason":"substituir integração"}' \
+  "$base/v1/integrations/github/installations/$second_installation/plan"
+expect_status 200 -X POST -H "Cookie: $owner_cookies" -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data '{"include":true,"idempotency_key":"integration-choice-third-in","reason":"substituir integração"}' \
+  "$base/v1/integrations/github/installations/$third_installation/plan"
+[[ "$(json_eval 'data["plan_state"]')" == "included" ]]
+expect_status 200 -X POST -H "Cookie: $owner_cookies" -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data '{"include":true,"idempotency_key":"integration-choice-third-in","reason":"substituir integração"}' \
+  "$base/v1/integrations/github/installations/$third_installation/plan"
+[[ "$(json_eval 'data["idempotent_replay"]')" == "True" ]]
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/integrations/github/installations"
+[[ "$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["plan_state"] for row in data if row["external_id"]=="987002"))')" == "plan_limited" ]]
+
+# Libera a vaga antes da disputa para produzir exatamente um vencedor.
+expect_status 200 -X POST -H "Cookie: $owner_cookies" -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data '{"include":false,"idempotency_key":"integration-choice-third-out-race","reason":"preparar disputa"}' \
+  "$base/v1/integrations/github/installations/$third_installation/plan"
+
+# Duas inclusões simultâneas disputam uma única vaga; o lock do servidor
+# precisa produzir exatamente uma inclusão e uma capacidade 409.
+curl -sS -D /tmp/fio-github-headers -o /dev/null -H "Cookie: $owner_cookies" \
+  "$base/v1/integrations/github/install/start?return_to=/projetos&test_installation_id=987004"
+fourth_location=$(extract_header location)
+curl -sS -o /dev/null -H "Cookie: $owner_cookies" "$base$fourth_location"
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/integrations/github/installations"
+fourth_installation=$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["id"] for row in data if row["external_id"]=="987004"))')
+# A quarta conexão pode ocupar a vaga livre; removê-la explicitamente deixa
+# duas integrações excedentes para disputar a vaga sem alterar dados externos.
+[[ "$(python3 -c 'import json; data=json.load(open("/tmp/fio-github-body")); print(next(row["plan_state"] for row in data if row["external_id"]=="987004"))')" == "included" ]]
+expect_status 200 -X POST -H "Cookie: $owner_cookies" -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data '{"include":false,"idempotency_key":"integration-choice-fourth-out-race","reason":"preparar disputa"}' \
+  "$base/v1/integrations/github/installations/$fourth_installation/plan"
+export FIO_RACE_BASE="$base" FIO_RACE_COOKIES="$owner_cookies" FIO_RACE_CSRF="$owner_csrf" FIO_RACE_SECOND="$second_installation" FIO_RACE_FOURTH="$fourth_installation"
+python3 - <<'PYR'
+import concurrent.futures,http.client,json,os
+base=os.environ['FIO_RACE_BASE']; cookies=os.environ['FIO_RACE_COOKIES']; csrf=os.environ['FIO_RACE_CSRF']
+ids=[os.environ['FIO_RACE_SECOND'],os.environ['FIO_RACE_FOURTH']]
+def include(item):
+    installation,key_suffix=item
+    conn=http.client.HTTPConnection('127.0.0.1:4102')
+    body=json.dumps({'include':True,'idempotency_key':'integration-race-'+key_suffix,'reason':'disputa de franquia'})
+    conn.request('POST',f'/v1/integrations/github/installations/{installation}/plan',body=body,headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':csrf})
+    response=conn.getresponse(); payload=response.read().decode(); conn.close()
+    try: parsed=json.loads(payload)
+    except json.JSONDecodeError: parsed={}
+    return response.status,parsed
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    results=list(pool.map(include,zip(ids,['second','fourth'])))
+statuses=sorted(row[0] for row in results)
+if statuses != [200,409]: raise SystemExit(f'disputa de integrações divergiu: {results}')
+if not any(row[0]==409 and row[1].get('error')=='integration_plan_capacity' for row in results): raise SystemExit(f'perdedor sem capacidade explícita: {results}')
+print('integration_race_statuses='+json.dumps(statuses))
+PYR
+
 login test-github-user-other
 # Uma instalação sem os escopos mínimos expõe a matriz e as permissões ausentes sem pedir escrita.
 curl -sS -D /tmp/fio-github-headers -o /dev/null \
@@ -489,4 +575,7 @@ expect_status 404 \
   -H "Cookie: $other_cookies" \
   "$base/v1/projects/$project_id/facts/summary"
 
+cat > /tmp/fio-github-flow-result.json <<EOF
+{"second_integration_initial_state":"$second_state","integration_capacity_error":"integration_plan_capacity","integration_idempotent_replay":true,"third_integration_selection_reached_included":true,"integration_race_statuses":[200,409]}
+EOF
 echo "fluxo GitHub App validado: estado único, concessão mínima, sincronização, renomeação, remoção, suspensão, revogação e isolamento de espaços"

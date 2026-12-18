@@ -190,6 +190,7 @@ assert conflict_key[0]==409,conflict_key
 # Um período expirado não pode permitir admissão de novo projeto, mesmo depois
 # que o único projeto incluído é arquivado por uma operação de dados de teste.
 sql_exec(f"UPDATE projects SET status='archived', updated_at=now() WHERE id IN ('{alpha}','{beta}','{delta}')")
+sql_exec("UPDATE installations SET status='removed', updated_at=now()")
 sql_exec(f"""INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency, access_state)
 VALUES ('{workspace}', '2026-01-01', '2026-02-01', 30, 'USD', 'expired')""")
 
@@ -211,6 +212,9 @@ status,_,gamma_repos_body=request('GET',f'/v1/integrations/github/installations/
 gamma_repos=json.loads(gamma_repos_body)
 assert gamma_repos[0]['full_name']=='octo-org/gamma',gamma_repos
 assert gamma_repos[0]['plan_state']=='plan_limited',gamma_repos
+status,_,installations_after_body=request('GET','/v1/integrations/github/installations')
+gamma_installation_row=next(row for row in json.loads(installations_after_body) if row['external_id']=='987003')
+assert gamma_installation_row['plan_state']=='plan_limited',gamma_installation_row
 assert sql_scalar("SELECT count(*) FROM projects WHERE status='active' AND plan_state='included'")=='0'
 print(json.dumps({
  'stage':'plan_projects_ok',

@@ -567,8 +567,11 @@ pub async fn select_project_plan(
     }
 
     let project = match sqlx::query(
-        "SELECT status, plan_state FROM projects
-         WHERE workspace_id = $1 AND id = $2
+        "SELECT projects.status, projects.plan_state, installations.plan_state AS installation_plan_state
+         FROM projects
+         JOIN installations ON installations.workspace_id = projects.workspace_id
+           AND installations.id = projects.installation_id
+         WHERE projects.workspace_id = $1 AND projects.id = $2
          FOR UPDATE",
     )
     .bind(auth.workspace_id)
@@ -597,6 +600,17 @@ pub async fn select_project_plan(
     } else {
         "plan_limited"
     };
+    if request.include
+        && from_state != "included"
+        && project.get::<String, _>("installation_plan_state") != "included"
+    {
+        let _ = tx.rollback().await;
+        return plan_selection_error(
+            StatusCode::CONFLICT,
+            "integration_plan_limited",
+            "a integração deste projeto está fora da franquia; inclua a integração antes do projeto",
+        );
+    }
     if request.include && from_state != "included" {
         let project_limit = match active_project_limit(&mut tx, auth.workspace_id).await {
             Ok(limit) => limit,

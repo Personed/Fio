@@ -66,6 +66,16 @@ api_other_get() {
   local path="$1" out="$2"
   curl -sS -o "$out" -w '%{http_code}' -H "Cookie: fio_session=$other_session" "$base$path"
 }
+post_webhook() {
+  local delivery="$1" event="$2" payload="$3" status
+  status=$(curl -sS -o /tmp/fio-routine-webhook-response -w '%{http_code}' -X POST \
+    -H 'content-type: application/json' \
+    -H "x-github-delivery: $delivery" \
+    -H "x-github-event: $event" \
+    --data "$payload" \
+    "$base/v1/webhooks/github")
+  [[ "$status" == "202" ]]
+}
 db_at_workspace() {
   PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_agent_routine_test -v ON_ERROR_STOP=1 -Atc \
     "SELECT set_config('app.workspace_id', '$workspace', false), set_config('app.user_id', '$user', false); $1" | tail -1
@@ -132,6 +142,41 @@ print(json.dumps({
  'wait_condition':{'type':'event','event':'third-party-review'},
  'criteria':[{'key':'rotina','description':'critério sintético de rotina','required':True,'expected_proof':{'kind':'check'},'review_policy':'standard'}]
 }))
+PY
+  local status
+  status=$(api POST "/v1/goals" "$(cat /tmp/fio-routine-goal-payload.json)" "$outfile")
+  [[ "$status" == "201" ]]
+}
+create_client_goal() {
+  local outfile="$1" idem="$2" title="$3" project="$4" client="$5" recipient="$6"
+  python3 - "$idem" "$title" "$project" "$client" "$recipient" <<'PY' >/tmp/fio-routine-goal-payload.json
+import json,sys
+print(json.dumps({
+ 'idempotency_key':sys.argv[1], 'title':sys.argv[2], 'action':'comunicar retorno sintético',
+ 'success_condition':'decisão de envio registrada sem envio externo', 'project_id':sys.argv[3],
+ 'priority':42, 'budget_amount':5, 'budget_currency':'USD',
+ 'request_text':'Cliente pediu retorno sobre a rotina sintética.','expected_outcome':'Resposta de teste preparada sem envio externo.','request_origin':'manual_paste',
+ 'clients':[{'client_id':sys.argv[4],'recipient_id':sys.argv[5],'role':'primary'}],
+ 'criteria':[{'key':'envio','description':'retorno de teste preparado','required':True,'expected_proof':{'kind':'message'},'review_policy':'standard'}]
+}))
+PY
+  local status
+  status=$(api POST "/v1/goals" "$(cat /tmp/fio-routine-goal-payload.json)" "$outfile")
+  [[ "$status" == "201" ]]
+}
+create_dependency_goal() {
+  local outfile="$1" idem="$2" title="$3" project="$4" criterion="$5" wait_json="$6"
+  python3 - "$idem" "$title" "$project" "$criterion" "$wait_json" <<'PY' >/tmp/fio-routine-goal-payload.json
+import json,sys
+payload={
+ 'idempotency_key':sys.argv[1], 'title':sys.argv[2], 'action':'acompanhar dependência sintética',
+ 'success_condition':'retomar somente quando a prova compatível chegar', 'project_id':sys.argv[3],
+ 'priority':43, 'budget_amount':5, 'budget_currency':'USD',
+ 'criteria':[{'key':sys.argv[4],'description':'critério sintético de dependência','required':True,'expected_proof':{'kind':'check'},'review_policy':'standard'}]
+}
+wait=json.loads(sys.argv[5])
+if wait: payload['wait_condition']=wait
+print(json.dumps(payload))
 PY
   local status
   status=$(api POST "/v1/goals" "$(cat /tmp/fio-routine-goal-payload.json)" "$outfile")
@@ -411,6 +456,92 @@ for attempt in $(seq 1 60); do
 done
 [[ "$waiting_rest" == "1" ]]
 
+status=$(api POST /v1/agent-routines '{"routine_key":"evento-decisao","kind":"project_summary","schedule_kind":"event","event_key":"decision_requested","timezone":"UTC"}' /tmp/fio-routine-decision-event-created.json)
+[[ "$status" == "201" ]]
+decision_event_routine_id=$(json_field /tmp/fio-routine-decision-event-created.json id)
+[[ "$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$decision_event_routine_id'")" == "0" ]]
+client_payload=$(python3 - <<'PY'
+import json
+print(json.dumps({'idempotency_key':'cliente-evento-decisao','external_ref':'cliente-evento-decisao','display_name':'Cliente Evento Decisão','contact_name':'Contato Evento','contact_email':'contato.evento@example.test'}))
+PY
+)
+status=$(api POST /v1/clients "$client_payload" /tmp/fio-routine-client.json)
+[[ "$status" == "201" ]]
+send_client=$(json_field /tmp/fio-routine-client.json id)
+send_recipient=$(json_field /tmp/fio-routine-client.json contact.id)
+create_client_goal /tmp/fio-routine-send-goal.json rotina-envio-evento 'Avisar cliente sobre rotina' "$project_a" "$send_client" "$send_recipient"
+send_goal=$(json_field /tmp/fio-routine-send-goal.json id)
+send_payload=$(python3 - "$project_a" "$send_client" "$send_recipient" <<'PY'
+import json,sys
+print(json.dumps({
+ 'idempotency_key':'envio-evento-decisao','project_id':sys.argv[1],'client_id':sys.argv[2],'recipient_id':sys.argv[3],
+ 'purpose':'delivery_update','exact_text':'Rotina de teste preparada. Nenhuma ação externa será enviada.',
+ 'media':[{'kind':'file','label':'captura sintética','digest':'c'*64,'source_key':'arquivo-evento'}]
+}))
+PY
+)
+status=$(api POST "/v1/goals/$send_goal/send-decisions" "$send_payload" /tmp/fio-routine-send-decision.json)
+[[ "$status" == "201" ]]
+for attempt in $(seq 1 60); do
+  decision_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$decision_event_routine_id' AND payload->>'event_key'='decision_requested'")
+  [[ "$decision_jobs" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$decision_jobs" == "1" ]]
+for attempt in $(seq 1 60); do
+  decision_rest=$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$decision_event_routine_id' AND current_job_id IS NULL AND next_run_at IS NULL AND cursor->'last_run'->>'event_key'='decision_requested'")
+  [[ "$decision_rest" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$decision_rest" == "1" ]]
+status=$(api POST "/v1/goals/$send_goal/send-decisions" "$send_payload" /tmp/fio-routine-send-decision-repeat.json)
+[[ "$status" == "200" ]]
+sleep 0.5
+[[ "$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$decision_event_routine_id' AND payload->>'event_key'='decision_requested'")" == "1" ]]
+
+status=$(api POST /v1/agent-routines '{"routine_key":"evento-dependencia","kind":"project_summary","schedule_kind":"event","event_key":"dependency_released","timezone":"UTC"}' /tmp/fio-routine-dependency-event-created.json)
+[[ "$status" == "201" ]]
+dependency_event_routine_id=$(json_field /tmp/fio-routine-dependency-event-created.json id)
+[[ "$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$dependency_event_routine_id'")" == "0" ]]
+predecessor_wait=$(python3 - "$project_a" <<'PY'
+import json,sys
+print(json.dumps({'type':'event','event':'github.check_run','project_id':sys.argv[1],'check_name':'routine-dep-tests','sha':'dep-sha-1','criterion_key':'correcao'}))
+PY
+)
+create_dependency_goal /tmp/fio-routine-dep-predecessor.json rotina-dep-origem 'Origem com correção comprovada' "$project_a" correcao "$predecessor_wait"
+dep_predecessor=$(json_field /tmp/fio-routine-dep-predecessor.json id)
+dependent_wait=$(python3 - "$dep_predecessor" <<'PY'
+import json,sys
+print(json.dumps({'type':'event','event':'goal_dependency','predecessor_goal_id':sys.argv[1],'criterion_key':'correcao'}))
+PY
+)
+create_dependency_goal /tmp/fio-routine-dep-dependent.json rotina-dep-dependente 'Entrega aguardando correção' "$project_b" entrega "$dependent_wait"
+dep_dependent=$(json_field /tmp/fio-routine-dep-dependent.json id)
+db_at_workspace "INSERT INTO dependencies (workspace_id, predecessor_goal_id, dependent_goal_id, criterion_key, expected_revision, fact_scope, created_by_user_id) VALUES ('$workspace','$dep_predecessor','$dep_dependent','correcao',1,'{\"signal_types\":[\"github.check_run\"],\"project_ids\":[\"$project_a\"]}','$user');" >/dev/null
+dependency_payload='{"action":"completed","installation":{"id":992001},"repository":{"id":9201,"name":"alpha","full_name":"octo-org/alpha","default_branch":"main"},"check_run":{"name":"routine-dep-tests","status":"completed","conclusion":"success","head_sha":"dep-sha-1","updated_at":"2026-01-03T00:10:00Z","details_url":"https://example.test/checks/rotina"}}'
+post_webhook routine-dependency-release check_run "$dependency_payload"
+for attempt in $(seq 1 60); do
+  dep_state=$(db_at_workspace "SELECT state || ':' || version FROM goals WHERE id='$dep_dependent'")
+  [[ "$dep_state" == "ready:2" ]] && break
+  sleep 0.2
+done
+[[ "$dep_state" == "ready:2" ]]
+for attempt in $(seq 1 60); do
+  dependency_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$dependency_event_routine_id' AND payload->>'event_key'='dependency_released'")
+  [[ "$dependency_jobs" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$dependency_jobs" == "1" ]]
+for attempt in $(seq 1 60); do
+  dependency_rest=$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$dependency_event_routine_id' AND current_job_id IS NULL AND next_run_at IS NULL AND cursor->'last_run'->>'event_key'='dependency_released'")
+  [[ "$dependency_rest" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$dependency_rest" == "1" ]]
+post_webhook routine-dependency-release-redelivery check_run "$dependency_payload"
+sleep 0.5
+[[ "$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$dependency_event_routine_id' AND payload->>'event_key'='dependency_released'")" == "1" ]]
+
 event_version=$(json_field /tmp/fio-routine-event-created.json version)
 # A versão avançou no processamento do primeiro evento; leia a versão atual antes de pausar.
 status=$(api_get /v1/agent-routines /tmp/fio-routine-event-list.json)
@@ -451,4 +582,4 @@ import json
 assert json.load(open('/tmp/fio-routine-other-routines.json'))['routines'] == []
 PY
 
-printf 'rotinas F21 validadas: ordenação por dependência/prioridade/prazo/idade com alternância entre projetos, enforcement do limite simultâneo na ativação, resumo determinístico, criação idempotente sob concorrência, risco de prazo, deduplicação por causa/revisão, zero inferências, quietude, silêncio, pausa individual/total, reagendamento de fuso, mudança relevante, retomada após queda, rotinas por alteração/espera de objetivo com deduplicação/pausa/retomada e isolamento por espaço\n'
+printf 'rotinas F21 validadas: ordenação por dependência/prioridade/prazo/idade com alternância entre projetos, enforcement do limite simultâneo na ativação, resumo determinístico, criação idempotente sob concorrência, risco de prazo, deduplicação por causa/revisão, zero inferências, quietude, silêncio, pausa individual/total, reagendamento de fuso, mudança relevante, retomada após queda, rotinas por alteração/espera de objetivo, decisão solicitada e dependência liberada com deduplicação/pausa/retomada e isolamento por espaço\n'

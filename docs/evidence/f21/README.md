@@ -35,6 +35,7 @@ Os fixtures de plano usados para provar o limite simultâneo foram inseridos dir
 - `evento-local-sem-event-key.webp`: rotina local sem `event_key` indevida.
 - `evento-silenciada.webp`, `evento-mobile-360.webp`, `evento-mobile-dark.webp`, `evento-foco.webp`, `evento-xss-texto.webp`, `evento-*.json`, `evento-console.txt`: reteste de silêncio, mobile, tema, foco, injeção e console.
 - `evento-resposta-pos-correcao.json` e `evento-espera-resposta.json`: após o achado de higiene da UI, a criação por evento persiste `local_time=null` em vez do horário oculto; a rotina de espera também fica sem job em repouso.
+- `evento-decisao-*.json` e `evento-dependencia-*.json`: cobertura do catálogo inicial completo; `decision_requested` reagiu à criação idempotente de decisão de envio sem repetir job na repetição, e `dependency_released` reagiu à prova GitHub sintética sem repetir efeito/job em redelivery distinto.
 - `evento-aguardando-pos-correcao.webp`, `evento-notificacao-pos-correcao.webp`, `evento-mobile-pos-correcao.webp`, `evento-higiene-*.txt`, `ui-evento-final-evidence.json`, `ui-evento-final.mp4` e `ui-evento-final-animado.webp`: reteste final em navegador real confirmando `local_time=null`, ausência de job inicial, reação ao objetivo e 360 px sem overflow.
 - `ui-evento.mp4` e `ui-evento-animado.webp`: gravação do reteste de rotinas por evento.
 

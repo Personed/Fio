@@ -1,0 +1,28 @@
+{
+  "checkout_trial_conversion_status": "created",
+  "trial_conversion_allowed_during_trial": true,
+  "trial_conversion_expiring_replaced": true,
+  "trial_conversion_busy_error": "checkout_in_progress",
+  "trial_conversion_source_changed_error": "trial_conversion_source_changed",
+  "trial_conversion_completed": true,
+  "trial_conversion_replay": true,
+  "trial_conversion_periods": [
+    "trial:trialing:2026-12-18:2026-12-25",
+    "solo:active:2026-12-25:2027-01-25"
+  ],
+  "trial_conversion_no_overlap": true,
+  "trial_conversion_overlap_rejected": true,
+  "trial_conversion_second_checkout_error": "checkout_existing_subscription",
+  "trial_conversion_terms_immutable": true,
+  "trial_conversion_duplicate_live_subscription_rejected": true,
+  "trial_conversion_future_initial": true,
+  "trial_conversion_after_trial_expiry_start": "2026-12-18",
+  "trial_conversion_after_trial_expiry_differs_from_copy": true,
+  "trial_conversion_after_trial_expiry_periods": [
+    "trial:trialing:2026-12-11:2026-12-18",
+    "pro:active:2026-12-18:2027-01-18"
+  ],
+  "regression_scope": "scripts/test_plan_catalog.sh no banco PostgreSQL real fio_plan_catalog_test",
+  "trial_conversion_design": "primeiro período pago inicia no fim da avaliação vigente ou na confirmação após expiração, sem prorrateio/sobreposição",
+  "trial_conversion_expiry_time_control": "relógio simulado no banco sintético movendo o período trial para trás; não é mutação permitida em produção"
+}

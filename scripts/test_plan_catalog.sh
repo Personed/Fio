@@ -24,10 +24,12 @@ target/debug/fio-server >/tmp/fio-plan-catalog-flow.log 2>&1 &
 server_pid=$!
 cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-for attempt in $(seq 1 100); do
-  curl -fsS "$base/health/ready" >/dev/null 2>&1 && break
+for attempt in $(seq 1 140); do
+  if curl -fsS "$base/health/ready" >/dev/null 2>&1 && grep -q 'migrações aplicadas' /tmp/fio-plan-catalog-flow.log 2>/dev/null; then
+    break
+  fi
   sleep 0.5
-  if [[ "$attempt" == 100 ]]; then cat /tmp/fio-plan-catalog-flow.log >&2; exit 1; fi
+  if [[ "$attempt" == 140 ]]; then cat /tmp/fio-plan-catalog-flow.log >&2; exit 1; fi
 done
 
 extract_header() { tr -d '\r' < /tmp/fio-plan-headers | sed -n "s/^$1: //p" | head -1; }
@@ -640,8 +642,10 @@ assert accepted['plan_key']=='trial' and accepted['period_days']==7,accepted
 assert accepted['idempotent_replay'] is False,accepted
 status,replay_invite=req('POST','/v1/account/trial-invitations/accept',{'token':invite_token})
 assert status==200 and replay_invite['idempotent_replay'] is True,(status,replay_invite)
-status,trial_checkout_denied=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-durante-trial','plan_key':'solo'})
-assert status==409 and trial_checkout_denied.get('error')=='checkout_existing_subscription',(status,trial_checkout_denied)
+status,trial_conversion_allowed=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-durante-trial','plan_key':'solo'})
+assert status==201 and trial_conversion_allowed['trial_conversion']['trial_period_end'],(status,trial_conversion_allowed)
+expire_owner_conversion=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE checkout_sessions SET status='expired', expires_at=now()-interval '1 second' WHERE workspace_id='{workspace}' AND id='{trial_conversion_allowed['id']}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expire_owner_conversion.returncode==0,expire_owner_conversion.stderr
 direct_invite=sql("INSERT INTO plan_activation_invites (id, token_hash, plan_key, catalog_version, period_days, expires_at_unix, created_by) VALUES ('abababab-abab-abab-abab-ababababab99', decode('00','hex'), 'trial', 1, 7, 1, 'bypass')",check=False)
 assert direct_invite.returncode!=0 and 'permission denied' in direct_invite.stderr,direct_invite.stderr
 
@@ -673,6 +677,97 @@ assert status==200 and winner_replay['idempotent_replay'] is True,(status,winner
 race_workspace=sql("SELECT consumed_workspace_id FROM plan_activation_invites WHERE id='abababab-abab-abab-abab-ababababab04'",user_name='fio_migrator',password='fio_migrator').stdout.strip().splitlines()[-1]
 race_count=sql(f"SELECT set_config('app.workspace_id', '{race_workspace}', false); SELECT count(*) FROM usage_periods WHERE provider_subscription_id='trial-invite:abababab-abab-abab-abab-ababababab04'")
 assert race_count.stdout.strip().splitlines()[-1]=='1',race_count.stdout
+
+# Conversão trial→pago: checkout expirado pode ser substituído; confirmação HMAC cria o primeiro período pago somente no fim da avaliação.
+def request_as_get(session,csrf_token,path):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('GET',path,headers={'cookie':f'fio_session={session}; fio_csrf={csrf_token}'})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+
+trial_state=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT provider_subscription_id || '|' || period_end::text FROM usage_periods WHERE workspace_id='{race_workspace}' AND plan_key='trial' ORDER BY period_start DESC LIMIT 1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert trial_state.returncode==0 and '|' in trial_state.stdout,trial_state.stderr
+trial_provider_id,trial_end=trial_state.stdout.strip().split('|',1)
+status,conversion_billing=request_as(winner_session,winner_csrf,'/v1/account/billing-customer',{})
+assert status in (200,201),(status,conversion_billing)
+status,conversion_expiring=request_as(winner_session,winner_csrf,'/v1/account/checkout-sessions',{'idempotency_key':'trial-conversion-expira','plan_key':'solo'})
+assert status==201 and conversion_expiring['trial_conversion']['trial_period_end']==trial_end,(status,conversion_expiring)
+status,conversion_busy=request_as(winner_session,winner_csrf,'/v1/account/checkout-sessions',{'idempotency_key':'trial-conversion-bloqueado','plan_key':'pro'})
+assert status==409 and conversion_busy.get('error')=='checkout_in_progress',(status,conversion_busy)
+expire_conversion=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE checkout_sessions SET expires_at=now()-interval '1 second' WHERE workspace_id='{race_workspace}' AND id='{conversion_expiring['id']}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expire_conversion.returncode==0,expire_conversion.stderr
+status,conversion_checkout=request_as(winner_session,winner_csrf,'/v1/account/checkout-sessions',{'idempotency_key':'trial-conversion-solo','plan_key':'solo'})
+assert status==201 and conversion_checkout['trial_conversion']['trial_period_end']==trial_end,(status,conversion_checkout)
+first_conversion_status=sql(f"SELECT set_config('app.workspace_id', '{race_workspace}', false); SELECT status FROM checkout_sessions WHERE workspace_id='{race_workspace}' AND id='{conversion_expiring['id']}'").stdout.strip().splitlines()[-1]
+assert first_conversion_status=='expired',first_conversion_status
+status,conversion_return=request_as(winner_session,winner_csrf,f"/v1/account/checkout-sessions/{conversion_checkout['id']}/return",{})
+assert status==200 and conversion_return['status']=='returned',(status,conversion_return)
+conversion_suspend=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{race_workspace}', true), set_config('app.user_id', '{user}', true); UPDATE usage_periods SET access_state='read_only' WHERE workspace_id='{race_workspace}' AND provider_subscription_id='{trial_provider_id}'; COMMIT;")
+assert conversion_suspend.returncode==0,conversion_suspend.stderr
+raw_conversion_changed,conversion_changed_signature=checkout_event('evt-trial-conversion-source-changed',conversion_checkout['provider_session_id'],amount=2900)
+status,conversion_source_changed=webhook_post(raw_conversion_changed,conversion_changed_signature)
+assert status==409 and conversion_source_changed.get('error')=='trial_conversion_source_changed',(status,conversion_source_changed)
+conversion_changed_period_count=sql(f"SELECT set_config('app.workspace_id', '{race_workspace}', false); SELECT count(*) FROM usage_periods WHERE workspace_id='{race_workspace}' AND plan_key='solo'").stdout.strip().splitlines()[-1]
+assert conversion_changed_period_count=='0',conversion_changed_period_count
+conversion_restore=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{race_workspace}', true), set_config('app.user_id', '{user}', true); UPDATE usage_periods SET access_state='trialing' WHERE workspace_id='{race_workspace}' AND provider_subscription_id='{trial_provider_id}'; COMMIT;")
+assert conversion_restore.returncode==0,conversion_restore.stderr
+raw_conversion,conversion_signature=checkout_event('evt-trial-conversion-solo',conversion_checkout['provider_session_id'],amount=2900)
+status,conversion_completed=webhook_post(raw_conversion,conversion_signature)
+assert status==200 and conversion_completed['trial_conversion'] is True and conversion_completed['subscription_replay'] is False,(status,conversion_completed)
+assert conversion_completed['trial_period_end']==trial_end and conversion_completed['paid_period_start']==trial_end,conversion_completed
+status,conversion_completed_replay=webhook_post(raw_conversion,conversion_signature)
+assert status==200 and conversion_completed_replay['subscription_replay'] is True,(status,conversion_completed_replay)
+conversion_periods=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{race_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert conversion_periods.returncode==0,conversion_periods.stderr
+conversion_lines=conversion_periods.stdout.strip().splitlines()
+assert len(conversion_lines)==2 and conversion_lines[0].startswith('trial:trialing:') and conversion_lines[1].startswith('solo:active:'),conversion_periods.stdout
+assert conversion_lines[0].rsplit(':',1)[1]==conversion_lines[1].split(':')[2],conversion_periods.stdout
+conversion_overlap_count=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods a JOIN usage_periods b ON a.workspace_id=b.workspace_id AND a.period_start<>b.period_start AND a.access_state IN ('trialing','active','read_only','suspended') AND b.access_state IN ('trialing','active','read_only','suspended') AND a.period_start < b.period_end AND a.period_end > b.period_start WHERE a.workspace_id='{race_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert conversion_overlap_count.returncode==0 and conversion_overlap_count.stdout.strip()=='0',conversion_overlap_count.stdout
+overlap_insert=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{race_workspace}', true), set_config('app.user_id', '{user}', true); INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency, access_state) VALUES ('{race_workspace}', CURRENT_DATE + 1, CURRENT_DATE + 2, 1, 'USD', 'active'); COMMIT;",check=False)
+assert overlap_insert.returncode!=0 and 'sobrepor' in overlap_insert.stderr,overlap_insert.stderr
+status,conversion_second_checkout=request_as(winner_session,winner_csrf,'/v1/account/checkout-sessions',{'idempotency_key':'trial-conversion-depois','plan_key':'pro'})
+assert status==409 and conversion_second_checkout.get('error')=='checkout_existing_subscription',(status,conversion_second_checkout)
+conversion_terms_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{race_workspace}', true), set_config('app.user_id', '{user}', true); UPDATE checkout_sessions SET conversion_trial_period_end=CURRENT_DATE + 1 WHERE workspace_id='{race_workspace}' AND id='{conversion_checkout['id']}'; COMMIT;",check=False)
+assert conversion_terms_update.returncode!=0 and 'imutáveis' in conversion_terms_update.stderr,conversion_terms_update.stderr
+duplicate_live_subscription=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{race_workspace}', true), set_config('app.user_id', '{user}', true); INSERT INTO billing_subscriptions (workspace_id,id,billing_customer_id,provider,provider_subscription_id,plan_key,catalog_version,amount_minor,currency,periodicity,status,created_checkout_session_id) VALUES ('{race_workspace}','bcbcbcbc-bcbc-bcbc-bcbc-bcbcbcbcbc01','{conversion_billing['id']}','test-local','sub_test_duplicate_conversion','solo',1,2900,'USD','monthly','active','{conversion_expiring['id']}'); COMMIT;",check=False)
+assert duplicate_live_subscription.returncode!=0 and 'billing_subscriptions_one_live_per_workspace_idx' in duplicate_live_subscription.stderr,duplicate_live_subscription.stderr
+status,conversion_account=request_as_get(winner_session,winner_csrf,'/v1/account/plan')
+assert status==200 and conversion_account['current']['plan_key']=='trial' and conversion_account['current']['access_state']=='trialing',(status,conversion_account.get('current'))
+assert conversion_account['billing_subscription']['plan_key']=='solo' and conversion_account['billing_subscription']['status']=='active',conversion_account.get('billing_subscription')
+conversion_future=conversion_account['history'][0]
+assert conversion_future['plan_key']=='solo' and conversion_future['scheduled'] is True and conversion_future['period_kind']=='initial',conversion_future
+
+# Se a avaliação terminar antes da confirmação, o pagamento confirmado inicia o plano pago na data da confirmação, sem reabrir a avaliação.
+loser_session,loser_csrf=(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF']) if winner_label=='a' else (os.environ['RACE_A_SESSION'],os.environ['RACE_A_CSRF'])
+expired_conversion_token='e'*64
+insert_invite('abababab-abab-abab-abab-ababababab05',expired_conversion_token,'conversao-expirada',"CAST(EXTRACT(EPOCH FROM now() + interval '1 day') AS bigint)")
+status,expired_trial_accepted=request_as(loser_session,loser_csrf,'/v1/account/trial-invitations/accept',{'token':expired_conversion_token})
+assert status==200 and expired_trial_accepted['plan_key']=='trial',(status,expired_trial_accepted)
+expired_conversion_workspace=sql("SELECT consumed_workspace_id FROM plan_activation_invites WHERE id='abababab-abab-abab-abab-ababababab05'",user_name='fio_migrator',password='fio_migrator').stdout.strip().splitlines()[-1]
+expired_trial_state=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT provider_subscription_id || '|' || period_end::text FROM usage_periods WHERE workspace_id='{expired_conversion_workspace}' AND plan_key='trial' ORDER BY period_start DESC LIMIT 1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expired_trial_state.returncode==0 and '|' in expired_trial_state.stdout,expired_trial_state.stderr
+expired_trial_provider_id,expired_trial_original_end=expired_trial_state.stdout.strip().split('|',1)
+status,expired_conversion_billing=request_as(loser_session,loser_csrf,'/v1/account/billing-customer',{})
+assert status in (200,201),(status,expired_conversion_billing)
+status,expired_conversion_checkout=request_as(loser_session,loser_csrf,'/v1/account/checkout-sessions',{'idempotency_key':'trial-conversion-apos-expirar','plan_key':'pro'})
+assert status==201 and expired_conversion_checkout['trial_conversion']['trial_period_end']==expired_trial_original_end,(status,expired_conversion_checkout)
+expire_trial_time=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE usage_periods SET period_start=CURRENT_DATE - 7, period_end=CURRENT_DATE WHERE workspace_id='{expired_conversion_workspace}' AND provider_subscription_id='{expired_trial_provider_id}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expire_trial_time.returncode==0,expire_trial_time.stderr
+raw_expired_conversion,expired_conversion_signature=checkout_event('evt-trial-conversion-expirada',expired_conversion_checkout['provider_session_id'],amount=9900)
+status,expired_conversion_completed=webhook_post(raw_expired_conversion,expired_conversion_signature)
+assert status==200 and expired_conversion_completed['trial_conversion'] is True,(status,expired_conversion_completed)
+current_date_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c','SELECT CURRENT_DATE::text'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert current_date_result.returncode==0,current_date_result.stderr
+current_date=current_date_result.stdout.strip()
+assert expired_conversion_completed['paid_period_start']==current_date and expired_conversion_completed['paid_period_start']!=expired_trial_original_end,expired_conversion_completed
+expired_conversion_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{expired_conversion_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expired_conversion_rows.returncode==0,expired_conversion_rows.stderr
+expired_conversion_lines=expired_conversion_rows.stdout.strip().splitlines()
+assert len(expired_conversion_lines)==2 and expired_conversion_lines[0].startswith('trial:trialing:') and expired_conversion_lines[1].startswith('pro:active:'+current_date+':'),expired_conversion_rows.stdout
+assert expired_conversion_lines[0].rsplit(':',1)[1]==current_date,expired_conversion_rows.stdout
 
 # Parâmetros do cliente tentando escolher Pro são ignorados; o contrato trial aplicado permanece.
 status,first=req('POST',path,first_payload); need(status,201,'primeira inferência trial')
@@ -827,7 +922,7 @@ print(json.dumps({
  'checkout_subscription_replay':second_delivery['subscription_replay'],
  'checkout_amount_mismatch_error':mismatch_event.get('error'),
  'checkout_existing_subscription_error':checkout_after_active.get('error'),
- 'checkout_trial_blocked_error':trial_checkout_denied.get('error'),
+ 'checkout_trial_conversion_status':trial_conversion_allowed['status'],
  'checkout_single_period_rows':period_lines,
  'payment_failure_state_changed':payment_failed['state_changed'] is True,
  'payment_failure_event_replay':payment_failure_repeat['event_replay'] is True,
@@ -888,6 +983,22 @@ print(json.dumps({
  'old_contract_version':after_retire['current']['catalog_version'],
  'new_period_catalog_version':int(match.group(1)),
  'new_period_included_units':int(match.group(2)),
+ 'trial_conversion_allowed_during_trial':trial_conversion_allowed['status']=='created' and bool(trial_conversion_allowed['trial_conversion']['trial_period_end']),
+ 'trial_conversion_expiring_replaced':first_conversion_status=='expired' and conversion_checkout['trial_conversion']['trial_period_end']==trial_end,
+ 'trial_conversion_busy_error':conversion_busy.get('error'),
+ 'trial_conversion_source_changed_error':conversion_source_changed.get('error'),
+ 'trial_conversion_completed':conversion_completed['trial_conversion'] is True and conversion_completed['paid_period_start']==trial_end,
+ 'trial_conversion_replay':conversion_completed_replay['subscription_replay'] is True,
+ 'trial_conversion_periods':conversion_lines,
+ 'trial_conversion_no_overlap':conversion_overlap_count.stdout.strip()=='0',
+ 'trial_conversion_overlap_rejected':overlap_insert.returncode!=0,
+ 'trial_conversion_second_checkout_error':conversion_second_checkout.get('error'),
+ 'trial_conversion_terms_immutable':conversion_terms_update.returncode!=0,
+ 'trial_conversion_duplicate_live_subscription_rejected':duplicate_live_subscription.returncode!=0,
+ 'trial_conversion_future_initial':conversion_future['period_kind']=='initial' and conversion_future['scheduled'] is True,
+ 'trial_conversion_after_trial_expiry_start':expired_conversion_completed['paid_period_start'],
+ 'trial_conversion_after_trial_expiry_differs_from_copy':expired_conversion_completed['paid_period_start']!=expired_trial_original_end,
+ 'trial_conversion_after_trial_expiry_periods':expired_conversion_lines,
  'trial_period_days':int(trial_duration.stdout.strip().splitlines()[-1].split(':')[1]),
  'pre_activation_status':pre_activation_status,
  'invite_replay':replay_invite['idempotent_replay'],

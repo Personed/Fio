@@ -649,3 +649,12 @@ pre {
   gap: .3rem;
   font-weight: 700;
 }
+
+.portal-cobranca-teste {
+  width: min(78rem, calc(100% - 1.5rem));
+  margin: 0 auto;
+  padding: 2rem 0 4rem;
+}
+.portal-cobranca-teste .topo {
+  margin-bottom: 1.5rem;
+}

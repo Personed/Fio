@@ -65,7 +65,7 @@ Usar UUIDs estáveis, tempo UTC, versão monotônica por agregado e dinheiro em 
 | Versões | `revision_sets` e `revision_members` agrupam versões de cada repositório. `evidence_manifests` e `criterion_results` vinculam asserções a critérios e à versão conjunta |
 | Prévia e resposta | `previews`, `invitations`, `preview_sessions` e `feedback` com destinatário, versão, digest, expiração, revogação e recibo. Uma decisão terminal por convite |
 | Comunicação e entrega | `dispatches`, `message_receipts`, `deployment_observations` e `followups` registram entrega, contato, ambiente, versão e resultado independentes |
-| Receita | `plan_versions`, `subscriptions`, `periods`, `entitlements`, `reservations`, `usage_entries` e `provider_receipts`. Unicidade do recibo e de uma concessão base por assinatura e ciclo |
+| Receita | `plan_versions`, `subscriptions`, `periods`, `entitlements`, `reservations`, `usage_entries` e `provider_receipts`. Unicidade do recibo, de uma concessão base por assinatura e ciclo, de uma assinatura ativa/pendente por espaço e proibição de sobreposição de períodos com acesso |
 
 **Acesso.** Derivar o espaço da associação autenticada. Usar uma consulta restrita de identidade antes de acessar o conteúdo. Dentro de uma transação, aplicar `set_config('app.workspace_id', $1, true)` com valor validado, políticas RLS para leitura e escrita e papel sem propriedade, superusuário ou BYPASSRLS. Habilitar e forçar RLS nas tabelas subordinadas. Exemplo de predicado em `USING` e `WITH CHECK`, ajustado ao tipo da coluna.
 
@@ -309,7 +309,7 @@ Ingerir implantação autorizada em leitura e associar projeto, ambiente, conjun
 
 ## 11. Assinaturas e operação
 
-O [contrato comercial](docs/ASSINATURAS.md) define limites e casos de teste. Bloquear em ordem fixa o período do espaço e o objetivo. Conferir direitos e ambos os saldos. Inserir reserva única para a operação e intenção de envio na mesma transação. Chave lógica e versão da tarifa persistem. Na liquidação, atualizar projeções e inserir lançamento imutável com recibo único. Estorno é lançamento compensatório. Correção administrativa exige motivo e trilha de auditoria. Rodar conciliação periódica de recibos, concessões, saldo projetado e eventos ausentes.
+O [contrato comercial](docs/ASSINATURAS.md) define limites e casos de teste. A conversão de avaliação copia a origem na intenção e faz o primeiro período pago começar adjacente ao fim da avaliação, ou na confirmação após sua expiração, sem sobreposição nem prorrateio. Bloquear em ordem fixa o período do espaço e o objetivo. Conferir direitos e ambos os saldos. Inserir reserva única para a operação e intenção de envio na mesma transação. Chave lógica e versão da tarifa persistem. Na liquidação, atualizar projeções e inserir lançamento imutável com recibo único. Estorno é lançamento compensatório. Correção administrativa exige motivo e trilha de auditoria. Rodar conciliação periódica de recibos, concessões, saldo projetado e eventos ausentes.
 
 A implantação do próprio Fio usa serviços nativos, sem Docker, Compose ou Kubernetes. Há ambientes separados, segredos versionados em cofre, migrações compatíveis com uma versão anterior e liberação gradual. Começar com pool pequeno de serviço, concorrência limitada e perfis do [ADR 0001](docs/adr/0001-dados-e-capacidade.md). Configurar alertas para fila antiga, leases vencidos, erros externos, memória, pool, WAL, armazenamento, saldos incertos e efeitos sem recibo. Métricas agregadas por classe, sem prompts, código ou IDs de cliente como rótulos.
 

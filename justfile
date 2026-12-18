@@ -32,6 +32,7 @@ test:
     ./scripts/test_model_invocation_api.sh
     ./scripts/test_agent_routines.sh
     ./scripts/test_evidence_storage.sh
+    ./scripts/test_evidence_v29_import.sh
     cd web && npm run build
 
 e2e:
@@ -69,6 +70,9 @@ test-agent-routines:
 
 test-evidence:
     ./scripts/test_evidence_storage.sh
+
+test-evidence-v29:
+    ./scripts/test_evidence_v29_import.sh
 
 test-kvm:
     ./scripts/test_kvm_agent.sh

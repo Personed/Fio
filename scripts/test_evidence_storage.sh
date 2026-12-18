@@ -126,7 +126,7 @@ def upload(name, content, kind='client_media', fmt='text', media='text/plain', k
       'content_base64':b64(content),'idempotency_key':key or name,
     }
 
-sensitive='cliente ana@example.test ligou +55 11 99999-0000\ntoken=abc123456789\n'.encode()
+sensitive='cliente ana@example.test ligou +55 11 99999-0000\ntoken=abc123456789\nprazo 2026-02-10 versao 1.66.1\n'.encode()
 status,obj=req('POST',f'/v1/evidence-manifests/{manifest_id}/objects',upload('cliente.txt',sensitive)); need(status,201,'upload cliente sanitizado')
 client_object=obj['id']; assert obj['sanitization_status']=='redacted'
 status,replay_obj=req('POST',f'/v1/evidence-manifests/{manifest_id}/objects',upload('cliente.txt',sensitive)); need(status,200,'replay objeto'); assert replay_obj['id']==client_object
@@ -151,6 +151,7 @@ text=content.decode()
 assert 'ana@example.test' not in text and 'abc123456789' not in text and '+55 11 99999-0000' not in text
 assert '[removido:email]' in text, repr(text)
 assert '[removido:named_secret]' in text, repr(text)
+assert '2026-02-10' in text and '1.66.1' in text, repr(text)
 assert headers.get('Cache-Control',headers.get('cache-control'))=='private, no-store', headers
 
 # Criação idempotente concorrente converge para um único objeto.

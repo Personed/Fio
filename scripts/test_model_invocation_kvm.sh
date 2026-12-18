@@ -35,10 +35,12 @@ target/debug/fio-server >/tmp/fio-model-kvm-flow.log 2>&1 &
 server_pid=$!
 cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; sudo rm -rf ops/jailer-model-ledger ops/jailer-admission-a ops/jailer-admission-b 2>/dev/null || true; }
 trap cleanup EXIT
-for attempt in $(seq 1 100); do
-  curl -fsS "$base/health/ready" >/dev/null 2>&1 && break
+for attempt in $(seq 1 140); do
+  if curl -fsS "$base/health/ready" >/dev/null 2>&1 && grep -q 'migrações aplicadas' /tmp/fio-model-kvm-flow.log 2>/dev/null; then
+    break
+  fi
   sleep 0.5
-  if [[ "$attempt" == 100 ]]; then cat /tmp/fio-model-kvm-flow.log >&2; exit 1; fi
+  if [[ "$attempt" == 140 ]]; then cat /tmp/fio-model-kvm-flow.log >&2; exit 1; fi
 done
 
 extract_header() { tr -d '\r' < /tmp/fio-model-kvm-headers | sed -n "s/^$1: //p" | head -1; }

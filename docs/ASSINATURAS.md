@@ -44,7 +44,7 @@ Portal de cobrança em modo teste já existe com token curto gravado só como ha
 
 A conversão de minutos agora é enforcement operacional na inferência do agente: a duração real da microVM descartável é medida fora da fila/espera, convertida uma vez pela tarifa imutável copiada do contrato e liquidada em uma única entrada junto do modelo. A mesma medição ainda precisa ser ligada às execuções duráveis de projeto. Conversão desconhecida bloqueia a ação antes da reserva; não há segundo saldo de minutos. Ver [ADR 0025](adr/0025-minutos-execucao-creditos.md).
 
-A mudança Solo/Pro em modo teste já fica agendada para o próximo ciclo, sem prorrateio imediato, com preço do servidor, idempotência, seleção explícita antes de downgrade e aplicação somente por renovação autenticada. Ainda faltam conversão de trial em plano pago, conciliação financeira, provedor externo real, cobertura completa de custos externos e medição comercial das execuções duráveis de projeto. Esta seção não é uma oferta comercial.
+A mudança Solo/Pro em modo teste já fica agendada para o próximo ciclo, sem prorrateio imediato, com preço do servidor, idempotência, seleção explícita antes de downgrade e aplicação somente por renovação autenticada. A conversão de avaliação em modo teste já cria uma intenção imutável e, após confirmação HMAC, agenda o primeiro período pago para o fim da avaliação — ou para a data da confirmação se ela já tiver terminado — sem prorrateio nem sobreposição de franquias. Ainda faltam conciliação financeira, provedor externo real, cobertura completa de custos externos e medição comercial das execuções duráveis de projeto. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 
@@ -107,6 +107,7 @@ O vencimento do lease do trabalhador não prova ausência de gasto. Manter a res
 | --- | --- |
 | Checkout criado ou retorno de sucesso no navegador | Estado pendente. Identificador de preço escolhido pelo servidor. Nenhum crédito pelo redirecionamento |
 | Fatura elegível paga e assinatura ativa | Conferir ambiente, cliente, preço, fatura, ciclo e vigência atuais. Criar uma concessão base por assinatura e período |
+| Conversão de avaliação | Confirmar a cobrança de teste uma vez no checkout. Preservar a avaliação até o fim e iniciar o período pago adjacente a ela; se ela já tiver terminado, iniciar na confirmação. Não prorratear nem sobrepor franquias |
 | Renovação | Abrir novo período uma vez. Não acumular sobra. Reservas já despachadas liquidam no período original |
 | Renovação atrasada | Manter o acesso já pago até o fim da vigência. Após ela, suspender novas despesas, oferecer regularização, histórico e exportação |
 | Mudança de plano | No piloto entra no próximo ciclo, sem prorrateio imediato. Informar data e limites. Se houver projetos excedentes, permitir selecionar os ativos e manter os demais pausados |

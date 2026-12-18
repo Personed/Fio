@@ -56,6 +56,7 @@ fn period_json(
         "provider_subscription_id": row.get::<String, _>("provider_subscription_id"),
         "access_state": row.get::<String, _>("access_state"),
         "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > chrono::Utc::now().date_naive(),
+        "period_kind": if row.get::<bool, _>("renewal_period") { "renewal" } else { "initial" },
         "limit_amount": limit,
         "currency": row.get::<String, _>("currency"),
         "contract": row.get::<serde_json::Value, _>("contract"),
@@ -437,6 +438,15 @@ fn billing_customer_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_jso
 }
 
 fn checkout_session_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_json::Value {
+    let trial_conversion = row
+        .get::<Option<chrono::NaiveDate>, _>("conversion_trial_period_end")
+        .map(|period_end| {
+            serde_json::json!({
+                "schema": "fio-trial-conversion-v1",
+                "trial_period_end": period_end,
+                "paid_period_start_rule": "trial_end_or_confirmation_after_trial_expiry",
+            })
+        });
     serde_json::json!({
         "schema": "fio-checkout-session-v1",
         "id": row.get::<Uuid, _>("id"),
@@ -447,6 +457,7 @@ fn checkout_session_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_jso
         "amount_minor": row.get::<i64, _>("amount_minor"),
         "currency": row.get::<String, _>("currency"),
         "status": row.get::<String, _>("status"),
+        "trial_conversion": trial_conversion,
         "expires_at": row.get::<chrono::DateTime<chrono::Utc>, _>("expires_at").to_rfc3339(),
         "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
         "idempotent_replay": replay,
@@ -549,18 +560,16 @@ pub async fn create_checkout_session(
     if expired.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let existing_subscription = sqlx::query_scalar::<_, bool>(
+    let existing_billing_subscription = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(
-           SELECT 1 FROM usage_periods
-           WHERE workspace_id=$1
-             AND access_state IN ('trialing','active','read_only','suspended')
-             AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+           SELECT 1 FROM billing_subscriptions
+           WHERE workspace_id=$1 AND status IN ('active','past_due')
         )",
     )
     .bind(auth.workspace_id)
     .fetch_one(&mut *tx)
     .await;
-    match existing_subscription {
+    match existing_billing_subscription {
         Ok(true) => {
             return invitation_error(
                 StatusCode::CONFLICT,
@@ -571,6 +580,48 @@ pub async fn create_checkout_session(
         Ok(false) => {}
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
+    let occupied_period = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM usage_periods
+           WHERE workspace_id=$1
+             AND access_state IN ('trialing','active','read_only','suspended')
+             AND NOT (plan_key = 'trial' AND access_state = 'trialing')
+             AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+        )",
+    )
+    .bind(auth.workspace_id)
+    .fetch_one(&mut *tx)
+    .await;
+    match occupied_period {
+        Ok(true) => {
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "checkout_existing_subscription",
+                "já há período pago ou legado vigente; nova contratação não é conversão de avaliação",
+            );
+        }
+        Ok(false) => {}
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let current_trial = sqlx::query(
+        "SELECT provider_subscription_id, period_end FROM usage_periods
+         WHERE workspace_id=$1 AND plan_key='trial' AND access_state='trialing'
+           AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+         ORDER BY period_start DESC LIMIT 1",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let current_trial = match current_trial {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let conversion_trial_provider_subscription_id = current_trial
+        .as_ref()
+        .map(|row| row.get::<String, _>("provider_subscription_id"));
+    let conversion_trial_period_end = current_trial
+        .as_ref()
+        .map(|row| row.get::<chrono::NaiveDate, _>("period_end"));
     let busy = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM checkout_sessions WHERE workspace_id=$1 AND status IN ('created','returned'))",
     ).bind(auth.workspace_id).fetch_one(&mut *tx).await;
@@ -623,12 +674,14 @@ pub async fn create_checkout_session(
     rand::Rng::fill(&mut rand::rng(), &mut suffix[..]);
     let provider_session_id = format!("cs_test_{}", hex::encode(suffix));
     let inserted = sqlx::query(
-        "INSERT INTO checkout_sessions (workspace_id,id,billing_customer_id,idempotency_key,provider,provider_session_id,plan_key,catalog_version,amount_minor,currency,status,created_by_user_id)
-         VALUES ($1,$2,$3,$4,'test-local',$5,$6,$7,$8,$9,'created',$10) RETURNING *",
+        "INSERT INTO checkout_sessions (workspace_id,id,billing_customer_id,idempotency_key,provider,provider_session_id,plan_key,catalog_version,amount_minor,currency,status,created_by_user_id,conversion_trial_provider_subscription_id,conversion_trial_period_end)
+         VALUES ($1,$2,$3,$4,'test-local',$5,$6,$7,$8,$9,'created',$10,$11,$12) RETURNING *",
     )
     .bind(auth.workspace_id).bind(Uuid::new_v4()).bind(customer.get::<Uuid,_>("id")).bind(key)
     .bind(&provider_session_id).bind(plan_key).bind(catalog.get::<i32,_>("version"))
     .bind(catalog.get::<i64,_>("amount_minor")).bind(catalog.get::<String,_>("currency")).bind(auth.user_id)
+    .bind(conversion_trial_provider_subscription_id.as_deref())
+    .bind(conversion_trial_period_end)
     .fetch_optional(&mut *tx).await;
     let Ok(Some(inserted)) = inserted else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -910,7 +963,12 @@ pub async fn billing_test_webhook(
             Ok(row) => row,
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
+        let conversion_trial_provider_subscription_id =
+            checkout.get::<Option<String>, _>("conversion_trial_provider_subscription_id");
+        let conversion_trial_period_end =
+            checkout.get::<Option<chrono::NaiveDate>, _>("conversion_trial_period_end");
         let mut subscription_replay = existing_subscription.is_some();
+        let mut checkout_paid_period_start = None;
         let provider_subscription_id = if let Some(subscription) = existing_subscription {
             subscription.get::<String, _>("provider_subscription_id")
         } else {
@@ -924,17 +982,16 @@ pub async fn billing_test_webhook(
                     "checkout expirado/cancelado não pode conceder acesso",
                 );
             }
-            let overlapping_period = sqlx::query_scalar::<_, bool>(
+            let other_active_subscription = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(
-                   SELECT 1 FROM usage_periods
-                   WHERE workspace_id=$1 AND access_state IN ('trialing','active','read_only','suspended')
-                     AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+                   SELECT 1 FROM billing_subscriptions
+                   WHERE workspace_id=$1 AND status IN ('active','past_due')
                 )",
             )
             .bind(workspace_id)
             .fetch_one(&mut *tx)
             .await;
-            match overlapping_period {
+            match other_active_subscription {
                 Ok(true) => {
                     fail_billing_event(
                         tx,
@@ -946,12 +1003,78 @@ pub async fn billing_test_webhook(
                     return invitation_error(
                         StatusCode::CONFLICT,
                         "subscription_already_active",
-                        "já há período vigente; conversão/upgrade ainda não está disponível",
+                        "já existe assinatura ativa; o checkout não pode criar outra franquia",
                     );
                 }
                 Ok(false) => {}
                 Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             }
+            let occupying_period = sqlx::query(
+                "SELECT plan_key, provider_subscription_id, access_state, period_end
+                 FROM usage_periods
+                 WHERE workspace_id=$1 AND access_state IN ('trialing','active','read_only','suspended')
+                   AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+                 ORDER BY period_start DESC LIMIT 1 FOR UPDATE",
+            )
+            .bind(workspace_id)
+            .fetch_optional(&mut *tx)
+            .await;
+            let occupying_period = match occupying_period {
+                Ok(row) => row,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let today = sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
+                .fetch_one(&mut *tx)
+                .await;
+            let today = match today {
+                Ok(today) => today,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let mut paid_period_start = today;
+            if conversion_trial_provider_subscription_id.is_some() {
+                if let Some(period) = occupying_period.as_ref() {
+                    let matching_trial = period.get::<String, _>("plan_key") == "trial"
+                        && period.get::<String, _>("access_state") == "trialing"
+                        && period.get::<String, _>("provider_subscription_id")
+                            == conversion_trial_provider_subscription_id
+                                .as_deref()
+                                .unwrap_or_default()
+                        && Some(period.get::<chrono::NaiveDate, _>("period_end"))
+                            == conversion_trial_period_end;
+                    if !matching_trial {
+                        fail_billing_event(
+                            tx,
+                            workspace_id,
+                            event_row_id,
+                            "trial_conversion_source_changed",
+                        )
+                        .await;
+                        return invitation_error(
+                            StatusCode::CONFLICT,
+                            "trial_conversion_source_changed",
+                            "o período vigente diverge da avaliação copiada na intenção de conversão",
+                        );
+                    }
+                    let trial_end = period.get::<chrono::NaiveDate, _>("period_end");
+                    if trial_end > paid_period_start {
+                        paid_period_start = trial_end;
+                    }
+                }
+            } else if occupying_period.is_some() {
+                fail_billing_event(
+                    tx,
+                    workspace_id,
+                    event_row_id,
+                    "subscription_already_active",
+                )
+                .await;
+                return invitation_error(
+                    StatusCode::CONFLICT,
+                    "subscription_already_active",
+                    "já há período vigente; nova contratação não pode sobrepor franquias",
+                );
+            }
+            checkout_paid_period_start = Some(paid_period_start);
             let catalog = sqlx::query(
                 "SELECT included_units, currency, periodicity FROM plan_catalog_versions
                  WHERE plan_key=$1 AND version=$2",
@@ -1005,8 +1128,8 @@ pub async fn billing_test_webhook(
             let period_insert = sqlx::query(
                 "INSERT INTO usage_periods
                  (workspace_id, period_start, period_end, limit_amount, currency, plan_key, catalog_version, provider_subscription_id, access_state)
-                 VALUES ($1, CURRENT_DATE,
-                   (CURRENT_DATE + CASE WHEN $7 = 'monthly' THEN INTERVAL '1 month' ELSE INTERVAL '30 days' END)::date,
+                 VALUES ($1, $8::date,
+                   ($8::date + CASE WHEN $7 = 'monthly' THEN INTERVAL '1 month' ELSE INTERVAL '30 days' END)::date,
                    $2,$3,$4,$5,$6,'active')",
             )
             .bind(workspace_id)
@@ -1016,6 +1139,7 @@ pub async fn billing_test_webhook(
             .bind(checkout.get::<i32, _>("catalog_version"))
             .bind(&provider_subscription_id)
             .bind(catalog.get::<String, _>("periodicity"))
+            .bind(paid_period_start)
             .execute(&mut *tx)
             .await;
             if period_insert.is_err() {
@@ -1038,6 +1162,22 @@ pub async fn billing_test_webhook(
         } else {
             subscription_replay = true;
         }
+        let paid_period_start_response = if checkout_paid_period_start.is_some() {
+            checkout_paid_period_start
+        } else {
+            match sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
+                "SELECT min(period_start) FROM usage_periods
+                 WHERE workspace_id=$1 AND provider_subscription_id=$2",
+            )
+            .bind(workspace_id)
+            .bind(&provider_subscription_id)
+            .fetch_one(&mut *tx)
+            .await
+            {
+                Ok(value) => value,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        };
         if mark_billing_event_processed(&mut tx, workspace_id, event_row_id)
             .await
             .is_err()
@@ -1054,6 +1194,9 @@ pub async fn billing_test_webhook(
                 "provider_subscription_id": provider_subscription_id,
                 "event_replay": event_replay,
                 "subscription_replay": subscription_replay,
+                "trial_conversion": conversion_trial_provider_subscription_id.is_some(),
+                "trial_period_end": conversion_trial_period_end,
+                "paid_period_start": paid_period_start_response,
             })),
         )
             .into_response();
@@ -2086,12 +2229,14 @@ pub async fn cancel_billing_subscription(
 
 fn billing_portal_periods_json(rows: &[sqlx::postgres::PgRow]) -> Vec<serde_json::Value> {
     rows.iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             serde_json::json!({
                 "period_start": row.get::<chrono::NaiveDate, _>("period_start"),
                 "period_end": row.get::<chrono::NaiveDate, _>("period_end"),
                 "access_state": row.get::<String, _>("access_state"),
                 "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > chrono::Utc::now().date_naive(),
+                "period_kind": if index == 0 { "initial" } else { "renewal" },
             })
         })
         .collect()
@@ -2605,7 +2750,8 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let rows = match sqlx::query(
-        "SELECT * FROM usage_periods WHERE workspace_id = $1 ORDER BY period_start DESC LIMIT 24",
+        "SELECT *, (period_start > min(period_start) OVER (PARTITION BY provider_subscription_id)) AS renewal_period
+         FROM usage_periods WHERE workspace_id = $1 ORDER BY period_start DESC LIMIT 24",
     )
     .bind(auth.workspace_id)
     .fetch_all(&mut *tx)

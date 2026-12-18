@@ -1,0 +1,33 @@
+{
+  "scope": "F30/F31 trial conversion browser validation",
+  "desktop": {
+    "conversionCopyVisible": true,
+    "convertKeyboardFocus": true,
+    "processingConversionVisible": true,
+    "stillNoImmediatePaidAccess": true,
+    "returnDidNotComplete": true,
+    "webhookAccepted": true,
+    "trialStillCurrent": true,
+    "paidStartScheduled": true,
+    "activeSubscriptionVisible": true,
+    "portalInitialStartVisible": true,
+    "portalHorizontalOverflow": false,
+    "currentRemainsTrial": true,
+    "noOverlap": true,
+    "horizontalOverflow": false
+  },
+  "mobile360": {
+    "scheduledVisible": true,
+    "horizontalOverflow": false
+  },
+  "assertions": [
+    "comparação explica conversão sem prorrateio nem sobreposição antes de contratar",
+    "botão de conversão opera por teclado e mostra processamento sem acesso pelo retorno",
+    "webhook HMAC agenda o primeiro período pago no fim da avaliação",
+    "avaliação continua vigente até a virada e não há sobreposição de períodos",
+    "portal externo identifica o primeiro período como início pago agendado",
+    "desktop e 360px sem overflow horizontal nem erro crítico de console"
+  ],
+  "consoleEvents": [],
+  "criticalCount": 0
+}

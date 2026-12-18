@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{authenticate, now_unix, set_context, sha256_hex, valid_csrf};
+use crate::billing_reconciliation::schedule_billing_reconciliation_tx;
 use crate::costs::totals_for_period;
 
 fn rounded_major_decimal(numerator_minor: i64, divisor_minutes: i32) -> Option<String> {
@@ -851,6 +852,22 @@ pub async fn create_checkout_session(
     .execute(&mut *tx)
     .await;
     if indexed.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let reconciliation_run_at = inserted
+        .get::<chrono::DateTime<chrono::Utc>, _>("expires_at")
+        .timestamp()
+        + 30;
+    if schedule_billing_reconciliation_tx(
+        &mut tx,
+        auth.workspace_id,
+        inserted.get::<Uuid, _>("id"),
+        reconciliation_run_at,
+        "primeira conciliação após expiração do checkout",
+    )
+    .await
+    .is_err()
+    {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let body = checkout_session_json(&inserted, false);

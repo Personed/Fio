@@ -17,6 +17,7 @@ use tracing_subscriber::EnvFilter;
 
 mod agent_routines;
 mod auth;
+mod billing_reconciliation;
 mod clients;
 mod conversation;
 mod costs;
@@ -332,6 +333,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/account/checkout-sessions/{checkout_id}/return": {
                 "post": { "summary": "Marca retorno de checkout de teste como processamento pendente, sem conceder acesso", "responses": { "200": { "description": "Retorno registrado" }, "409": { "description": "Estado não retornável" } } }
             },
+            "/v1/account/billing-reconciliation": {
+                "get": { "summary": "Mostra a última conciliação auditada de eventos comerciais de teste sem corrigir saldo automaticamente", "responses": { "200": { "description": "Conciliação disponível ou ainda não executada" }, "403": { "description": "Somente dono" } } }
+            },
             "/v1/account/billing-subscription/cancel": {
                 "post": { "summary": "Cancela renovação da assinatura de teste com auditoria, preservando períodos pagos até o fim", "responses": { "200": { "description": "Cancelamento registrado ou repetido" }, "403": { "description": "Somente dono" }, "404": { "description": "Assinatura inexistente" }, "409": { "description": "Período inexistente" } } }
             },
@@ -578,6 +582,10 @@ fn app(state: AppState) -> Router {
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
         .route("/v1/account/plan", get(subscriptions::account_plan))
         .route(
+            "/v1/account/billing-reconciliation",
+            get(billing_reconciliation::billing_reconciliation),
+        )
+        .route(
             "/v1/account/billing-customer",
             post(subscriptions::ensure_billing_customer),
         )
@@ -762,6 +770,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::sync::Arc::new(evidence::EvidenceRetentionJobHandler::new(
             app_state.clone(),
         )),
+    );
+
+    let billing_scheduler_config = fio_adapters::scheduler::SchedulerConfig {
+        worker_id: format!("billing-{address}"),
+        batch_size: 2,
+        lease_seconds: 30,
+        poll_interval: Duration::from_millis(200),
+        kinds: vec!["billing_reconciliation".into()],
+    };
+    let _billing_reconciliation_worker = fio_adapters::scheduler::spawn_job_worker(
+        app_state.db.pool().clone(),
+        billing_scheduler_config,
+        std::sync::Arc::new(
+            billing_reconciliation::BillingReconciliationJobHandler::new(app_state.clone()),
+        ),
     );
 
     let tool_scheduler_config = fio_adapters::scheduler::SchedulerConfig {

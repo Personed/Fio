@@ -22,22 +22,22 @@ mkdir -p ops/firecracker
 ./scripts/prepare_agent_rootfs.sh >/dev/null
 ./scripts/prepare_project_runtime_rootfs.sh >/dev/null
 : > ops/firecracker/empty-package.bin
-cargo build -q -p fio-firecracker --example run_project_execution --example run_agent_runtime
-runner=target/debug/examples/run_project_execution
+cargo build --release -q -p fio-firecracker --example run_project_execution --example run_agent_runtime
+runner=target/release/examples/run_project_execution
 work=ops/jailer-kvm-project
 
 
 sudo rm -rf ops/jailer-kvm-project ops/jailer-kvm-agent 2>/dev/null || true
-run_as_root FIO_FC_WORKDIR=ops/jailer-kvm-agent target/debug/examples/run_agent_runtime single >"$outdir/agent-concurrent.json" 2>"$outdir/agent-concurrent.err" &
+run_as_root FIO_FC_WORKDIR=ops/jailer-kvm-agent target/release/examples/run_agent_runtime single >"$outdir/agent-concurrent.json" 2>"$outdir/agent-concurrent.err" &
 agent_pid=$!
 run_as_root FIO_FC_WORKDIR=ops/jailer-kvm-project "$runner" success >"$outdir/project-concurrent.json" 2>"$outdir/project-concurrent.err" &
 project_pid=$!
 wait "$agent_pid"
 wait "$project_pid"
 
-for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied runtime runtime-browser sequence timeout cpu memory disk network fork tamper; do
+for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied runtime runtime-browser runtime-sequence sequence timeout cpu memory disk network fork tamper; do
   sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
-  run_as_root FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
+  run_as_root FIO_ARTIFACT_EXPORT_DIR="$outdir/$mode-artifacts" FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
 done
 
 sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
@@ -111,8 +111,13 @@ assert runtime['result']['exit_code']==48
 assert runtime['result']['stdout']=='runtime-ok\n'
 assert runtime['result']['artifact_count']==1
 assert runtime['artifact_files'][0]['path']=='runtime.txt'
-assert runtime['artifact_files'][0]['size_bytes']==len('v22.12.0\nruntime-arg\n')
+assert runtime['artifact_files'][0]['size_bytes']==len('v22.12.0\nruntime-arg\nroot-ro=true\ntmp-rw=true\nresidue=false\n')
 assert runtime['destroyed_at_epoch_seconds']>0
+runtime_sequence=load('runtime-sequence.json')
+assert runtime_sequence['distinct_microvms'] is True
+assert runtime_sequence['first']['result']['exit_code']==48
+assert runtime_sequence['second']['result']['exit_code']==48
+assert runtime_sequence['first']['microvm_id']!=runtime_sequence['second']['microvm_id']
 browser=load('runtime-browser.json')
 assert browser['result']['exit_code']==50
 assert browser['result']['stdout']=='browser-ok\n'
@@ -175,6 +180,7 @@ print(json.dumps({
   'runtime_node_exit': runtime['result']['exit_code'],
   'runtime_browser_exit': browser['result']['exit_code'],
   'runtime_browser_video_bytes': videos[0]['size_bytes'],
+  'runtime_workdisk_reset': runtime_sequence['first']['result']['exit_code']==48 and runtime_sequence['second']['result']['exit_code']==48,
   'agent_project_concurrent_distinct': True,
   'sequence_distinct_microvms': sequence['distinct_microvms'],
   'timeout_destroyed': timeout['result']['timed_out'] and bool(timeout['destroyed_at_epoch_seconds']),

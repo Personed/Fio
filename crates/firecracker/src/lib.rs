@@ -86,6 +86,7 @@ pub struct MicroVmSpec {
     pub network: NetworkPolicy,
     pub init_path: Option<String>,
     pub vsock_port: Option<u32>,
+    pub rootfs_read_only: bool,
 }
 
 impl MicroVmSpec {
@@ -276,14 +277,50 @@ impl FirecrackerOrchestrator {
         {
             tokio::fs::copy(&spec.kernel_image, &kernel_copy).await?;
         }
-        tokio::fs::copy(&spec.rootfs_image, &rootfs_copy).await?;
         let disk_bytes = u64::from(spec.disk_mib) * MIB;
-        std::fs::File::options()
-            .write(true)
-            .open(&rootfs_copy)?
-            .set_len(disk_bytes)?;
+        let mut shared_rootfs = false;
+        if spec.rootfs_read_only {
+            shared_rootfs = tokio::fs::hard_link(&spec.rootfs_image, &rootfs_copy)
+                .await
+                .is_ok();
+            if !shared_rootfs {
+                tokio::fs::copy(&spec.rootfs_image, &rootfs_copy).await?;
+            }
+        } else {
+            tokio::fs::copy(&spec.rootfs_image, &rootfs_copy).await?;
+            std::fs::File::options()
+                .write(true)
+                .open(&rootfs_copy)?
+                .set_len(disk_bytes)?;
+        }
         chown_if_possible(&kernel_copy, self.config.jailer_uid, self.config.jailer_gid)?;
-        chown_if_possible(&rootfs_copy, self.config.jailer_uid, self.config.jailer_gid)?;
+        if !shared_rootfs {
+            chown_if_possible(&rootfs_copy, self.config.jailer_uid, self.config.jailer_gid)?;
+        }
+        if spec.rootfs_read_only {
+            let workdisk = jail_root.join("workdisk.ext4");
+            {
+                let file = std::fs::File::create(&workdisk)?;
+                file.set_len(disk_bytes)?;
+            }
+            let format = Command::new("mkfs.ext4")
+                .arg("-q")
+                .arg("-F")
+                .arg(&workdisk)
+                .status()
+                .await
+                .map_err(|error| {
+                    FirecrackerError::FirecrackerUnavailable(format!(
+                        "não iniciou mkfs.ext4 para disco efêmero: {error}"
+                    ))
+                })?;
+            if !format.success() {
+                return Err(FirecrackerError::FirecrackerUnavailable(format!(
+                    "mkfs.ext4 falhou para disco efêmero: {format}"
+                )));
+            }
+            chown_if_possible(&workdisk, self.config.jailer_uid, self.config.jailer_gid)?;
+        }
 
         let api_socket = jail_root.join("firecracker.sock");
         let log_path = jail_root.join("firecracker.log");
@@ -526,15 +563,21 @@ pub async fn connect_control_channel(
 }
 
 async fn configure_microvm(socket: &Path, spec: &MicroVmSpec) -> Result<()> {
+    let root_mode = if spec.rootfs_read_only { "ro" } else { "rw" };
+    let boot_args = match &spec.init_path {
+        Some(init) => {
+            format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda {root_mode} init={init}")
+        }
+        None => {
+            format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda {root_mode}")
+        }
+    };
     api_put(
         socket,
         "/boot-source",
         &serde_json::json!({
             "kernel_image_path": "/vmlinux",
-            "boot_args": match &spec.init_path {
-                Some(init) => format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init={init}"),
-                None => "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw".into(),
-            }
+            "boot_args": boot_args,
         }),
     )
     .await?;
@@ -545,10 +588,23 @@ async fn configure_microvm(socket: &Path, spec: &MicroVmSpec) -> Result<()> {
             "drive_id": "rootfs",
             "path_on_host": "/rootfs.ext4",
             "is_root_device": true,
-            "is_read_only": false
+            "is_read_only": spec.rootfs_read_only
         }),
     )
     .await?;
+    if spec.rootfs_read_only {
+        api_put(
+            socket,
+            "/drives/workdisk",
+            &serde_json::json!({
+                "drive_id": "workdisk",
+                "path_on_host": "/workdisk.ext4",
+                "is_root_device": false,
+                "is_read_only": false
+            }),
+        )
+        .await?;
+    }
     if spec.vsock_port.is_some() {
         let guest_cid = 3
             + (u32::from_le_bytes(
@@ -766,6 +822,7 @@ mod tests {
             network: NetworkPolicy::Disabled,
             init_path: None,
             vsock_port: None,
+            rootfs_read_only: false,
         };
         assert!(spec.validate().is_err());
     }

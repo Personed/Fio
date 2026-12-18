@@ -1,0 +1,34 @@
+{
+  "result": "passed",
+  "command": "./scripts/test_kvm_project.sh /tmp/fio-runtime-kvm-final",
+  "environment": "/dev/kvm real, Firecracker/Jailer, rootfs Node/Playwright somente leitura, disco ext4 efêmero por execução, sem rede",
+  "versions": {
+    "node": "22.12.0",
+    "playwright-core": "1.66.1",
+    "chrome-headless-shell": "161.0.8219.4",
+    "ffmpeg": "1013",
+    "dejavu-fonts": "2.37"
+  },
+  "metrics": {
+    "runtime_boot_ms": 79,
+    "runtime_total_ms": 2030,
+    "browser_boot_ms": 72,
+    "browser_total_ms": 3416,
+    "sequence_distinct_microvms": true
+  },
+  "artifact_sha256": {
+    "assertions.json": "1f692091aad0b218570aa68ff354577e540c3ae98701a32a44b607ef0171628c",
+    "tela.png": "5271cc3ab4b30e946d7a7829d5f9144d04d9acf5522344620b94ecd2d8df625e",
+    "video.webm": "bbdf97718d8d937a241dc2249b5852bca7e4f59b3197313afe7316cc19d740b6"
+  },
+  "limitations": [
+    "não executa o cenário V29 completo",
+    "não persiste em F26 automaticamente",
+    "não usa aplicativo cliente real",
+    "benchmark de densidade/custo ainda pendente",
+    "bibliotecas dinâmicas copiadas do host de build, sem digest próprio nesta fatia",
+    "rootfs ext4 ainda não é bit a bit reproduzível entre builds"
+  ],
+  "evidence_image_sha256": "9fcbd8152bae5dd511b62027d1e1dec5ecdbb5e229534ca58eb67d2219c7114f",
+  "guest_project_sha256": "ae386749db626c515f7c594dc2da84bde3595fcf3d5ed40159d9b3fc12c437fa"
+}

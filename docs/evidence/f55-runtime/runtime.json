@@ -1,0 +1,30 @@
+{
+  "operation_id": "7c321532-3a56-4837-9d9e-1797d7e04638",
+  "microvm_id": "e5f11d3c-6979-46c8-a67a-fdfed6f30731",
+  "result": {
+    "operation_id": "7c321532-3a56-4837-9d9e-1797d7e04638",
+    "lease_generation": 1,
+    "exit_code": 48,
+    "timed_out": false,
+    "stdout": "runtime-ok\n",
+    "stderr": "",
+    "truncated": false,
+    "stdout_digest": "73b1127e386205c9fde8caf27982403231880b38a3192bd9bda1007e5849eb4b",
+    "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "artifact_bytes": 2048,
+    "artifact_count": 1,
+    "artifact_digest": "1b60ae659742207c599c62e4343201dd963f63c458afe15159484ae7e1ea4057",
+    "response_auth": "9f3b0da0495d061b5c112d9f17b9908292ea500ef3856f57cc62c13020235cac"
+  },
+  "artifact_files": [
+    {
+      "path": "runtime.txt",
+      "size_bytes": 60,
+      "sha256": "bbcd4a677228690c65cf18cc0b565fe9ab66bcd6837bbd12b4d5ddd603d00626"
+    }
+  ],
+  "boot_config_ms": 79,
+  "channel_ms": 1915,
+  "total_ms": 2030,
+  "destroyed_at_epoch_seconds": 1797577960
+}

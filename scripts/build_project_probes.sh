@@ -466,10 +466,16 @@ write_script_tar('runtime_success.tar', r'''
 const fs = require('fs');
 const versionOk = process.version === 'v22.12.0';
 const argOk = process.argv[2] === 'runtime-arg';
+const mounts = fs.readFileSync('/proc/mounts', 'utf8');
+const rootReadOnly = /(?:\/dev\/vda|\/dev\/root)\s+\/\s+ext4\s+ro/.test(mounts);
+const tmpWritable = /\s+\/tmp\s+ext4\s+rw/.test(mounts);
+const hadResidue = fs.existsSync('/work/residue.txt');
+fs.writeFileSync('/work/residue.txt', 'descartavel\n');
 fs.mkdirSync('/work/out', { recursive: true });
-fs.writeFileSync('/work/out/runtime.txt', `${process.version}\n${process.argv[2] || ''}\n`);
-console.log(versionOk && argOk ? 'runtime-ok' : 'runtime-bad');
-process.exitCode = versionOk && argOk ? 48 : 24;
+const ok = versionOk && argOk && rootReadOnly && tmpWritable && !hadResidue;
+fs.writeFileSync('/work/out/runtime.txt', `${process.version}\n${process.argv[2] || ''}\nroot-ro=${rootReadOnly}\ntmp-rw=${tmpWritable}\nresidue=${hadResidue}\n`);
+console.log(ok ? 'runtime-ok' : 'runtime-bad');
+process.exitCode = ok ? 48 : 24;
 ''')
 
 write_script_tar('runtime_browser.tar', r'''

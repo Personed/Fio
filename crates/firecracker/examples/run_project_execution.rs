@@ -154,7 +154,7 @@ async fn run_probe(
         work.commands[0].program = "runtime:node22".into();
         work.limits.vcpu_count = 2;
         work.limits.memory_mib = 768;
-        work.limits.disk_mib = 768;
+        work.limits.disk_mib = 128;
         work.limits.process_limit = 128;
         work.limits.max_runtime_ms = 25_000;
         work.limits.max_output_bytes = 4 * 1024 * 1024;
@@ -190,11 +190,29 @@ async fn run_probe(
                 24 * 1024 * 1024
             },
             output_bytes: 4 * 1024,
+            read_only_rootfs: runtime_script,
             kernel_image: kernel,
             rootfs_image: rootfs,
         },
     )
     .await?)
+}
+
+fn export_artifacts(
+    output: &fio_firecracker::project::ProjectRunOutput,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(directory) = std::env::var_os("FIO_ARTIFACT_EXPORT_DIR") else {
+        return Ok(());
+    };
+    let directory = PathBuf::from(directory);
+    for file in &output.artifact_files {
+        let target = directory.join(&file.path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, &file.bytes)?;
+    }
+    Ok(())
 }
 
 fn validate_runtime_output(
@@ -207,7 +225,7 @@ fn validate_runtime_output(
             .iter()
             .find(|file| file.path == "runtime.txt")
             .ok_or("artefato runtime.txt ausente")?;
-        if artifact.bytes != b"v22.12.0\nruntime-arg\n" {
+        if artifact.bytes != b"v22.12.0\nruntime-arg\nroot-ro=true\ntmp-rw=true\nresidue=false\n" {
             return Err("conteúdo do artefato de runtime diverge".into());
         }
     }
@@ -285,8 +303,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None,
             )
             .await?;
-            println!("{}", serde_json::to_string_pretty(&output)?);
             validate_runtime_output(probe, &output)?;
+            export_artifacts(&output)?;
+            println!("{}", serde_json::to_string_pretty(&output)?);
+        }
+        "runtime-sequence" => {
+            let first = run_probe(
+                &orchestrator,
+                "runtime_success",
+                Duration::from_secs(5),
+                10,
+                "project-runtime-sequence".into(),
+                None,
+            )
+            .await?;
+            let second = run_probe(
+                &orchestrator,
+                "runtime_success",
+                Duration::from_secs(5),
+                10,
+                "project-runtime-sequence".into(),
+                None,
+            )
+            .await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "first": first,
+                    "second": second,
+                    "distinct_microvms": first.microvm_id != second.microvm_id,
+                }))?
+            );
         }
         "sequence" => {
             let first = run_probe(

@@ -6,7 +6,7 @@ use uuid::Uuid;
 pub const CONTROL_VSOCK_PORT: u32 = 1052;
 pub const PROJECT_VSOCK_PORT: u32 = 1053;
 pub const MAX_FRAME_BYTES: u32 = 64 * 1024;
-pub const PROJECT_PROTOCOL_VERSION: u16 = 3;
+pub const PROJECT_PROTOCOL_VERSION: u16 = 4;
 pub const PROJECT_PAYLOAD_MAX_BYTES: u64 = 1024 * 1024;
 pub const PROJECT_PAYLOAD_CHUNK_BYTES: usize = 16 * 1024;
 pub const PROJECT_ARTIFACT_MAX_BYTES: u64 = 8 * 1024 * 1024;

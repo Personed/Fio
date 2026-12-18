@@ -715,6 +715,38 @@ fn execute_payload(
 fn main() {
     eprintln!("fio-guest-project: iniciado");
     unsafe {
+        let workdisk_mounted = libc::mount(
+            c"/dev/vdb".as_ptr(),
+            c"/work".as_ptr(),
+            c"ext4".as_ptr(),
+            (libc::MS_NOSUID | libc::MS_NODEV) as libc::c_ulong,
+            std::ptr::null(),
+        );
+        if workdisk_mounted == 0 {
+            if libc::chown(c"/work".as_ptr(), 65534, 65534) != 0
+                || libc::chmod(c"/work".as_ptr(), 0o700) != 0
+            {
+                fail("não ajustou propriedade do disco efêmero de trabalho");
+            }
+            if std::fs::create_dir_all("/work/tmp").is_err()
+                || libc::chown(c"/work/tmp".as_ptr(), 65534, 65534) != 0
+                || libc::chmod(c"/work/tmp".as_ptr(), 0o1777) != 0
+                || libc::mount(
+                    c"/work/tmp".as_ptr(),
+                    c"/tmp".as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_BIND as libc::c_ulong,
+                    std::ptr::null(),
+                ) != 0
+            {
+                fail("não ligou /tmp ao disco efêmero de trabalho");
+            }
+        } else {
+            let error = std::io::Error::last_os_error().raw_os_error();
+            if error != Some(libc::ENODEV) && error != Some(libc::ENOENT) {
+                fail("não montou disco efêmero de trabalho do convidado");
+            }
+        }
         let proc_mounted = libc::mount(
             c"proc".as_ptr(),
             c"/proc".as_ptr(),

@@ -37,6 +37,7 @@ pub struct ProjectRunInput {
     pub max_processes: u64,
     pub memory_bytes: u64,
     pub output_bytes: u64,
+    pub read_only_rootfs: bool,
     pub kernel_image: PathBuf,
     pub rootfs_image: PathBuf,
 }
@@ -508,6 +509,7 @@ pub async fn run_project_once(
     .map_err(|error| FirecrackerError::InvalidSpec(error.to_string()))?;
     spec.init_path = Some("/fio-project".into());
     spec.vsock_port = Some(PROJECT_VSOCK_PORT);
+    spec.rootfs_read_only = input.read_only_rootfs;
     spec.validate()?;
 
     let operation_id = input.work.operation_id;

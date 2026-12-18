@@ -318,7 +318,7 @@ No último estado observado, os PRs #66–#110 estavam abertos na pilha; o PR #9
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.
@@ -342,3 +342,11 @@ Implementado em `67ab45c`; CI verde (`verify` job 155278269870): checkout em mod
 Evidência: `./scripts/test_plan_catalog.sh` passou duas vezes após a correção, com sem assinatura/assinatura inválida 401, confirmação válida, replay, redelivery, valor divergente, trial bloqueado, assinatura ativa bloqueada, imutabilidade e exatamente `solo:active:300`; `just check`, `just test` e `just e2e` passaram no SHA final. Navegador real validou processamento sem acesso, webhook HMAC pelo shell, Solo ativo após reload, contrato visível, ausência de cartão, bloqueio de novos checkouts, desktop e 360px/console limpos. Evidências em `docs/evidence/f30/plan-catalog.json` e `docs/evidence/f31/checkout-completion-browser.json`; decisão em `docs/adr/0020-confirmacao-checkout-teste.md`.
 
 Continuam abertos provedor externo real, portal/portal de outro cliente, cancelamento, upgrade/downgrade/conversão de trial, renovação, conciliação financeira e enforcement de minutos/créditos. Não fechar #31/#32.
+
+### F31 · [#32](https://github.com/Personed/Fio/issues/32) · PR [#112](https://github.com/Personed/Fio/pull/112)
+
+Implementado em `3650bc9`; CI verde (`verify` job 155303942686): checkout confirmado agora cria `billing_subscriptions` estável `sub_test_*`, separada da sessão de checkout, com termos imutáveis e índice de roteamento. `subscription.renewed` exige HMAC, valor/moeda contratados e `period_start` contíguo; replay reconcilia, segundo evento para o mesmo período não duplica, lacuna/valor divergente são 409, assinatura desconhecida 202 e eventos autenticados rejeitados permanecem com `processing_error` e sem efeito. A unicidade incorreta por assinatura foi substituída pela verificação de período/lock porque impediria renovações legítimas.
+
+Evidência: `./scripts/test_plan_catalog.sh` passou com períodos contíguos `2026-12-18/2027-01-18` e `2027-01-18/2027-02-18`, mesma assinatura, replay/redelivery, auditoria de três rejeições e regressão completa `just check`/`just test`/`just e2e`. Navegador real reprovou a linha futura como “ativa”; a UI foi corrigida e o reteste passou com linha futura apenas `renovação agendada`, topo atual ativo, checkout oculto, desktop/360px/console limpos. Evidências em `docs/evidence/f30/plan-catalog.json` e `docs/evidence/f31/subscription-renewal-browser.json`; decisão em `docs/adr/0021-assinatura-renovacao-teste.md`.
+
+Continuam abertos falha de pagamento, cancelamento/portal, upgrade/downgrade/conversão de trial, conciliação financeira, provedor externo real e enforcement de minutos/créditos. Não fechar #31/#32.

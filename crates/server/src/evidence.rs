@@ -482,7 +482,7 @@ fn sanitizer_patterns() -> &'static Vec<(Regex, &'static str)> {
                 "email",
             ),
             (
-                Regex::new(r"\b\+?\d[\d().\-\s]{7,}\d\b").expect("regex telefone"),
+                Regex::new(r"\+\d[\d().\-\s]{8,}\d|\b\d{2,3}[\s().-]+\d{4,5}[\s().-]*\d{4}\b|\b\d{10,11}\b").expect("regex telefone"),
                 "phone",
             ),
         ]

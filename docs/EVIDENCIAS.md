@@ -8,7 +8,7 @@ O manifesto vincula um objetivo a critério, repositórios, revisão base, revis
 
 ## Sanitização e limites
 
-- Texto ou JSON de cliente é reescrito antes do armazenamento, removendo chaves privadas, tokens, segredos nomeados, emails e números com formato de telefone. O relatório de sanitização fica no metadado, sem copiar o valor removido. Campos publicáveis do manifesto — ambiente, nome do teste, saída resumida, asserções e detalhes textuais do ambiente — passam pela mesma remoção antes de persistir; o hash de idempotência continua ligado ao pedido original exato.
+- Texto ou JSON de cliente é reescrito antes do armazenamento, removendo chaves privadas, tokens, segredos nomeados, emails e números com formato de telefone, sem apagar datas ISO ou versões técnicas que não sejam telefone. O relatório de sanitização fica no metadado, sem copiar o valor removido. Campos publicáveis do manifesto — ambiente, nome do teste, saída resumida, asserções e detalhes textuais do ambiente — passam pela mesma remoção antes de persistir; o hash de idempotência continua ligado ao pedido original exato.
 - Original técnico textual é separado como `technical_original`, permanece de uso interno e é bloqueado quando contém segredo reconhecível.
 - PNG/WebP/MP4/WebM técnico tem assinatura binária validada e fica restrito ao uso interno, porque esta fatia não faz inspeção de quadros/pixels.
 - Mídia binária destinada ao cliente é bloqueada enquanto não houver sanitização visual/áudio comprovada. O bloqueio ocorre antes de gravar os bytes.
@@ -28,12 +28,18 @@ O agendamento de retenção é persistido na mesma transação da intenção do 
 - `POST /v1/evidence-objects/{object_id}/links`
 - `GET /v1/evidence-objects/{object_id}/content?token=...`
 
+## Importação validada da prova V29
+
+`./scripts/test_evidence_v29_import.sh` usa a demonstração sintética F55/V29 versionada em `docs/evidence/f55-v29/` e a persiste pela API real em PostgreSQL isolado. A prova cria um objetivo e um manifesto por critério C1–C4, usando o digest da fixture `scripts/fixtures/v29_offline.js` como digest do teste e os digests dos manifestos base/candidata como revisões. Cada manifesto recebe artefatos relacionados com separação de classe: assertions e descrição textual entram como mídia textual de cliente sanitizada; screenshots PNG e vídeos WebM ficam como originais técnicos internos até existir sanitização binária. O teste confere digest/tamanho/estado de cada objeto, repetição idempotente de manifesto e objeto, listagem por objetivo, disponibilidade, link curto interno com `Cache-Control: private, no-store`, igualdade byte a byte do vídeo técnico de conflito e recusa de criação/leitura em outro espaço.
+
+Essa validação aproxima F26 de V29 sem afirmar automação: a execução Firecracker ainda não chama essa API sozinha, e o token do link é usado apenas no processo de teste, sem ser persistido em evidência pública.
+
 ## Limitações desta fatia
 
 - O backend de objetos é o filesystem local do nó de controle configurado; ainda não existe abstração comprovada para objeto externo replicado, restauração/backup de mídia ou operação multi-nó.
 - Não há sanitização de vídeo/imagem para publicação ao cliente; esses artefatos são bloqueados para `client_media` até existir redação visual/áudio auditável.
 - Links curtos são internos ao espaço autenticado. A projeção pública/privada de cliente de F49 ainda não consome esses objetos.
-- Não há superseding automático de manifesto por nova revisão, importação de relatórios externos nem associação automática ao SHA validado por F24/F55/F56.
+- Não há superseding automático de manifesto por nova revisão, importação automática de relatórios de execução nem associação automática ao SHA validado por F24/F55; já existe prova manual/API da importação dos artefatos V29.
 - O relógio usado é o relógio do servidor de controle; ainda não há carimbo de tempo externo.
 
 ## Prova sintética

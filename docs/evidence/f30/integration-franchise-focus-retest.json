@@ -1,0 +1,28 @@
+{
+  "escopo": "reteste focado de gerenciamento de foco nas confirmações inline",
+  "video": "/home/ubuntu/screencasts/rec-f30-integration-focus-retest/rec-f30-integration-focus-retest-edited.mp4",
+  "integracao": {
+    "foco": {
+      "text": "Confirmar remoção",
+      "tag": "BUTTON",
+      "id": "confirmar-remocao-integracao-12285a92-8933-4c6a-afb0-cd689d7e8cbf",
+      "focusVisible": true,
+      "outline": "rgb(103, 232, 249) solid 3px",
+      "confirmFocused": true
+    },
+    "cancelamento": "events=4\n987002=included"
+  },
+  "projeto": {
+    "foco": {
+      "text": "Confirmar remoção",
+      "tag": "BUTTON",
+      "id": "confirmar-remocao-projeto-ec55b63a-dda3-4d76-b651-274e60c6da9a",
+      "focusVisible": true,
+      "outline": "rgb(103, 232, 249) solid 3px",
+      "confirmFocused": true
+    },
+    "eventos_antes_cancelamento": "project_events_before_cancel=2",
+    "depois_cancelamento": "project_events_after_cancel=2\nproject_987002_alpha=included"
+  },
+  "resultado": "passou; sem nova falha observada no escopo"
+}

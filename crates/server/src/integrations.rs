@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use fio_adapters::plan_entitlements::active_project_limit;
+use fio_adapters::plan_entitlements::{active_project_limit, current_plan_access};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -278,6 +278,20 @@ fn test_installation_grant(external_id: &str) -> Result<InstallationGrant, Provi
                 metadata: serde_json::json!({"private": false, "test_catalog": "expired-plan-projects"}),
             }],
         }),
+        "987004" => Ok(InstallationGrant {
+            external_id: external_id.into(),
+            account_login: "octo-org".into(),
+            permissions: requested_permissions(),
+            repositories: vec![RepositoryGrant {
+                external_id: "41".into(),
+                owner_login: "octo-org".into(),
+                name: "delta".into(),
+                full_name: "octo-org/delta".into(),
+                default_branch: "main".into(),
+                permissions: requested_permissions(),
+                metadata: serde_json::json!({"private": false, "test_catalog": "integration-race"}),
+            }],
+        }),
         "test-installation-empty" => Ok(InstallationGrant {
             external_id: external_id.into(),
             account_login: "octo-org".into(),
@@ -510,6 +524,10 @@ async fn persist_installation_grant(
         .execute(&mut *tx)
         .await?;
     set_context(&mut tx, workspace_id, user_id).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('integration-plan'))")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await?;
     let existing = sqlx::query(
         "SELECT workspace_id, installation_id FROM installation_provider_index WHERE provider = 'github' AND external_id = $1",
     )
@@ -535,15 +553,29 @@ async fn persist_installation_grant(
         .await?;
         id
     } else {
+        let integration_limit = integration_plan_limit(&mut tx, workspace_id).await?;
+        let included_integrations = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM installations
+             WHERE workspace_id = $1 AND status = 'active' AND plan_state = 'included'",
+        )
+        .bind(workspace_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let plan_state = if included_integrations < i64::from(integration_limit) {
+            "included"
+        } else {
+            "plan_limited"
+        };
         sqlx::query(
-            "INSERT INTO installations (workspace_id, id, provider, external_id, status, account_login, permissions)
-             VALUES ($1, $2, 'github', $3, 'active', $4, $5)",
+            "INSERT INTO installations (workspace_id, id, provider, external_id, status, account_login, permissions, plan_state)
+             VALUES ($1, $2, 'github', $3, 'active', $4, $5, $6)",
         )
         .bind(workspace_id)
         .bind(installation_id)
         .bind(&grant.external_id)
         .bind(&grant.account_login)
         .bind(&grant.permissions)
+        .bind(plan_state)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -574,6 +606,13 @@ async fn upsert_repositories(
         .execute(&mut **tx)
         .await?;
     let project_limit = active_project_limit(tx, workspace_id).await?;
+    let installation_plan_state = sqlx::query_scalar::<_, String>(
+        "SELECT plan_state FROM installations WHERE workspace_id = $1 AND id = $2",
+    )
+    .bind(workspace_id)
+    .bind(installation_id)
+    .fetch_one(&mut **tx)
+    .await?;
     let mut included_count = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM projects
          WHERE workspace_id = $1 AND status = 'active' AND plan_state = 'included'",
@@ -659,12 +698,13 @@ async fn upsert_repositories(
             continue;
         }
 
-        let plan_state = if included_count < i64::from(project_limit) {
-            included_count += 1;
-            "included"
-        } else {
-            "plan_limited"
-        };
+        let plan_state =
+            if installation_plan_state == "included" && included_count < i64::from(project_limit) {
+                included_count += 1;
+                "included"
+            } else {
+                "plan_limited"
+            };
         sqlx::query(
             "INSERT INTO projects (workspace_id, id, installation_id, external_id, name, default_branch, sync_state, status, plan_state)
              VALUES ($1, $2, $3, $4, $5, $6, 'pending', 'active', $7)",
@@ -689,12 +729,221 @@ async fn upsert_repositories(
     .await
 }
 
+#[derive(Debug, Deserialize)]
+pub struct IntegrationPlanSelectionRequest {
+    pub include: bool,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+async fn integration_plan_limit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+) -> Result<i32, sqlx::Error> {
+    if let Some(plan) = current_plan_access(tx, workspace_id).await? {
+        if matches!(plan.access_state.as_str(), "trialing" | "active") {
+            return Ok(plan.integration_units);
+        }
+        return Ok(0);
+    }
+    let had_period = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM usage_periods WHERE workspace_id = $1)",
+    )
+    .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if had_period {
+        return Ok(0);
+    }
+    sqlx::query_scalar::<_, i32>(
+        "SELECT integration_units FROM plan_catalog_versions
+         WHERE plan_key = 'trial' AND lifecycle_status = 'active'
+         ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map(|value| value.unwrap_or(0))
+}
+
+pub async fn select_integration_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(installation_id): Path<Uuid>,
+    Json(request): Json<IntegrationPlanSelectionRequest>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let key = request.idempotency_key.trim();
+    if key.is_empty() || key.len() > 120 || request.reason.len() > 500 {
+        return (StatusCode::BAD_REQUEST, "escolha de integração inválida").into_response();
+    }
+    let action = if request.include {
+        "include"
+    } else {
+        "exclude"
+    };
+    let target = if request.include {
+        "included"
+    } else {
+        "plan_limited"
+    };
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('integration-plan'))")
+        .bind(auth.workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let existing = sqlx::query(
+        "SELECT installation_id, action FROM integration_plan_selection_events WHERE workspace_id=$1 AND idempotency_key=$2",
+    )
+    .bind(auth.workspace_id)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await;
+    let existing = match existing {
+        Ok(existing) => existing,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if let Some(row) = existing {
+        if row.get::<Uuid, _>("installation_id") != installation_id
+            || row.get::<String, _>("action") != action
+        {
+            return (StatusCode::CONFLICT, "idempotency_key_conflict").into_response();
+        }
+        let state = sqlx::query_scalar::<_, String>(
+            "SELECT plan_state FROM installations WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(auth.workspace_id)
+        .bind(installation_id)
+        .fetch_one(&mut *tx)
+        .await;
+        let state = match state {
+            Ok(state) => state,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return Json(serde_json::json!({"schema":"fio-integration-plan-selection-v1","installation_id":installation_id,"plan_state":state,"idempotent_replay":true})).into_response();
+    }
+    let row = sqlx::query(
+        "SELECT status, plan_state FROM installations WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(auth.workspace_id)
+    .bind(installation_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(row) = row else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if row.get::<String, _>("status") != "active" {
+        return (StatusCode::CONFLICT, "integration_not_active").into_response();
+    }
+    let from = row.get::<String, _>("plan_state");
+    let mut limit = 0;
+    let mut included_count = 0_i64;
+    if request.include && from != "included" {
+        limit = match integration_plan_limit(&mut tx, auth.workspace_id).await {
+            Ok(value) => value,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        included_count = match sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM installations WHERE workspace_id=$1 AND status='active' AND plan_state='included'",
+        )
+        .bind(auth.workspace_id)
+        .fetch_one(&mut *tx)
+        .await
+        {
+            Ok(count) => count,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if included_count >= i64::from(limit) {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"error":"integration_plan_capacity","integration_limit":limit,"included_integrations":included_count})),
+            )
+                .into_response();
+        }
+    }
+    if from != target
+        && sqlx::query("UPDATE installations SET plan_state=$3, updated_at=now() WHERE workspace_id=$1 AND id=$2")
+            .bind(auth.workspace_id)
+            .bind(installation_id)
+            .bind(target)
+            .execute(&mut *tx)
+            .await
+            .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !request.include
+        && sqlx::query(
+            "UPDATE projects SET plan_state='plan_limited', updated_at=now()
+             WHERE workspace_id=$1 AND installation_id=$2 AND plan_state='included'",
+        )
+        .bind(auth.workspace_id)
+        .bind(installation_id)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if sqlx::query(
+        "INSERT INTO integration_plan_selection_events
+         (workspace_id,id,installation_id,idempotency_key,action,from_state,to_state,reason,actor_user_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .bind(auth.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(installation_id)
+    .bind(key)
+    .bind(action)
+    .bind(&from)
+    .bind(target)
+    .bind(&request.reason)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(serde_json::json!({"schema":"fio-integration-plan-selection-v1","installation_id":installation_id,"plan_state":target,"integration_limit":limit,"included_integrations":included_count,"idempotent_replay":false})).into_response()
+}
+
 #[derive(Debug, Serialize)]
 pub struct InstallationSummary {
     pub id: Uuid,
     pub external_id: String,
     pub account_login: Option<String>,
     pub access_state: String,
+    pub plan_state: String,
     pub permissions: serde_json::Value,
     pub missing_permissions: Vec<&'static str>,
     pub repositories: usize,
@@ -715,7 +964,7 @@ pub async fn list_installations(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let rows = sqlx::query(
-        "SELECT i.id, i.external_id, i.account_login, i.access_state, i.permissions,
+        "SELECT i.id, i.external_id, i.account_login, i.access_state, i.plan_state, i.permissions,
                 count(r.external_id)::int AS repositories
          FROM installations i
          LEFT JOIN installation_repositories r
@@ -739,6 +988,7 @@ pub async fn list_installations(
                     external_id: row.get("external_id"),
                     account_login: row.get("account_login"),
                     access_state: row.get("access_state"),
+                    plan_state: row.get("plan_state"),
                     missing_permissions: missing_permissions(&permissions),
                     permissions,
                     repositories: row.get::<i32, _>("repositories") as usize,

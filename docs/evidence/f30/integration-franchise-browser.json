@@ -1,0 +1,138 @@
+{
+  "ambiente": {
+    "worktree": "/tmp/fio-f30-integration-quota-worktree",
+    "navegador": "Chrome real",
+    "backend": "127.0.0.1:4100",
+    "vite": "127.0.0.1:4300",
+    "banco": "fio_integration_quota_test"
+  },
+  "video_principal": "/home/ubuntu/screencasts/rec-f30-integration-quota-flow/rec-f30-integration-quota-flow-edited.mp4",
+  "video_incompleto_superseded": "/home/ubuntu/screencasts/rec-f30-integration-quota/rec-f30-integration-quota-edited.mp4",
+  "estado_inicial": {
+    "count": 5,
+    "installationCards": [
+      {
+        "title": "Instalação 987001",
+        "state": "active · incluída no plano",
+        "visible": true
+      },
+      {
+        "title": "Instalação 987002",
+        "state": "active · fora da franquia",
+        "visible": true
+      }
+    ],
+    "firstThreeTitles": [
+      "Instalação 987001",
+      "Instalação 987002",
+      "octo-org/alpha"
+    ],
+    "overlaps": [],
+    "scrollWidth": 1265,
+    "clientWidth": 1265
+  },
+  "erro_capacidade": {
+    "text": "A franquia de integrações está cheia; remova explicitamente outra integração antes de incluir esta.",
+    "inside987002": true,
+    "visible": true,
+    "fullyVisible": true,
+    "rect": {
+      "top": 698.8359375,
+      "bottom": 800.8203125,
+      "left": 459,
+      "right": 806
+    },
+    "scrollY": 0,
+    "state987002": "active · fora da franquia",
+    "state987001": "active · incluída no plano"
+  },
+  "apos_remocao": {
+    "inst987001": "active · fora da franquia",
+    "project987001": "active · pending · fora da franquia",
+    "projectFranchise": true,
+    "contextProject": "Espaço: Espaço de fio-test-user · Cliente: interno · Projeto: nenhum"
+  },
+  "apos_inclusao": {
+    "inst987002": "active · incluída no plano",
+    "dependents": [
+      {
+        "title": "octo-org/alpha",
+        "state": "active · pending · fora da franquia",
+        "blocked": true
+      },
+      {
+        "title": "octo-org/beta",
+        "state": "active · pending · fora da franquia",
+        "blocked": true
+      }
+    ],
+    "nonPromoted": true
+  },
+  "reload_desktop": {
+    "inst987001": "active · fora da franquia",
+    "inst987002": "active · incluída no plano",
+    "cards": 5,
+    "clientWidth": 1265,
+    "scrollWidth": 1265,
+    "scrollX": 0,
+    "overflowingCount": 0
+  },
+  "mobile_360": {
+    "clientWidth": 360,
+    "innerWidth": 360,
+    "scrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0,
+    "overflowing": [],
+    "cards": [
+      {
+        "title": "Instalação 987001",
+        "width": 310,
+        "left": 25,
+        "right": 335
+      },
+      {
+        "title": "Instalação 987002",
+        "width": 310,
+        "left": 25,
+        "right": 335
+      },
+      {
+        "title": "octo-org/alpha",
+        "width": 310,
+        "left": 25,
+        "right": 335
+      },
+      {
+        "title": "octo-org/alpha",
+        "width": 310,
+        "left": 25,
+        "right": 335
+      },
+      {
+        "title": "octo-org/beta",
+        "width": 310,
+        "left": 25,
+        "right": 335
+      }
+    ]
+  },
+  "foco_cancelar": {
+    "text": "Cancelar",
+    "tag": "BUTTON",
+    "focusVisible": true,
+    "outline": "rgb(103, 232, 249) solid 3px"
+  },
+  "perda_foco_confirmacao": {
+    "activeTag": "BODY",
+    "confirmExists": true,
+    "cancelExists": true,
+    "focusLostToBody": true
+  },
+  "console": "total=6 critical=0\n[]",
+  "achados": [
+    "Foco é perdido para BODY quando Remover da franquia é substituído por Confirmar remoção/Cancelar; navegação posterior ainda alcança Cancelar, mas não há gerenciamento de foco."
+  ]
+}

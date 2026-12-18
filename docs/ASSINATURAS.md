@@ -22,6 +22,8 @@ O menu Conta já consulta `/v1/account/plan` e mostra, em modo teste, período v
 
 A retenção de mídia de novas evidências agora é enforcement real do plano: trial não aceita mais de 3 dias por API e o servidor não reduz/concede silenciosamente. Ver [ADR 0014](adr/0014-retencao-midia-por-plano.md).
 
+A franquia de integrações agora tem classificação e escolha explícita: excedentes permanecem visíveis como fora do plano, inclusão respeita `integration_units`, exclusão exige confirmação e dependentes não são promovidos automaticamente. Ver [ADR 0015](adr/0015-franquia-integracoes.md).
+
 Ainda faltam emissão administrativa auditada, checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, cotas operacionais de mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado

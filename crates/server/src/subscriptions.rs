@@ -1,11 +1,12 @@
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -1416,6 +1417,80 @@ fn billing_subscription_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde
     })
 }
 
+enum CancelSubscriptionError {
+    NotFound,
+    PeriodMissing,
+    Database,
+}
+
+async fn cancel_subscription_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    requested_by_user_id: Uuid,
+    reason: &str,
+    billing_customer_id: Option<Uuid>,
+) -> Result<(sqlx::postgres::PgRow, bool), CancelSubscriptionError> {
+    let subscription = sqlx::query(
+        "SELECT * FROM billing_subscriptions
+         WHERE workspace_id=$1 AND ($2::uuid IS NULL OR billing_customer_id=$2)
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(billing_customer_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| CancelSubscriptionError::Database)?;
+    let Some(subscription) = subscription else {
+        return Err(CancelSubscriptionError::NotFound);
+    };
+    if subscription.get::<String, _>("status") == "cancelled" {
+        return Ok((subscription, true));
+    }
+    let effective = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
+        "SELECT max(period_end) FROM usage_periods
+         WHERE workspace_id=$1 AND provider_subscription_id=$2",
+    )
+    .bind(workspace_id)
+    .bind(subscription.get::<String, _>("provider_subscription_id"))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| CancelSubscriptionError::Database)?;
+    let Some(effective_date) = effective else {
+        return Err(CancelSubscriptionError::PeriodMissing);
+    };
+    let updated = sqlx::query(
+        "UPDATE billing_subscriptions
+         SET status='cancelled', cancel_requested_at=now(), cancel_requested_by_user_id=$3,
+             cancellation_reason=$4, cancel_effective_date=$5, updated_at=now()
+         WHERE workspace_id=$1 AND id=$2
+         RETURNING *",
+    )
+    .bind(workspace_id)
+    .bind(subscription.get::<Uuid, _>("id"))
+    .bind(requested_by_user_id)
+    .bind(reason)
+    .bind(effective_date)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| CancelSubscriptionError::Database)?;
+    let Some(updated) = updated else {
+        return Err(CancelSubscriptionError::Database);
+    };
+    Ok((updated, false))
+}
+
+fn cancel_subscription_error(error: CancelSubscriptionError) -> Response {
+    match error {
+        CancelSubscriptionError::NotFound => StatusCode::NOT_FOUND.into_response(),
+        CancelSubscriptionError::PeriodMissing => invitation_error(
+            StatusCode::CONFLICT,
+            "subscription_period_missing",
+            "assinatura sem período confirmado não pode ser cancelada",
+        ),
+        CancelSubscriptionError::Database => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 pub async fn cancel_billing_subscription(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1463,76 +1538,426 @@ pub async fn cancel_billing_subscription(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let subscription = sqlx::query(
-        "SELECT * FROM billing_subscriptions
-         WHERE workspace_id=$1
-         ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+    let result = cancel_subscription_row(
+        &mut tx,
+        auth.workspace_id,
+        auth.user_id,
+        "user_requested_test_mode",
+        None,
     )
-    .bind(auth.workspace_id)
-    .fetch_optional(&mut *tx)
     .await;
-    let subscription = match subscription {
-        Ok(row) => row,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
-    let Some(subscription) = subscription else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if subscription.get::<String, _>("status") == "cancelled" {
-        if tx.commit().await.is_err() {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        return (
-            StatusCode::OK,
-            Json(billing_subscription_json(&subscription, true)),
-        )
-            .into_response();
-    }
-    let effective = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
-        "SELECT max(period_end) FROM usage_periods
-         WHERE workspace_id=$1 AND provider_subscription_id=$2",
-    )
-    .bind(auth.workspace_id)
-    .bind(subscription.get::<String, _>("provider_subscription_id"))
-    .fetch_one(&mut *tx)
-    .await;
-    let effective = match effective {
-        Ok(value) => value,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
-    let Some(effective_date) = effective else {
-        return invitation_error(
-            StatusCode::CONFLICT,
-            "subscription_period_missing",
-            "assinatura sem período confirmado não pode ser cancelada",
-        );
-    };
-    let updated = sqlx::query(
-        "UPDATE billing_subscriptions
-         SET status='cancelled', cancel_requested_at=now(), cancel_requested_by_user_id=$3,
-             cancellation_reason='user_requested_test_mode', cancel_effective_date=$4, updated_at=now()
-         WHERE workspace_id=$1 AND id=$2
-         RETURNING *",
-    )
-    .bind(auth.workspace_id)
-    .bind(subscription.get::<Uuid, _>("id"))
-    .bind(auth.user_id)
-    .bind(effective_date)
-    .fetch_optional(&mut *tx)
-    .await;
-    let updated = match updated {
-        Ok(row) => row,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
-    let Some(updated) = updated else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let (subscription, replay) = match result {
+        Ok(result) => result,
+        Err(error) => return cancel_subscription_error(error),
     };
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     (
         StatusCode::OK,
-        Json(billing_subscription_json(&updated, false)),
+        Json(billing_subscription_json(&subscription, replay)),
+    )
+        .into_response()
+}
+
+fn billing_portal_periods_json(rows: &[sqlx::postgres::PgRow]) -> Vec<serde_json::Value> {
+    rows.iter()
+        .map(|row| {
+            serde_json::json!({
+                "period_start": row.get::<chrono::NaiveDate, _>("period_start"),
+                "period_end": row.get::<chrono::NaiveDate, _>("period_end"),
+                "access_state": row.get::<String, _>("access_state"),
+                "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > chrono::Utc::now().date_naive(),
+            })
+        })
+        .collect()
+}
+
+fn billing_portal_json(
+    session: &sqlx::postgres::PgRow,
+    subscription: Option<&sqlx::postgres::PgRow>,
+    periods: &[sqlx::postgres::PgRow],
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-test-billing-portal-v1",
+        "provider": session.get::<String, _>("provider"),
+        "provider_portal_session_id": session.get::<String, _>("provider_portal_session_id"),
+        "expires_at": session.get::<chrono::DateTime<chrono::Utc>, _>("expires_at"),
+        "subscription": subscription.map(|row| serde_json::json!({
+            "plan_key": row.get::<String, _>("plan_key"),
+            "status": row.get::<String, _>("status"),
+            "amount_minor": row.get::<i64, _>("amount_minor"),
+            "currency": row.get::<String, _>("currency"),
+            "periodicity": row.get::<String, _>("periodicity"),
+            "cancel_effective_date": row.get::<Option<chrono::NaiveDate>, _>("cancel_effective_date"),
+        })),
+        "periods": billing_portal_periods_json(periods),
+    })
+}
+
+async fn billing_portal_route(state: &AppState, token: &str) -> Result<(Uuid, Uuid), StatusCode> {
+    if token.len() != 67 || !token.starts_with("pt_") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let token_digest = hex::encode(Sha256::digest(token.as_bytes()));
+    let route = sqlx::query(
+        "SELECT workspace_id, billing_portal_session_id, expires_at
+         FROM billing_portal_token_index
+         WHERE provider='test-local' AND token_digest=$1",
+    )
+    .bind(token_digest)
+    .fetch_optional(state.db.pool())
+    .await;
+    match route {
+        Ok(Some(row)) => {
+            if row.get::<chrono::DateTime<chrono::Utc>, _>("expires_at") <= chrono::Utc::now() {
+                return Err(StatusCode::GONE);
+            }
+            Ok((
+                row.get::<Uuid, _>("workspace_id"),
+                row.get::<Uuid, _>("billing_portal_session_id"),
+            ))
+        }
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+async fn billing_portal_snapshot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    portal_session_id: Uuid,
+) -> Option<serde_json::Value> {
+    let session =
+        sqlx::query("SELECT * FROM billing_portal_sessions WHERE workspace_id=$1 AND id=$2")
+            .bind(workspace_id)
+            .bind(portal_session_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .ok()??;
+    let billing_customer_id = session.get::<Uuid, _>("billing_customer_id");
+    let subscription = sqlx::query(
+        "SELECT * FROM billing_subscriptions
+         WHERE workspace_id=$1 AND billing_customer_id=$2
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(billing_customer_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .ok()?;
+    let periods = if let Some(subscription) = subscription.as_ref() {
+        sqlx::query(
+            "SELECT period_start, period_end, access_state FROM usage_periods
+             WHERE workspace_id=$1 AND provider_subscription_id=$2
+             ORDER BY period_start",
+        )
+        .bind(workspace_id)
+        .bind(subscription.get::<String, _>("provider_subscription_id"))
+        .fetch_all(&mut **tx)
+        .await
+        .ok()?
+    } else {
+        Vec::new()
+    };
+    Some(billing_portal_json(
+        &session,
+        subscription.as_ref(),
+        &periods,
+    ))
+}
+
+fn billing_portal_unavailable_response() -> Response {
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "schema": "fio-test-billing-portal-v1",
+            "session_state": "expired",
+            "subscription": null,
+            "periods": [],
+        })),
+    )
+        .into_response()
+}
+
+pub async fn read_billing_test_portal(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(token) = params.get("token") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (workspace_id, portal_session_id) = match billing_portal_route(&state, token).await {
+        Ok(route) => route,
+        Err(StatusCode::GONE) => return billing_portal_unavailable_response(),
+        Err(status) => return status.into_response(),
+    };
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, workspace_id, Uuid::nil())
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let revoked = sqlx::query_scalar::<_, bool>(
+        "SELECT revoked_at IS NOT NULL FROM billing_portal_sessions WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace_id)
+    .bind(portal_session_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    match revoked {
+        Ok(Some(true)) => return billing_portal_unavailable_response(),
+        Ok(Some(false)) => {}
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let Some(body) = billing_portal_snapshot(&mut tx, workspace_id, portal_session_id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BillingPortalCancelRequest {
+    pub token: String,
+}
+
+pub async fn cancel_billing_test_portal(
+    State(state): State<AppState>,
+    Json(payload): Json<BillingPortalCancelRequest>,
+) -> Response {
+    let (workspace_id, portal_session_id) = match billing_portal_route(&state, &payload.token).await
+    {
+        Ok(route) => route,
+        Err(status) => return status.into_response(),
+    };
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, workspace_id, Uuid::nil())
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let session = sqlx::query(
+        "SELECT billing_customer_id, revoked_at, created_by_user_id FROM billing_portal_sessions WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(portal_session_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let session = match session {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(session) = session else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if session
+        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("revoked_at")
+        .is_some()
+    {
+        return StatusCode::GONE.into_response();
+    }
+    let result = cancel_subscription_row(
+        &mut tx,
+        workspace_id,
+        session.get::<Uuid, _>("created_by_user_id"),
+        "portal_user_requested_test_mode",
+        Some(session.get::<Uuid, _>("billing_customer_id")),
+    )
+    .await;
+    let (subscription, replay) = match result {
+        Ok(result) => result,
+        Err(error) => return cancel_subscription_error(error),
+    };
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(billing_subscription_json(&subscription, replay)),
+    )
+        .into_response()
+}
+
+pub async fn revoke_billing_portal_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let owner = match sqlx::query_scalar::<_, bool>(
+        "SELECT owner_user_id = $2 FROM workspaces WHERE id = $1",
+    )
+    .bind(auth.workspace_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(owner)) => owner,
+        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if !owner {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode revogar portais de cobrança",
+        );
+    }
+    let revoked = sqlx::query(
+        "UPDATE billing_portal_sessions SET revoked_at=now()
+         WHERE workspace_id=$1 AND provider='test-local' AND revoked_at IS NULL AND expires_at > now()",
+    )
+    .bind(auth.workspace_id)
+    .execute(&mut *tx)
+    .await;
+    let revoked_count = match revoked {
+        Ok(result) => result.rows_affected(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "schema": "fio-billing-portal-revoke-v1",
+            "revoked_count": revoked_count,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn create_billing_portal_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let owner = match sqlx::query_scalar::<_, bool>(
+        "SELECT owner_user_id = $2 FROM workspaces WHERE id = $1",
+    )
+    .bind(auth.workspace_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(owner)) => owner,
+        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if !owner {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode abrir portal de cobrança",
+        );
+    }
+    let customer = sqlx::query(
+        "SELECT * FROM billing_customers WHERE workspace_id=$1 AND provider='test-local'",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let customer = match customer {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(customer) = customer else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let portal_id = Uuid::new_v4();
+    let provider_portal_session_id = format!("bps_test_{}", Uuid::new_v4().simple());
+    let token = format!("pt_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let token_digest = hex::encode(Sha256::digest(token.as_bytes()));
+    let inserted = sqlx::query(
+        "INSERT INTO billing_portal_sessions
+         (workspace_id,id,billing_customer_id,provider,provider_portal_session_id,expires_at,created_by_user_id)
+         VALUES ($1,$2,$3,'test-local',$4,now() + interval '20 minutes',$5)
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(portal_id)
+    .bind(customer.get::<Uuid, _>("id"))
+    .bind(&provider_portal_session_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let session = match inserted {
+        Ok(Some(row)) => row,
+        Ok(None) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let indexed = sqlx::query(
+        "INSERT INTO billing_portal_token_index
+         (provider,token_digest,workspace_id,billing_portal_session_id,expires_at)
+         VALUES ('test-local',$1,$2,$3,$4)",
+    )
+    .bind(&token_digest)
+    .bind(auth.workspace_id)
+    .bind(portal_id)
+    .bind(session.get::<chrono::DateTime<chrono::Utc>, _>("expires_at"))
+    .execute(&mut *tx)
+    .await;
+    if indexed.is_err() || tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "schema": "fio-billing-portal-session-create-v1",
+            "provider": "test-local",
+            "provider_portal_session_id": provider_portal_session_id,
+            "expires_at": session.get::<chrono::DateTime<chrono::Utc>, _>("expires_at"),
+            "portal_path": format!("/?portal_token={token}"),
+        })),
     )
         .into_response()
 }

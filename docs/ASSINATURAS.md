@@ -40,6 +40,8 @@ O cancelamento em modo teste já é auditado e exige confirmação do dono: impe
 
 Falha de renovação em modo teste move a assinatura para pagamento pendente sem conceder período novo. Uma renovação válida e contígua recupera a assinatura uma única vez; evento repetido ou período já confirmado não cria cobrança/período duplicado. Ver [ADR 0023](adr/0023-falha-pagamento-assinatura-teste.md).
 
+Portal de cobrança em modo teste já existe com token curto gravado só como hash, expiração, revogação e vínculo exclusivo ao cliente que originou a sessão. O portal permite consultar períodos e cancelar renovação sem aceitar espaço/cliente forjado. Ver [ADR 0024](adr/0024-portal-cobranca-teste.md).
+
 Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, minutos/conversão operacional e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado

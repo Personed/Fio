@@ -82,6 +82,31 @@ type AssinaturaCobranca = {
   cancellation_reason: string | null;
 };
 
+type PortalAssinaturaTeste = {
+  plan_key: string;
+  status: string;
+  amount_minor: number;
+  currency: string;
+  periodicity: string;
+  cancel_effective_date: string | null;
+};
+
+type PortalPeriodoTeste = {
+  period_start: string;
+  period_end: string;
+  access_state: string;
+  scheduled: boolean;
+};
+
+type PortalCobrancaTesteDados = {
+  session_state?: string;
+  provider?: string;
+  provider_portal_session_id?: string;
+  expires_at?: string;
+  subscription: PortalAssinaturaTeste | null;
+  periods: PortalPeriodoTeste[];
+};
+
 type ContaPlano = {
   current: PeriodoPlano | null;
   history: PeriodoPlano[];
@@ -1666,6 +1691,97 @@ function SecaoPrioridadeObjetivos({ priorizacao }: { priorizacao?: PriorizacaoOb
   );
 }
 
+function PortalCobrancaTeste({ token }: { token: string }) {
+  const [portal, setPortal] = useState<PortalCobrancaTesteDados | null>(null);
+  const [estado, setEstado] = useState<'carregando' | 'erro' | 'expirado' | 'pronto'>('carregando');
+  const [confirmar, setConfirmar] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const [erro, setErro] = useState('');
+
+  async function carregar() {
+    try {
+      const dados = await api<PortalCobrancaTesteDados>(`/v1/billing-test-portal?token=${encodeURIComponent(token)}`);
+      if (dados.session_state === 'expired') {
+        setPortal(null);
+        setEstado('expirado');
+      } else {
+        setPortal(dados);
+        setEstado('pronto');
+      }
+    } catch (error) {
+      setEstado((error as Error & { status?: number }).status === 410 ? 'expirado' : 'erro');
+    }
+  }
+
+  useEffect(() => {
+    void carregar();
+  }, []);
+
+  useEffect(() => {
+    if (confirmar) document.getElementById('portal-confirmar-cancelamento')?.focus();
+  }, [confirmar]);
+
+  async function cancelar() {
+    setErro('');
+    setOcupado(true);
+    try {
+      const response = await fetch('/v1/billing-test-portal/cancel', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      setConfirmar(false);
+      await carregar();
+    } catch {
+      setErro('Não foi possível cancelar a renovação neste portal; nenhum outro cliente foi alterado.');
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  const dataLocal = (data: string) => new Date(`${data}T00:00:00`).toLocaleDateString('pt-BR');
+  return (
+    <main className="app portal-cobranca-teste">
+      <header className="topo">
+        <div><h1>Portal de cobrança de teste</h1><p>Provedor test-local · sessão curta · nenhum cartão é armazenado.</p></div>
+      </header>
+      {estado === 'carregando' && <p>Verificando portal…</p>}
+      {estado === 'expirado' && <div className="empty"><strong>Portal expirado.</strong><span>Peça ao responsável pelo espaço uma nova sessão de portal; este link não concede mais acesso.</span></div>}
+      {estado === 'erro' && <div className="empty"><strong>Portal inválido.</strong><span>O token não corresponde a uma sessão ativa do provedor de teste.</span></div>}
+      {estado === 'pronto' && portal && (
+        <section className="panel" aria-label="Assinatura no portal de teste">
+          <h2>Assinatura de teste</h2>
+          {portal.subscription ? (
+            <>
+              <p>{portal.subscription.plan_key} · {portal.subscription.status === 'active' ? 'ativa' : portal.subscription.status === 'past_due' ? 'pagamento pendente' : 'cancelada'} · {(portal.subscription.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: portal.subscription.currency })} / {portal.subscription.periodicity === 'monthly' ? 'mês' : 'período'}</p>
+              {portal.subscription.cancel_effective_date && <p>Renovação cancelada; o acesso confirmado continua até {dataLocal(portal.subscription.cancel_effective_date)}.</p>}
+              <ul>
+                {portal.periods.map((periodo) => (
+                  <li key={`${periodo.period_start}-${periodo.period_end}`}>{dataLocal(periodo.period_start)}–{dataLocal(periodo.period_end)}: {periodo.scheduled ? 'renovação agendada' : periodo.access_state}</li>
+                ))}
+              </ul>
+              {portal.subscription.status !== 'cancelled' && (
+                <div className="card-actions">
+                  {confirmar ? (
+                    <>
+                      <span>Cancelar impede novas renovações; períodos já confirmados continuam até o fim.</span>
+                      <button id="portal-confirmar-cancelamento" type="button" disabled={ocupado} onClick={cancelar}>{ocupado ? 'Cancelando…' : 'Confirmar cancelamento'}</button>
+                      <button type="button" disabled={ocupado} onClick={() => setConfirmar(false)}>Manter renovação</button>
+                    </>
+                  ) : <button type="button" disabled={ocupado} onClick={() => setConfirmar(true)}>Cancelar renovação de teste</button>}
+                </div>
+              )}
+            </>
+          ) : <div className="empty"><strong>Nenhuma assinatura neste cliente.</strong><span>Este portal está vinculado somente ao cliente de cobrança que originou a sessão.</span></div>}
+          {erro && <p className="erro" role="alert">{erro}</p>}
+          <p><small>Esta sessão expira em {portal.expires_at ? new Date(portal.expires_at).toLocaleString('pt-BR') : 'instante indisponível'} e não aceita espaço, cliente ou assinatura informados pelo navegador.</small></p>
+        </section>
+      )}
+    </main>
+  );
+}
+
 function App() {
   const [area, setArea] = useState<Area>('conversa');
   const [saude, setSaude] = useState<Carregamento>('verificando');
@@ -1677,6 +1793,9 @@ function App() {
   const [checkoutOcupado, setCheckoutOcupado] = useState('');
   const [erroCheckout, setErroCheckout] = useState('');
   const [confirmarCancelamentoAssinatura, setConfirmarCancelamentoAssinatura] = useState(false);
+  const [portalCobrancaUrl, setPortalCobrancaUrl] = useState('');
+  const [portalCobrancaOcupado, setPortalCobrancaOcupado] = useState(false);
+  const [portalCobrancaRevogado, setPortalCobrancaRevogado] = useState(false);
   const [checkoutFocoPendente, setCheckoutFocoPendente] = useState(false);
   const checkoutStatusRef = useRef<HTMLParagraphElement>(null);
   const [conviteTrial, setConviteTrial] = useState('');
@@ -1988,6 +2107,34 @@ function App() {
       setErroCheckout('Não foi possível registrar o retorno do checkout de teste; o estado anterior foi preservado.');
     } finally {
       setCheckoutOcupado('');
+    }
+  }
+
+  async function prepararPortalCobranca() {
+    setErroCheckout('');
+    setPortalCobrancaRevogado(false);
+    setPortalCobrancaOcupado(true);
+    try {
+      const resposta = await api<{ portal_path: string }>('/v1/account/billing-portal-session', mutacao('POST', {}));
+      setPortalCobrancaUrl(resposta.portal_path);
+    } catch {
+      setErroCheckout('Não foi possível preparar o portal de cobrança de teste.');
+    } finally {
+      setPortalCobrancaOcupado(false);
+    }
+  }
+
+  async function revogarPortaisCobranca() {
+    setErroCheckout('');
+    setPortalCobrancaOcupado(true);
+    try {
+      await api('/v1/account/billing-portal-sessions/revoke-open', mutacao('POST', {}));
+      setPortalCobrancaUrl('');
+      setPortalCobrancaRevogado(true);
+    } catch {
+      setErroCheckout('Não foi possível revogar os portais de cobrança de teste.');
+    } finally {
+      setPortalCobrancaOcupado(false);
     }
   }
 
@@ -2554,6 +2701,14 @@ function App() {
                         {erroCobranca && <p className="erro" role="alert">{erroCobranca}</p>}
                       </div>
                     )}
+                    {contaPlano.billing_customer && (
+                      <div className="card-actions">
+                        <button type="button" disabled={portalCobrancaOcupado} onClick={prepararPortalCobranca}>{portalCobrancaOcupado ? 'Preparando…' : 'Preparar portal de cobrança de teste'}</button>
+                        {portalCobrancaUrl && <a href={portalCobrancaUrl} target="_blank" rel="noopener noreferrer">Abrir portal de cobrança de teste</a>}
+                        <button type="button" disabled={portalCobrancaOcupado} onClick={revogarPortaisCobranca}>Revogar portais abertos</button>
+                        {portalCobrancaRevogado && <span role="status">Portais abertos revogados.</span>}
+                      </div>
+                    )}
                     {contaPlano.billing_subscription && (
                       <p>Assinatura de teste: {contaPlano.billing_subscription.status === 'active' ? 'ativa' : contaPlano.billing_subscription.status === 'past_due' ? 'pagamento pendente' : 'cancelada'}.</p>
                     )}
@@ -2843,8 +2998,14 @@ function App() {
   );
 }
 
+function Raiz() {
+  const portalToken = new URLSearchParams(window.location.search).get('portal_token');
+  if (portalToken) return <PortalCobrancaTeste token={portalToken} />;
+  return <App />;
+}
+
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <Raiz />
   </React.StrictMode>,
 );

@@ -8,6 +8,8 @@ pub struct PlanAccess {
     pub catalog_version: i32,
     pub access_state: String,
     pub currency: String,
+    pub period_start: chrono::NaiveDate,
+    pub period_end: chrono::NaiveDate,
     pub active_projects: i32,
     pub concurrent_operations: i32,
     pub included_units: i64,
@@ -24,6 +26,13 @@ impl PlanAccess {
     pub fn includes_tool(&self, tool: &str) -> bool {
         self.included_tools.iter().any(|item| item == tool)
     }
+
+    /// Ferramentas sensíveis podem ser contratadas apenas para o ambiente de
+    /// teste usando o sufixo `.test` no catálogo. A chave operacional real do
+    /// registro permanece sem sufixo.
+    pub fn includes_test_tool(&self, tool: &str) -> bool {
+        self.includes_tool(tool) || self.includes_tool(&format!("{tool}.test"))
+    }
 }
 
 pub async fn current_plan_access(
@@ -32,7 +41,7 @@ pub async fn current_plan_access(
 ) -> Result<Option<PlanAccess>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT up.plan_key, up.catalog_version, up.access_state, catalog.currency,
-                catalog.active_projects, catalog.concurrent_operations, catalog.included_units,
+                up.period_start, up.period_end, catalog.active_projects, catalog.concurrent_operations, catalog.included_units,
                 catalog.execution_minutes, catalog.media_retention_days, catalog.message_units,
                 catalog.integration_units, catalog.included_tools, up.contract, up.contract_digest
          FROM usage_periods up
@@ -66,6 +75,8 @@ pub async fn current_plan_access(
         catalog_version: row.get("catalog_version"),
         access_state: row.get("access_state"),
         currency: row.get("currency"),
+        period_start: row.get("period_start"),
+        period_end: row.get("period_end"),
         active_projects: row.get("active_projects"),
         concurrent_operations: row.get("concurrent_operations"),
         included_units: row.get("included_units"),

@@ -215,7 +215,7 @@ import sys,uuid
 workspace,user,goal_a1,goal_b1,goal_a2=sys.argv[1:6]
 print('BEGIN;')
 print(f"SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '{user}', true);")
-print(f"INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency) VALUES ('{workspace}', date_trunc('month', now())::date, (date_trunc('month', now())::date + interval '1 month')::date, 1000, 'USD');")
+print(f"INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency, plan_key, catalog_version) VALUES ('{workspace}', date_trunc('month', now())::date, (date_trunc('month', now())::date + interval '1 month')::date, 1000, 'USD', 'solo', 1);")
 
 def fixture(goal,label,status):
     base=uuid.uuid5(uuid.NAMESPACE_URL, 'fio-routine-plan-'+label)

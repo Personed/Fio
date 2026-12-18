@@ -35,6 +35,7 @@ test:
     ./scripts/test_evidence_v29_import.sh
     ./scripts/test_plan_catalog.sh
     ./scripts/test_plan_projects.sh
+    ./scripts/test_plan_messages.sh
     cd web && npm run build
 
 e2e:

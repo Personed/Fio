@@ -6,6 +6,13 @@ use uuid::Uuid;
 pub const CONTROL_VSOCK_PORT: u32 = 1052;
 pub const PROJECT_VSOCK_PORT: u32 = 1053;
 pub const MAX_FRAME_BYTES: u32 = 64 * 1024;
+pub const PROJECT_PROTOCOL_VERSION: u16 = 3;
+pub const PROJECT_PAYLOAD_MAX_BYTES: u64 = 1024 * 1024;
+pub const PROJECT_PAYLOAD_CHUNK_BYTES: usize = 16 * 1024;
+pub const PROJECT_ARTIFACT_MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub const PROJECT_ARTIFACT_CHUNK_BYTES: usize = 16 * 1024;
+pub const PROJECT_ARTIFACT_MAX_FILES: u32 = 32;
+pub const PROJECT_ARTIFACT_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentWorkContext {
@@ -51,6 +58,13 @@ pub enum GuestFrame {
     Proposal(AgentProposal),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectPackageFormat {
+    Executable,
+    TarStatic,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectWorkContext {
     pub operation_id: Uuid,
@@ -59,12 +73,18 @@ pub struct ProjectWorkContext {
     pub credential_token: String,
     pub credential_expires_at_unix: u64,
     pub entry_name: String,
-    pub payload_hex: String,
+    pub package_format: ProjectPackageFormat,
+    pub command_args: Vec<String>,
+    pub payload_digest: String,
+    pub payload_bytes: u64,
+    pub protocol_version: u16,
     pub wall_timeout_ms: u64,
     pub cpu_seconds: u64,
     pub max_processes: u64,
     pub memory_bytes: u64,
     pub output_bytes: u64,
+    pub artifact_bytes_limit: u64,
+    pub artifact_count_limit: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,16 +98,29 @@ pub struct ProjectResult {
     pub truncated: bool,
     pub stdout_digest: String,
     pub stderr_digest: String,
+    pub artifact_bytes: u64,
+    pub artifact_count: u32,
+    pub artifact_digest: String,
     pub response_auth: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectHostFrame {
     WorkContext(ProjectWorkContext),
+    PayloadChunk {
+        sequence: u32,
+        data_hex: String,
+        final_chunk: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectGuestFrame {
+    ArtifactChunk {
+        sequence: u32,
+        data_hex: String,
+        final_chunk: bool,
+    },
     Result(ProjectResult),
 }
 
@@ -147,6 +180,9 @@ pub struct ProjectResultAuthFields {
     pub stdout_digest: String,
     pub stderr_digest: String,
     pub truncated: bool,
+    pub artifact_bytes: u64,
+    pub artifact_count: u32,
+    pub artifact_digest: String,
 }
 
 pub fn compute_project_auth(credential_token: &str, fields: &ProjectResultAuthFields) -> String {
@@ -159,6 +195,9 @@ pub fn compute_project_auth(credential_token: &str, fields: &ProjectResultAuthFi
         fields.stdout_digest,
         fields.stderr_digest,
         fields.truncated,
+        fields.artifact_bytes,
+        fields.artifact_count,
+        fields.artifact_digest,
     ]);
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let mut mac = Hmac::<Sha256>::new_from_slice(credential_token.as_bytes())

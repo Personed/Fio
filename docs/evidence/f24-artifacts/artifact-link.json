@@ -1,0 +1,24 @@
+{
+  "operation_id": "2b335d45-ba98-4cf9-ae2d-d7ae7d9f8e96",
+  "microvm_id": "674026c0-3be7-45fd-92d6-2eececd7c0f8",
+  "result": {
+    "operation_id": "2b335d45-ba98-4cf9-ae2d-d7ae7d9f8e96",
+    "lease_generation": 1,
+    "exit_code": 47,
+    "timed_out": false,
+    "stdout": "artifact-link\n",
+    "stderr": "link simbólico não é permitido em artefatos",
+    "truncated": false,
+    "stdout_digest": "d1358cff3972ca4994dd88893bc66b61ff574d450477c4fb4143d9b1784de45e",
+    "stderr_digest": "35e2e41c7b22560c8ac598819e47e3ef0b3fb72bb44aae386b436780beea3d54",
+    "artifact_bytes": 0,
+    "artifact_count": 0,
+    "artifact_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "response_auth": "43adabdc8c40a4c635ea186c1205b8c76adafce06d098fd48c2142af0dc8d39b"
+  },
+  "artifact_files": [],
+  "boot_config_ms": 64,
+  "channel_ms": 1307,
+  "total_ms": 1405,
+  "destroyed_at_epoch_seconds": 1797572824
+}

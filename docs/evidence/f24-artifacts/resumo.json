@@ -1,0 +1,37 @@
+{
+  "command": "./scripts/test_kvm_project.sh /tmp/fio-artifacts-kvm-report-cleanup",
+  "environment": "/dev/kvm real, Firecracker/Jailer, rootfs efêmera, sondas sintéticas x86-64; sem execução no host",
+  "result": "passed",
+  "artifact": {
+    "exit_code": 46,
+    "artifact_count": 1,
+    "artifact_bytes": 124416,
+    "file": {
+      "path": "blob.bin",
+      "size_bytes": 122880,
+      "sha256": "6d7bd1fa33ee71b2d2c4fc8062f6c4b09804b84449ff73a687fe7cfd568d0625"
+    },
+    "microvm_id": "b070a611-d8a3-4067-8cac-d3fef6d6a7db",
+    "destroyed": true
+  },
+  "artifact_link": {
+    "exit_code": 47,
+    "artifact_count": 0,
+    "stderr": "link simbólico não é permitido em artefatos",
+    "destroyed": true
+  },
+  "artifact_policy_denied": {
+    "exit_code": 46,
+    "artifact_count": 0,
+    "stderr_empty": true,
+    "destroyed": true
+  },
+  "process_cleanup": "PID 1 convidado envia SIGKILL aos processos restantes da microVM antes de coletar artefatos; recibo de destruição permanece obrigatório",
+  "unit_tests": "cargo test -p fio-firecracker project::tests: 2 passed",
+  "limitations": [
+    "artefatos ainda não persistidos automaticamente em F26",
+    "sem runtime Playwright/navegador",
+    "sem fila/objetivos/custos de projeto",
+    "sondas sintéticas, não código real de cliente"
+  ]
+}

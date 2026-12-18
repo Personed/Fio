@@ -1,0 +1,30 @@
+{
+  "operation_id": "eadab774-252a-48b1-befb-ed08be218e88",
+  "microvm_id": "b070a611-d8a3-4067-8cac-d3fef6d6a7db",
+  "result": {
+    "operation_id": "eadab774-252a-48b1-befb-ed08be218e88",
+    "lease_generation": 1,
+    "exit_code": 46,
+    "timed_out": false,
+    "stdout": "artifact-ok\n",
+    "stderr": "",
+    "truncated": false,
+    "stdout_digest": "dbaf7474156488138270f1702761bf71cbf7d900db6e073558c544ef18812878",
+    "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "artifact_bytes": 124416,
+    "artifact_count": 1,
+    "artifact_digest": "fca3e75669635d66c4f27f8d21c18d219469b34330ba0f9b121513b2bd782848",
+    "response_auth": "35fc9f6f7041cdfc30bc7cf832df208fdb95ad8eaed7d195f5ae1ef7875df70b"
+  },
+  "artifact_files": [
+    {
+      "path": "blob.bin",
+      "size_bytes": 122880,
+      "sha256": "6d7bd1fa33ee71b2d2c4fc8062f6c4b09804b84449ff73a687fe7cfd568d0625"
+    }
+  ],
+  "boot_config_ms": 66,
+  "channel_ms": 1189,
+  "total_ms": 1297,
+  "destroyed_at_epoch_seconds": 1797572818
+}

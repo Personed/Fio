@@ -675,9 +675,9 @@ fn main() {
     eprintln!("fio-guest-project: iniciado");
     unsafe {
         let proc_mounted = libc::mount(
-            b"proc\0".as_ptr() as *const libc::c_char,
-            b"/proc\0".as_ptr() as *const libc::c_char,
-            b"proc\0".as_ptr() as *const libc::c_char,
+            c"proc".as_ptr(),
+            c"/proc".as_ptr(),
+            c"proc".as_ptr(),
             (libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV) as libc::c_ulong,
             std::ptr::null(),
         );

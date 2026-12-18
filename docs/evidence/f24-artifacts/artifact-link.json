@@ -1,8 +1,8 @@
 {
-  "operation_id": "89d16bca-e864-4df2-b038-a7fa1fc9b732",
-  "microvm_id": "f37bc357-81ce-4d59-82f5-f45d2ab8e64f",
+  "operation_id": "2b335d45-ba98-4cf9-ae2d-d7ae7d9f8e96",
+  "microvm_id": "674026c0-3be7-45fd-92d6-2eececd7c0f8",
   "result": {
-    "operation_id": "89d16bca-e864-4df2-b038-a7fa1fc9b732",
+    "operation_id": "2b335d45-ba98-4cf9-ae2d-d7ae7d9f8e96",
     "lease_generation": 1,
     "exit_code": 47,
     "timed_out": false,
@@ -14,11 +14,11 @@
     "artifact_bytes": 0,
     "artifact_count": 0,
     "artifact_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "response_auth": "4bf6d6fccd90b705fd42f1b365ba67b2db45ffdc86a37113277e189e061cb053"
+    "response_auth": "43adabdc8c40a4c635ea186c1205b8c76adafce06d098fd48c2142af0dc8d39b"
   },
   "artifact_files": [],
-  "boot_config_ms": 67,
-  "channel_ms": 1300,
-  "total_ms": 1391,
-  "destroyed_at_epoch_seconds": 1797572080
+  "boot_config_ms": 64,
+  "channel_ms": 1307,
+  "total_ms": 1405,
+  "destroyed_at_epoch_seconds": 1797572824
 }

@@ -514,6 +514,44 @@ fn read_capped(file: &mut std::fs::File, limit: u64) -> Result<(Vec<u8>, bool), 
     Ok((bytes, truncated))
 }
 
+fn terminate_remaining_processes() {
+    let self_pid = unsafe { libc::getpid() };
+    for _ in 0..100 {
+        loop {
+            let mut status = 0;
+            let reaped = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+            if reaped <= 0 {
+                break;
+            }
+        }
+        let mut found = false;
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse::<i32>().ok())
+                else {
+                    continue;
+                };
+                if pid == self_pid {
+                    continue;
+                }
+                unsafe {
+                    if libc::kill(pid, 0) == 0 {
+                        libc::kill(pid, libc::SIGKILL);
+                        found = true;
+                    }
+                }
+            }
+        }
+        if !found {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn execute_payload(
     context: &ProjectWorkContext,
     payload: &[u8],
@@ -606,6 +644,7 @@ fn execute_payload(
             .try_wait()
             .map_err(|error| format!("aguardar payload: {error}"))?
         {
+            terminate_remaining_processes();
             return Ok((
                 status.code(),
                 false,
@@ -619,6 +658,7 @@ fn execute_payload(
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
             let _ = child.wait();
+            terminate_remaining_processes();
             return Ok((
                 None,
                 true,

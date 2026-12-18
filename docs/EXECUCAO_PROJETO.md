@@ -19,7 +19,7 @@ Este documento descreve a primeira implementação executável da F24. Ela usa u
 - processo do payload executa como `nobody`, com `env_clear`, grupo de processo próprio, `RLIMIT_CPU`, `RLIMIT_NPROC`, `RLIMIT_AS` e `RLIMIT_FSIZE`;
 - saída e artefatos são limitados e tratados como dados não confiáveis; o host revalida o tar antes de usar qualquer arquivo;
 - descritor do canal vsock é aberto com `CLOEXEC`, impedindo herança direta pelo payload;
-- destruição da microVM é obrigatória mesmo em timeout, erro, payload inválido ou saída inesperada.
+- ao encerrar o comando, o PID 1 convidado encerra processos restantes da microVM antes de coletar artefatos, reduzindo corrida de escrita tardia; a destruição da microVM continua obrigatória mesmo em timeout, erro, payload inválido ou saída inesperada.
 
 ## Prova automatizada
 

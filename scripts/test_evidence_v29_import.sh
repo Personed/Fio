@@ -59,6 +59,8 @@ INSERT INTO installations (workspace_id, id, provider, external_id, status)
 VALUES ('$workspace', '$installation', 'github', 'instalacao-v29', 'active');
 INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
 VALUES ('$workspace', '$project', '$installation', 'repo-v29', 'sintetico/v29-offline', 'ready', 'active');
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
+VALUES ('$workspace', CURRENT_DATE, (CURRENT_DATE + 7)::date, 100, 'USD');
 COMMIT;
 SQL
 
@@ -153,7 +155,7 @@ for key,names in artifact_map.items():
      'output_summary':f"{upper}: {criterion['description']} — resultado {criterion['result']} com controle negativo detectado",
      'origin':'kvm',
      'clock_source':'playwright_clock_install',
-     'retention_days':7,
+     'retention_days':3,
      'assertions':[{
        'criterion_key':key,
        'result':criterion['result'],

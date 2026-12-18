@@ -1,9 +1,9 @@
 {
   "stage1": "ok",
-  "manifest_id": "94546f77-428c-4596-82cc-f6b15ea14cdf",
-  "client_object": "4537b5ba-955d-4b32-ba4b-0ece872a6190",
-  "technical_object": "6bbd632c-ec55-4308-bee0-111f7aa9f9d0",
-  "failed_manifest": "4a540eeb-d184-44ef-924c-7795408f8c8c",
-  "sha256": "35683a5b8cc929c31b0d095e107280138b98eeb44d9bc7ff57e8f3838b12d20e",
-  "retention_delete_retry": true
+  "manifest_id": "8c498e45-108d-4351-b3a5-55f16ca8c753",
+  "client_object": "106ffd45-cd88-4124-a354-ff48381c095d",
+  "technical_object": "8c0dfce3-f609-4c17-88da-25897d8f0d5c",
+  "failed_manifest": "61d7f7c5-0156-4d40-bec4-3e29cd55eeec",
+  "sha256": "213efb1fa66404e2d7327a7149ecfe8233ff89b3fadf2e69b929634677b81710",
+  "retention_limit_error": "plan_media_retention_exceeded"
 }

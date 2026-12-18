@@ -20,7 +20,9 @@ A migração `0033_project_plan_selection.sql` adiciona escolha explícita da fr
 
 O menu Conta já consulta `/v1/account/plan` e mostra, em modo teste, período vigente/ausente, uso, digest do contrato, histórico, exportação textual e comparação das hipóteses ativas com moeda, periodicidade, projetos, simultaneidade, unidades, minutos, retenção, mensagens e integrações. Não há preço anunciado nem botão de contratação/alteração.
 
-Ainda faltam emissão administrativa auditada, checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, cotas operacionais de mídia/mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
+A retenção de mídia de novas evidências agora é enforcement real do plano: trial não aceita mais de 3 dias por API e o servidor não reduz/concede silenciosamente. Ver [ADR 0014](adr/0014-retencao-midia-por-plano.md).
+
+Ainda faltam emissão administrativa auditada, checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, cotas operacionais de mensagens/integrações e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 

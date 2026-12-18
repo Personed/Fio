@@ -2,7 +2,9 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use fio_adapters::plan_entitlements::{active_project_limit, current_plan_access};
+use fio_adapters::plan_entitlements::{
+    active_project_limit, current_plan_access, scheduled_plan_change_caps,
+};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -743,7 +745,12 @@ async fn integration_plan_limit(
 ) -> Result<i32, sqlx::Error> {
     if let Some(plan) = current_plan_access(tx, workspace_id).await? {
         if matches!(plan.access_state.as_str(), "trialing" | "active") {
-            return Ok(plan.integration_units);
+            let scheduled_cap = scheduled_plan_change_caps(tx, workspace_id)
+                .await?
+                .map(|(_, integrations)| integrations);
+            return Ok(scheduled_cap
+                .map(|cap| plan.integration_units.min(cap))
+                .unwrap_or(plan.integration_units));
         }
         return Ok(0);
     }

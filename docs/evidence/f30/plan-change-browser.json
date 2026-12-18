@@ -1,0 +1,32 @@
+{
+  "scope": "F30/F31 scheduled plan change browser validation",
+  "desktop": {
+    "scheduleVisible": true,
+    "scheduleKeyboardFocus": true,
+    "confirmFocused": true,
+    "noProrationVisible": true,
+    "priceVisible": true,
+    "keepHidesConfirm": true,
+    "stillNoScheduled": true,
+    "scheduledVisible": true,
+    "scheduledTermsVisible": true,
+    "persistedAfterReload": true,
+    "cancelKeyboardFocus": true,
+    "cancelReturnsAction": true,
+    "horizontalOverflow": false
+  },
+  "mobile360": {
+    "actionVisible": true,
+    "horizontalOverflow": false
+  },
+  "assertions": [
+    "ação de upgrade visível em assinatura ativa",
+    "confirmação com preço, data e ausência de prorrateio antes do efeito",
+    "manter plano atual não agenda mudança",
+    "agendamento persistido após reload e cancelável antes da renovação",
+    "abertura e cancelamento operáveis por teclado com foco visível",
+    "desktop e 360px sem overflow horizontal nem erro crítico de console"
+  ],
+  "consoleEvents": [],
+  "criticalCount": 0
+}

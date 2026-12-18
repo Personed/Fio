@@ -94,13 +94,36 @@ pub async fn current_plan_access(
 /// Limite de projetos utilizáveis para trabalho novo. Um espaço sem qualquer
 /// período recebe a hipótese trial como teto restritivo inicial; um espaço que
 /// já teve período, mas não tem período vigente, não admite projeto novo como incluído.
+pub async fn scheduled_plan_change_caps(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+) -> Result<Option<(i32, i32)>, sqlx::Error> {
+    sqlx::query_as::<_, (i32, i32)>(
+        "SELECT catalog.active_projects, catalog.integration_units
+         FROM billing_subscription_plan_changes change
+         JOIN plan_catalog_versions catalog
+           ON catalog.plan_key = change.to_plan_key
+          AND catalog.version = change.to_catalog_version
+         WHERE change.workspace_id = $1 AND change.status = 'scheduled'
+         ORDER BY change.created_at DESC LIMIT 1",
+    )
+    .bind(workspace_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
 pub async fn active_project_limit(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
 ) -> Result<i32, sqlx::Error> {
     if let Some(access) = current_plan_access(tx, workspace_id).await? {
         if matches!(access.access_state.as_str(), "trialing" | "active") {
-            return Ok(access.active_projects);
+            let scheduled_cap = scheduled_plan_change_caps(tx, workspace_id)
+                .await?
+                .map(|(projects, _)| projects);
+            return Ok(scheduled_cap
+                .map(|cap| access.active_projects.min(cap))
+                .unwrap_or(access.active_projects));
         }
         return Ok(0);
     }

@@ -81,9 +81,27 @@ type AssinaturaCobranca = {
   provider: string;
   provider_subscription_id: string;
   plan_key: string;
+  catalog_version: number;
+  amount_minor: number;
+  currency: string;
+  periodicity: string;
   status: string;
   cancel_effective_date: string | null;
   cancellation_reason: string | null;
+};
+
+type MudancaPlano = {
+  id: string;
+  billing_subscription_id: string;
+  from_plan_key: string;
+  to_plan_key: string;
+  from_amount_minor: number;
+  to_amount_minor: number;
+  currency: string;
+  periodicity: string;
+  effective_period_start: string;
+  status: 'scheduled' | 'cancelled' | 'applied';
+  idempotent_replay?: boolean;
 };
 
 type PortalAssinaturaTeste = {
@@ -118,6 +136,7 @@ type ContaPlano = {
   billing_customer: ClienteCobranca | null;
   billing_subscription: AssinaturaCobranca | null;
   latest_checkout: CheckoutTeste | null;
+  latest_plan_change: MudancaPlano | null;
   support: {
     read_access_after_cancel: boolean;
     export_included: boolean;
@@ -1797,6 +1816,8 @@ function App() {
   const [checkoutOcupado, setCheckoutOcupado] = useState('');
   const [erroCheckout, setErroCheckout] = useState('');
   const [confirmarCancelamentoAssinatura, setConfirmarCancelamentoAssinatura] = useState(false);
+  const [confirmarMudancaPlano, setConfirmarMudancaPlano] = useState<'solo' | 'pro' | ''>('');
+  const [mudancaPlanoOcupada, setMudancaPlanoOcupada] = useState('');
   const [portalCobrancaUrl, setPortalCobrancaUrl] = useState('');
   const [portalCobrancaOcupado, setPortalCobrancaOcupado] = useState(false);
   const [portalCobrancaRevogado, setPortalCobrancaRevogado] = useState(false);
@@ -2042,6 +2063,11 @@ function App() {
   }, [confirmarCancelamentoAssinatura]);
 
   useEffect(() => {
+    if (!confirmarMudancaPlano) return;
+    document.getElementById(`confirmar-mudanca-plano-${confirmarMudancaPlano}`)?.focus();
+  }, [confirmarMudancaPlano]);
+
+  useEffect(() => {
     if (!confirmarExclusaoPlano) return;
     document.getElementById(`confirmar-remocao-projeto-${confirmarExclusaoPlano}`)?.focus();
   }, [confirmarExclusaoPlano]);
@@ -2061,6 +2087,12 @@ function App() {
       projetos.find((projeto) => projeto.plan_state === 'included'),
     [activeProjectId, projetos],
   );
+  const mudancaPlanoAgendada = contaPlano?.latest_plan_change?.status === 'scheduled' ? contaPlano.latest_plan_change : null;
+  const dataEfetivaMudanca = contaPlano?.history[0]?.period_end ?? contaPlano?.current?.period_end ?? '';
+  const planoMudancaAlvoKey = contaPlano?.billing_subscription?.plan_key === 'solo' ? 'pro' : contaPlano?.billing_subscription?.plan_key === 'pro' ? 'solo' : null;
+  const planoMudancaAlvo = planoMudancaAlvoKey
+    ? contaPlano?.catalog.find((plano) => plano.plan_key === planoMudancaAlvoKey && plano.lifecycle_status === 'active') ?? null
+    : null;
   const objetivosEmDecisao = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state) && !decisoesHumanas.some((decisao) => decisao.goal_id === objetivo.id && ['pending', 'deferred'].includes(decisao.status)));
   const criterioVisivel = objetivoForm.success_condition.trim() && objetivoForm.title.trim() && objetivoForm.request_text.trim() && objetivoForm.expected_outcome.trim() && projetoAtivo;
 
@@ -2153,6 +2185,48 @@ function App() {
       setErroCheckout('Não foi possível cancelar a renovação de teste; a assinatura anterior foi preservada.');
     } finally {
       setCheckoutOcupado('');
+    }
+  }
+
+  async function agendarMudancaPlano(planKey: 'solo' | 'pro') {
+    setErroCheckout('');
+    setMudancaPlanoOcupada(planKey);
+    try {
+      await api('/v1/account/billing-subscription/plan-change', mutacao('POST', {
+        idempotency_key: `mudanca-plano-${planKey}-${crypto.randomUUID()}`,
+        plan_key: planKey,
+      }));
+      await atualizarContaPlano();
+      setConfirmarMudancaPlano('');
+    } catch (error) {
+      let codigo = '';
+      try {
+        codigo = JSON.parse((error as Error).message)?.error ?? '';
+      } catch {
+        // resposta não JSON mantém a causa genérica
+      }
+      const mensagens: Record<string, string> = {
+        plan_change_requires_selection: 'O downgrade exige escolher explicitamente quais projetos/integrações ficam dentro da franquia antes de agendar.',
+        plan_change_already_scheduled: 'Já existe uma mudança agendada; cancele-a antes de criar outra.',
+        plan_change_requires_active_subscription: 'A mudança só pode ser agendada com assinatura ativa; regularize o pagamento primeiro.',
+        checkout_price_unavailable: 'O preço de teste do plano de destino está indisponível; nenhuma mudança foi agendada.',
+      };
+      setErroCheckout(mensagens[codigo] ?? 'Não foi possível agendar a mudança; verifique assinatura ativa, mudança existente ou seleção exigida pelo downgrade.');
+    } finally {
+      setMudancaPlanoOcupada('');
+    }
+  }
+
+  async function cancelarMudancaPlano() {
+    setErroCheckout('');
+    setMudancaPlanoOcupada('cancelar');
+    try {
+      await api('/v1/account/billing-subscription/plan-change/cancel', mutacao('POST', {}));
+      await atualizarContaPlano();
+    } catch {
+      setErroCheckout('Não foi possível cancelar a mudança agendada; o estado anterior foi preservado.');
+    } finally {
+      setMudancaPlanoOcupada('');
     }
   }
 
@@ -2723,6 +2797,28 @@ function App() {
                     {contaPlano.billing_subscription && (
                       <p>Assinatura de teste: {contaPlano.billing_subscription.status === 'active' ? 'ativa' : contaPlano.billing_subscription.status === 'past_due' ? 'pagamento pendente' : 'cancelada'}.</p>
                     )}
+                    {mudancaPlanoAgendada && (
+                      <section className="mudanca-plano" aria-label="Mudança de plano agendada">
+                        <p><strong>Mudança agendada:</strong> {mudancaPlanoAgendada.from_plan_key} → {mudancaPlanoAgendada.to_plan_key} em {formatarData(mudancaPlanoAgendada.effective_period_start)} · {(mudancaPlanoAgendada.to_amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: mudancaPlanoAgendada.currency })} por ciclo.</p>
+                        <p><small>Não há prorrateio nem cobrança imediata; o contrato atual permanece até a renovação de teste confirmada.</small></p>
+                        <button type="button" disabled={mudancaPlanoOcupada !== ''} onClick={cancelarMudancaPlano}>{mudancaPlanoOcupada === 'cancelar' ? 'Cancelando…' : 'Cancelar mudança agendada'}</button>
+                      </section>
+                    )}
+                    {!mudancaPlanoAgendada && contaPlano.latest_plan_change?.status === 'applied' && (
+                      <p><small>Última mudança aplicada: {contaPlano.latest_plan_change.from_plan_key} → {contaPlano.latest_plan_change.to_plan_key} em {formatarData(contaPlano.latest_plan_change.effective_period_start)}; ela não pode ser desfeita retroativamente.</small></p>
+                    )}
+                    {!mudancaPlanoAgendada && contaPlano.billing_subscription?.status === 'active' && contaPlano.current && planoMudancaAlvo && planoMudancaAlvoKey && (
+                      <section className="mudanca-plano" aria-label="Agendar mudança de plano">
+                        {confirmarMudancaPlano === planoMudancaAlvoKey ? (
+                          <>
+                            <p><strong>Agendar {planoMudancaAlvo.display_name}</strong> para {formatarData(dataEfetivaMudanca)} · {planoMudancaAlvo.price.amount_minor !== null && planoMudancaAlvo.price.currency ? (planoMudancaAlvo.price.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: planoMudancaAlvo.price.currency }) : 'preço indisponível'} por ciclo.</p>
+                            <p><small>Sem prorrateio ou cobrança imediata. Em downgrade, projetos/integrações excedentes precisam ser escolhidos explicitamente antes; nada é removido automaticamente.</small></p>
+                            <button id={`confirmar-mudanca-plano-${planoMudancaAlvoKey}`} type="button" disabled={mudancaPlanoOcupada !== '' || planoMudancaAlvo.price.amount_minor === null} onClick={() => agendarMudancaPlano(planoMudancaAlvoKey)}>{mudancaPlanoOcupada === planoMudancaAlvoKey ? 'Agendando…' : 'Confirmar mudança no próximo ciclo'}</button>
+                            <button type="button" disabled={mudancaPlanoOcupada !== ''} onClick={() => setConfirmarMudancaPlano('')}>Manter plano atual</button>
+                          </>
+                        ) : <button type="button" disabled={mudancaPlanoOcupada !== ''} onClick={() => setConfirmarMudancaPlano(planoMudancaAlvoKey)}>Agendar mudança para {planoMudancaAlvo.display_name}</button>}
+                      </section>
+                    )}
                     {contaPlano.billing_subscription?.status === 'past_due' && (
                       <p role="status">A renovação do próximo período está pendente no provedor de teste; nenhum novo período foi concedido. O período já confirmado permanece até o fim.</p>
                     )}
@@ -2760,7 +2856,7 @@ function App() {
                           <p>{resumoLimitesCatalogo(plano)}; mensagens {plano.limits.message_units}; integrações {plano.limits.integration_units}.</p>
                           <p><small>Execução: {resumoConversaoCatalogo(plano)}.</small></p>
                           <p><small>Cancelamento: leitura, histórico e exportação preservados; cobrança real indisponível neste piloto.</small></p>
-                          {contaPlano.current && <p><small>Já há período vigente; alteração de plano/upgrade ainda não está disponível nesta fatia.</small></p>}
+                          {contaPlano.current && <p><small>Já há período vigente; use a mudança programada exibida acima quando houver assinatura ativa.</small></p>}
                           {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && !contaPlano.current && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
                             <button type="button" disabled={checkoutOcupado === plano.plan_key} onClick={() => criarCheckoutTeste(plano.plan_key as 'solo' | 'pro')}>{checkoutOcupado === plano.plan_key ? 'Criando…' : 'Criar checkout de teste'}</button>
                           )}

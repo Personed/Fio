@@ -2,10 +2,10 @@
 
 Este arquivo é o ponto de retomada operacional da missão. Ele registra o que já foi implementado, o que está provado, o que ainda falta e a próxima tarefa elegível. Atualize-o sempre que uma entrega relevante mudar o estado do produto.
 
-**Atualizado em:** 17 de dezembro de 2026
+**Atualizado em:** 18 de dezembro de 2026
 **Base obrigatória:** `710aa74d35f8774677a3be3854886ce148c39a00` — planejamento v0.2
-**Pilha atual:** PR #66 (F01) → PR #67 (F02) → PR #69 (F05) → PR #70 (F03) → PR #71 (F04) → PR #72 (F06) → PR #73 (F07) → PR #74 (F08) → PR #75 (F10) → PR #76 (F09) → PR #77 (F11) → PR #78 (F12) → PR #79 (F14) → PR #80 (F16) → PR #81 (F18) → PR #82 (F23) → PR #83 (F50) → PR #84 (F15) → PR #85 (F24) → PR #86 (F48) → PR #87 (F49) → PR #88 (F15 ledger) → PR #89 (F17) → PR #90 (F19) → PR #91 (F20) → PR #92 (F21) → PR #93 (F26) → PR #94 (F24 artefatos) → PR #95 (F55 runtime) → PR #96 (F55/V29) → PR #97 (F26/V29 evidências) sobre `main`
-**Estado geral:** fundação M0, primeira experiência M1 e infraestrutura inicial de M2 em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade concluída e versionada.
+**Pilha atual:** PR #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115 → #116 → #117 → #118 → #119 → #120 sobre `main`
+**Estado geral:** fundação M0, primeira experiência M1, infraestrutura de execução/evidências e grande parte do piloto comercial em modo teste em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade concluída e versionada.
 
 ## Regras operacionais em vigor
 
@@ -406,3 +406,11 @@ Implementado em `6532966`; CI verde (`verify` job 155479469080): estimativa de u
 Evidência local antes do CI: `./scripts/test_plan_catalog.sh` passou em PostgreSQL real com Solo `0.0967/0.1933`, Pro `0.0825/0.1650`, trial sem média, preço ausente fail-closed e política externa. Navegador real validou comparação antes de contratar, teclado/foco, desktop/360px, sem overflow e console limpo. `just check`, `just test`, `just e2e` e `just test-kvm` passaram no SHA final, com boot KVM de 61 ms. Evidências em `docs/evidence/f31/usage-estimate-*`; decisão em `docs/adr/0028-estimativa-uso-custos-externos.md`.
 
 Limitações explícitas: preços de ferramentas reais, provedor externo real, reconciliação financeira, separação integral assinante/destinatário e medição comercial das execuções duráveis de projeto continuam abertos. Não fechar #32.
+
+### F31 · [#32](https://github.com/Personed/Fio/issues/32) · PR [#120](https://github.com/Personed/Fio/pull/120)
+
+Implementado em `c14a2f8`; CI do PR ainda pendente no momento deste checkpoint: separação explícita entre assinante pagador e destinatário externo de prévia. `/v1/account/plan` expõe `commercial_roles` versionado; a Conta mostra antes do checkout que o pagador é o dono do espaço e que destinatários de prévia são contatos externos, sem membership nem assinatura. Interface inconsistente bloqueia checkout/abertura de portal e mantém revogação defensiva. Checkout e portal revalidam no servidor que o cliente de cobrança pertence ao dono atual; corrupção controlada retorna `billing_payer_not_workspace_owner` sem persistir intenção/capability. Token de prévia não autentica o painel.
+
+Evidência local antes do CI: `./scripts/test_plan_catalog.sh` passou em PostgreSQL real com pagador correto, erro em checkout/portal para pagador errado, recipient sem membership/vínculo de usuário/sessão/assinatura e token de prévia 401. Navegador real validou texto, checkout correto habilitado, contrato inconsistente fail-closed, revogação defensiva disponível, teclado, desktop/360px e console limpo. `just check`, `just test`, `just e2e` e `just test-kvm` passaram no SHA final, com boot KVM de 63 ms. Evidências em `docs/evidence/f31/payer-recipient-*`; decisão em `docs/adr/0029-assinante-destinatario-previa.md`.
+
+Limitações explícitas: portal completo da prévia, convite por desafio, aceite/reabertura, envio externo, provedor real, preços externos por ferramenta e reconciliação financeira continuam abertos. Não fechar #32.

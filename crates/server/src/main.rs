@@ -1,4 +1,4 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
@@ -335,6 +335,18 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/account/billing-subscription/cancel": {
                 "post": { "summary": "Cancela renovação da assinatura de teste com auditoria, preservando períodos pagos até o fim", "responses": { "200": { "description": "Cancelamento registrado ou repetido" }, "403": { "description": "Somente dono" }, "404": { "description": "Assinatura inexistente" }, "409": { "description": "Período inexistente" } } }
             },
+            "/v1/account/billing-portal-session": {
+                "post": { "summary": "Cria sessão curta de portal de cobrança em modo teste vinculada ao cliente do espaço", "responses": { "201": { "description": "Portal criado" }, "403": { "description": "Somente dono" }, "404": { "description": "Cliente de cobrança inexistente" } } }
+            },
+            "/v1/account/billing-portal-sessions/revoke-open": {
+                "post": { "summary": "Revoga sessões abertas do portal de cobrança de teste do espaço", "responses": { "200": { "description": "Sessões revogadas" }, "403": { "description": "Somente dono" } } }
+            },
+            "/v1/billing-test-portal": {
+                "get": { "summary": "Lê portal de cobrança de teste por token de uso curto sem expor espaço nem outro cliente", "responses": { "200": { "description": "Portal disponível" }, "404": { "description": "Token inválido" }, "410": { "description": "Token expirado" } } }
+            },
+            "/v1/billing-test-portal/cancel": {
+                "post": { "summary": "Cancela renovação pelo portal de teste somente na assinatura do cliente vinculado ao token", "responses": { "200": { "description": "Cancelamento registrado ou repetido" }, "404": { "description": "Token inválido" }, "410": { "description": "Token expirado" } } }
+            },
             "/v1/billing/test-provider/events": {
                 "post": { "summary": "Recebe confirmação/renovação HMAC do provedor de teste, persiste evento e aplica efeito atomicamente", "responses": { "200": { "description": "Evento confirmado ou reconciliado" }, "202": { "description": "Sessão desconhecida" }, "401": { "description": "Assinatura inválida" }, "409": { "description": "Valor, evento ou estado divergente" } } }
             },
@@ -574,6 +586,22 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/account/billing-subscription/cancel",
             post(subscriptions::cancel_billing_subscription),
+        )
+        .route(
+            "/v1/account/billing-portal-session",
+            post(subscriptions::create_billing_portal_session),
+        )
+        .route(
+            "/v1/account/billing-portal-sessions/revoke-open",
+            post(subscriptions::revoke_billing_portal_sessions),
+        )
+        .route(
+            "/v1/billing-test-portal",
+            get(subscriptions::read_billing_test_portal),
+        )
+        .route(
+            "/v1/billing-test-portal/cancel",
+            post(subscriptions::cancel_billing_test_portal),
         )
         .route(
             "/v1/billing/test-provider/events",

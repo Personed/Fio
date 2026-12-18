@@ -85,6 +85,12 @@ curl -sS -o /tmp/fio-plan-body -H "Cookie: fio_session=$checkout_session" "$base
 checkout_workspace=$(json_field workspace_id)
 checkout_user=$(json_field user_id)
 
+login test-github-user-portal
+portal_session="$session_cookie"; portal_csrf="$csrf_cookie"
+curl -sS -o /tmp/fio-plan-body -H "Cookie: fio_session=$portal_session" "$base/v1/auth/session"
+portal_workspace=$(json_field workspace_id)
+portal_user=$(json_field user_id)
+
 login test-github-user-race-a
 race_a_session="$session_cookie"; race_a_csrf="$csrf_cookie"
 login test-github-user-race-b
@@ -93,6 +99,7 @@ race_b_session="$session_cookie"; race_b_csrf="$csrf_cookie"
 export PLAN_BASE="$base" OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" WORKSPACE="$workspace" USER_ID="$user"
 export EXPIRED_SESSION="$expired_session" EXPIRED_CSRF="$expired_csrf" EXPIRED_PROJECT="$expired_project" EXPIRED_WORKSPACE="$expired_workspace" EXPIRED_USER="$expired_user"
 export CHECKOUT_SESSION="$checkout_session" CHECKOUT_CSRF="$checkout_csrf" CHECKOUT_WORKSPACE="$checkout_workspace" CHECKOUT_USER="$checkout_user"
+export PORTAL_SESSION="$portal_session" PORTAL_CSRF="$portal_csrf" PORTAL_WORKSPACE="$portal_workspace" PORTAL_USER="$portal_user"
 export RACE_A_SESSION="$race_a_session" RACE_A_CSRF="$race_a_csrf" RACE_B_SESSION="$race_b_session" RACE_B_CSRF="$race_b_csrf"
 python3 - <<'PY' >/tmp/fio-plan-catalog-result.json
 import concurrent.futures,datetime,hashlib,hmac,http.client, json, os, re, subprocess
@@ -168,6 +175,17 @@ assert status in (200,201),(status,checkout_billing)
 def checkout_request(payload):
     local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
     local.request('POST','/v1/account/checkout-sessions',body=json.dumps(payload),headers={'content-type':'application/json','cookie':checkout_cookies,'x-fio-csrf':checkout_csrf})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+portal_cookies=f"fio_session={os.environ['PORTAL_SESSION']}; fio_csrf={os.environ['PORTAL_CSRF']}"
+portal_csrf=os.environ['PORTAL_CSRF']; portal_workspace=os.environ['PORTAL_WORKSPACE']
+def portal_req(method,path,payload=None):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    body=None if payload is None else json.dumps(payload)
+    headers={'content-type':'application/json','cookie':portal_cookies,'x-fio-csrf':portal_csrf}
+    local.request(method,path,body=body,headers=headers)
     response=local.getresponse(); data=response.read().decode(); local.close()
     try: parsed=json.loads(data) if data else {}
     except json.JSONDecodeError: parsed={'raw':data}
@@ -298,6 +316,88 @@ assert status==409 and gap_renewal.get('error')=='renewal_period_mismatch',(stat
 raw_unknown,unknown_signature=renewal_event('evt-renewal-desconhecida','sub_test_inexistente',renewal_start)
 status,unknown_renewal=webhook_post(raw_unknown,unknown_signature)
 assert status==202,(status,unknown_renewal)
+# Portal de cobrança em modo teste: token curto vinculado ao cliente, sem alvo forjável, com expiração e cancelamento auditado.
+status,portal_billing=portal_req('POST','/v1/account/billing-customer',{})
+assert status==201,(status,portal_billing)
+status,portal_checkout=portal_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-pro-portal','plan_key':'pro'})
+assert status==201 and portal_checkout['amount_minor']==9900,(status,portal_checkout)
+status,portal_checkout_return=portal_req('POST',f"/v1/account/checkout-sessions/{portal_checkout['id']}/return",{})
+assert status==200,(status,portal_checkout_return)
+raw_portal_checkout,portal_checkout_signature=checkout_event('evt-checkout-portal-pro',portal_checkout['provider_session_id'],amount=9900)
+status,portal_checkout_completed=webhook_post(raw_portal_checkout,portal_checkout_signature)
+assert status==200 and portal_checkout_completed['checkout_status']=='completed',(status,portal_checkout_completed)
+portal_provider_subscription_id=portal_checkout_completed['provider_subscription_id']
+portal_no_csrf_conn=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+portal_no_csrf_conn.request('POST','/v1/account/billing-portal-session',body='{}',headers={'content-type':'application/json','cookie':portal_cookies})
+portal_no_csrf_response=portal_no_csrf_conn.getresponse(); portal_no_csrf_response.read(); portal_no_csrf_conn.close()
+assert portal_no_csrf_response.status==403,portal_no_csrf_response.status
+status,portal_session_created=portal_req('POST','/v1/account/billing-portal-session',{})
+assert status==201 and portal_session_created['schema']=='fio-billing-portal-session-create-v1',(status,portal_session_created)
+portal_path=portal_session_created['portal_path']
+portal_token=portal_path.split('portal_token=',1)[1]
+assert portal_token.startswith('pt_') and len(portal_token)==67
+plain_token_count=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_portal_token_index WHERE token_digest='"+portal_token.replace("'","''")+"'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert plain_token_count.returncode==0 and plain_token_count.stdout.strip()=='0',plain_token_count.stdout
+status,checkout_portal_session=checkout_req('POST','/v1/account/billing-portal-session',{})
+assert status==201,(status,checkout_portal_session)
+checkout_portal_token=checkout_portal_session['portal_path'].split('portal_token=',1)[1]
+def portal_public_get(token):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('GET','/v1/billing-test-portal?token='+token)
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+def portal_public_cancel(token,extra=None):
+    payload={'token':token,**(extra or {})}
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('POST','/v1/billing-test-portal/cancel',body=json.dumps(payload),headers={'content-type':'application/json'})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+status,invalid_portal=portal_public_get('pt_'+'0'*64)
+assert status==404,(status,invalid_portal)
+status,portal_read=portal_public_get(portal_token)
+assert status==200 and portal_read['schema']=='fio-test-billing-portal-v1',(status,portal_read)
+assert portal_read['subscription']['amount_minor']==9900 and portal_read['subscription']['status']=='active',portal_read
+assert len(portal_read['periods'])==1,portal_read
+status,checkout_portal_read=portal_public_get(checkout_portal_token)
+assert status==200 and checkout_portal_read['subscription']['amount_minor']==2900 and checkout_portal_read['subscription']['status']=='active',(status,checkout_portal_read)
+status,portal_expired_created=portal_req('POST','/v1/account/billing-portal-session',{})
+assert status==201,(status,portal_expired_created)
+portal_expired_token=portal_expired_created['portal_path'].split('portal_token=',1)[1]
+expire_portal=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"UPDATE billing_portal_sessions SET created_at=now()-interval '21 minutes', expires_at=now()-interval '1 minute' WHERE provider_portal_session_id='{portal_expired_created['provider_portal_session_id']}'; UPDATE billing_portal_token_index SET expires_at=now()-interval '1 minute' WHERE workspace_id='{portal_workspace}' AND billing_portal_session_id=(SELECT id FROM billing_portal_sessions WHERE provider_portal_session_id='{portal_expired_created['provider_portal_session_id']}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expire_portal.returncode==0,expire_portal.stderr
+status,expired_portal=portal_public_get(portal_expired_token)
+assert status==200 and expired_portal.get('session_state')=='expired' and expired_portal.get('periods')==[],(status,expired_portal)
+status,portal_cancel=portal_public_cancel(portal_token,{'workspace_id':checkout_workspace,'billing_customer_id':'cliente-forjado'})
+assert status==200 and portal_cancel['status']=='cancelled' and portal_cancel['idempotent_replay'] is False,(status,portal_cancel)
+assert portal_cancel['cancellation_reason']=='portal_user_requested_test_mode',portal_cancel
+portal_cancel_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status || ':' || cancellation_reason || ':' || cancel_requested_by_user_id::text FROM billing_subscriptions WHERE workspace_id='{portal_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_cancel_row.returncode==0,portal_cancel_row.stderr
+assert portal_cancel_row.stdout.strip()==f"cancelled:portal_user_requested_test_mode:{os.environ['PORTAL_USER']}",portal_cancel_row.stdout
+checkout_after_portal_cancel=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert checkout_after_portal_cancel.returncode==0 and checkout_after_portal_cancel.stdout.strip()=='active',checkout_after_portal_cancel.stdout
+status,portal_cancel_repeat=portal_public_cancel(portal_token)
+assert status==200 and portal_cancel_repeat['idempotent_replay'] is True,(status,portal_cancel_repeat)
+status,portal_after_cancel=portal_public_get(portal_token)
+assert status==200 and portal_after_cancel['subscription']['status']=='cancelled' and portal_after_cancel['subscription']['cancel_effective_date'],(status,portal_after_cancel)
+status,checkout_portal_after_cancel=portal_public_get(checkout_portal_token)
+assert status==200 and checkout_portal_after_cancel['subscription']['status']=='active',(status,checkout_portal_after_cancel)
+status,portal_revoke_created=portal_req('POST','/v1/account/billing-portal-session',{})
+assert status==201,(status,portal_revoke_created)
+portal_revoke_token=portal_revoke_created['portal_path'].split('portal_token=',1)[1]
+status,portal_revoke_read=portal_public_get(portal_revoke_token)
+assert status==200,(status,portal_revoke_read)
+status,portal_revoke_result=portal_req('POST','/v1/account/billing-portal-sessions/revoke-open',{})
+assert status==200 and portal_revoke_result['revoked_count']>=1,(status,portal_revoke_result)
+status,portal_revoked_read=portal_public_get(portal_revoke_token)
+assert status==200 and portal_revoked_read.get('session_state')=='expired' and portal_revoked_read.get('periods')==[],(status,portal_revoked_read)
+portal_index_delete=sql(f"DELETE FROM billing_portal_token_index WHERE workspace_id='{portal_workspace}'",check=False)
+assert portal_index_delete.returncode!=0 and 'permission denied' in portal_index_delete.stderr,portal_index_delete.stderr
+portal_session_update=sql(f"UPDATE billing_portal_sessions SET provider_portal_session_id='alterado' WHERE workspace_id='{portal_workspace}'",check=False)
+assert portal_session_update.returncode!=0 and 'permission denied' in portal_session_update.stderr,portal_session_update.stderr
 subscription_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscriptions SET amount_minor=1 WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
 assert subscription_update.returncode!=0 and 'imut' in subscription_update.stderr,subscription_update.stderr
 subscription_index_delete=sql(f"DELETE FROM billing_subscription_provider_index WHERE provider_subscription_id='{provider_subscription_id}'",check=False)
@@ -332,7 +432,7 @@ assert bounds[1].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='13',webhook_event_count
+assert webhook_event_count=='14',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
@@ -635,6 +735,16 @@ print(json.dumps({
  'subscription_terms_immutable':subscription_update.returncode!=0,
  'subscription_index_delete_denied':subscription_index_delete.returncode!=0,
  'webhook_failed_events_audited':unprocessed_event_count=='4',
+ 'portal_customer_amounts':[portal_read['subscription']['amount_minor'],checkout_portal_read['subscription']['amount_minor']],
+ 'portal_invalid_status':404,
+ 'portal_expired_state':expired_portal.get('session_state'),
+ 'portal_cancel_reason':portal_cancel.get('cancellation_reason'),
+ 'portal_cross_customer_ignored':checkout_after_portal_cancel.stdout.strip()=='active',
+ 'portal_cancel_replay':portal_cancel_repeat['idempotent_replay'] is True,
+ 'portal_plain_token_absent':plain_token_count.stdout.strip()=='0',
+ 'portal_index_immutable':portal_index_delete.returncode!=0 and portal_session_update.returncode!=0,
+ 'portal_revoked_state':portal_revoked_read.get('session_state'),
+ 'portal_revoked_count':portal_revoke_result['revoked_count'],
  'cancel_subscription_replay':cancel_repeat['idempotent_replay'] is True,
  'cancel_no_csrf_status':403,
  'cancellation_audit_immutable':cancellation_audit_update.returncode!=0,

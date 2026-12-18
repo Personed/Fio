@@ -1,0 +1,9 @@
+{
+  "escopo": "reteste focado revogação/expiração",
+  "portal_valido_dom": "{\"result\": {\"type\": \"string\", \"value\": \"{\\n  \\\"abriu\\\": true,\\n  \\\"comercial\\\": true,\\n  \\\"valor\\\": true\\n}\"}}\n",
+  "portal_expirado_dom": "{\"result\": {\"type\": \"string\", \"value\": \"{\\n  \\\"expirado\\\": true,\\n  \\\"semAcesso\\\": true,\\n  \\\"semComercial\\\": true,\\n  \\\"desktop\\\": {\\n    \\\"clientWidth\\\": 1280,\\n    \\\"scrollWidth\\\": 1280,\\n    \\\"scrollX\\\": 0,\\n    \\\"maxScrollX\\\": 0,\\n    \\\"overflowingCount\\\": 0\\n  }\\n}\"}}\n",
+  "console_expirado": "total=3 critical=0\n[]\n",
+  "mobile_360": "{\"result\": {\"type\": \"string\", \"value\": \"{\\n  \\\"clientWidth\\\": 360,\\n  \\\"innerWidth\\\": 360,\\n  \\\"scrollWidth\\\": 360,\\n  \\\"bodyScrollWidth\\\": 360,\\n  \\\"scrollX\\\": 0,\\n  \\\"maxScrollX\\\": 0,\\n  \\\"overflowingCount\\\": 0,\\n  \\\"expirado\\\": true,\\n  \\\"semComercial\\\": true\\n}\"}}\n",
+  "resultado": "passou no escopo retestado",
+  "token_armazenamento": "tokens completos omitidos/redigidos; capturas feitas sem barra de endereço com token real"
+}

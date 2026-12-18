@@ -1,8 +1,8 @@
 {
   "stage": "plan_catalog_ok",
-  "goal_id": "7e554d04-9337-4a77-a7c7-ddfd0287f315",
-  "first_invocation": "221dc0b4-0fc9-4ee1-82ba-99349da33cff",
-  "second_invocation": "131ac991-c5d6-46a9-a0ef-7b720eab757b",
+  "goal_id": "69748662-391a-46a0-b1a0-3b4b320923b2",
+  "first_invocation": "d2b6ea65-23e9-48a8-b8fc-028bdbe0ce7c",
+  "second_invocation": "3810e2cc-41c7-4414-a27d-9c5f71ed7b57",
   "plan_key": "trial",
   "contract_digest": "ff63d540a47edd400aef52a303ccdd9d8392a33ac1cbec9e14d9bec92d784f2d",
   "denied_error": "plan_not_entitled",
@@ -55,6 +55,19 @@
   "subscription_terms_immutable": true,
   "subscription_index_delete_denied": true,
   "webhook_failed_events_audited": false,
+  "portal_customer_amounts": [
+    9900,
+    2900
+  ],
+  "portal_invalid_status": 404,
+  "portal_expired_state": "expired",
+  "portal_cancel_reason": "portal_user_requested_test_mode",
+  "portal_cross_customer_ignored": true,
+  "portal_cancel_replay": true,
+  "portal_plain_token_absent": true,
+  "portal_index_immutable": true,
+  "portal_revoked_state": "expired",
+  "portal_revoked_count": 2,
   "cancel_subscription_replay": true,
   "cancel_no_csrf_status": 403,
   "cancellation_audit_immutable": true,
@@ -66,7 +79,7 @@
     "2027-01-18/2027-02-18"
   ],
   "checkout_price_read_only": true,
-  "expired_goal_id": "5adc0b40-6689-4f84-b00e-5384e5d2495d",
+  "expired_goal_id": "b117be23-0212-4065-83fb-0edf87f4f7f5",
   "old_contract_version": 1,
   "new_period_catalog_version": 2,
   "new_period_included_units": 45,
@@ -83,5 +96,5 @@
     200,
     409
   ],
-  "invite_race_winner": "a"
+  "invite_race_winner": "b"
 }

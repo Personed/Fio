@@ -318,7 +318,7 @@ No último estado observado, os PRs #66–#110 estavam abertos na pilha; o PR #9
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.
@@ -350,3 +350,11 @@ Implementado em `3650bc9`; CI verde (`verify` job 155303942686): checkout confir
 Evidência: `./scripts/test_plan_catalog.sh` passou com períodos contíguos `2026-12-18/2027-01-18` e `2027-01-18/2027-02-18`, mesma assinatura, replay/redelivery, auditoria de três rejeições e regressão completa `just check`/`just test`/`just e2e`. Navegador real reprovou a linha futura como “ativa”; a UI foi corrigida e o reteste passou com linha futura apenas `renovação agendada`, topo atual ativo, checkout oculto, desktop/360px/console limpos. Evidências em `docs/evidence/f30/plan-catalog.json` e `docs/evidence/f31/subscription-renewal-browser.json`; decisão em `docs/adr/0021-assinatura-renovacao-teste.md`.
 
 Continuam abertos falha de pagamento, cancelamento/portal, upgrade/downgrade/conversão de trial, conciliação financeira, provedor externo real e enforcement de minutos/créditos. Não fechar #31/#32.
+
+### F31 · [#32](https://github.com/Personed/Fio/issues/32) · PR [#113](https://github.com/Personed/Fio/pull/113)
+
+Implementado em `c7e384b`; CI verde (`verify` job 155319635992): cancelamento auditado de assinatura em modo teste. `POST /v1/account/billing-subscription/cancel` exige dono/CSRF, usa lock comercial e marca `cancelled` com operador, instante, motivo e data efetiva imutáveis. A data efetiva cobre o último período já confirmado, inclusive renovação futura paga; períodos não são removidos/reescritos. Repetição é idempotente, `cancelled → active` é rejeitado, invariante impede cancelamento sem auditoria e renovação posterior retorna `subscription_not_active` com evento rejeitado auditado.
+
+Evidência: `./scripts/test_plan_catalog.sh` passou com replay, sem CSRF 403, auditoria imutável, reativação rejeitada, renovação bloqueada e regressão completa `just check`/`just test`/`just e2e`. Navegador real validou “manter renovação” sem mutação, cancelamento persistido, períodos ativo/agendado preservados, reload, desktop/360px/console limpos; reteste exclusivo por teclado validou abertura da confirmação, foco visível e manter sem mutação. Evidências em `docs/evidence/f31/subscription-cancel-browser.json` e `subscription-cancel-keyboard.json`; decisão em `docs/adr/0022-cancelamento-assinatura-teste.md`.
+
+Continuam abertos falha de pagamento, portal externo, upgrade/downgrade/conversão de trial, conciliação financeira, provedor real e enforcement de minutos/créditos. Não fechar #31/#32.

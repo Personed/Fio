@@ -168,14 +168,22 @@ Evidência: `./scripts/test_goal_dependencies.sh`, `just check`, `just test`, `j
 
 Limitações: não há avaliação retroativa de prova anterior ao vínculo, fluxo completo de nova falha/correção entre revisões, reteste/preparação completa de entrega nas ações posteriores nem atualização completa de compromissos por cliente. Provas usam webhooks GitHub sintéticos autorizados. A issue #21 deve permanecer aberta.
 
+### F21 · [#22](https://github.com/Personed/Fio/issues/22) · PR [#92](https://github.com/Personed/Fio/pull/92)
+
+Implementado: primeira fatia integrada de priorização, preferências, rotinas locais e notificações internas determinísticas. A migração aditiva `0026_agent_routines.sql` cria preferências do espaço, rotinas versionadas e notificações deduplicadas por causa/revisão com RLS forçada. A API ordena objetivos por dependência bloqueante, prioridade, prazo e idade, alternando projetos para reduzir inanição; o limite simultâneo é aplicado transacionalmente na ativação de planos e as vagas restantes aparecem na ordenação. Rotinas locais usam jobs PostgreSQL versionados, suportam criação idempotente, silêncio, pausa individual/total, reagendamento por fuso IANA, descarte de geração antiga e retomada após queda. A interface em Projetos/Decisões expõe ordem, preferências, rotinas e notificações sem envio externo e sem inferência periódica.
+
+Evidência: `just check`, `just test`, `just e2e` e `just test-kvm` passaram na árvore `b04b31f`. `./scripts/test_agent_routines.sh` passou em PostgreSQL real com enforcement de limite, deduplicação, zero novas inferências, quietude, silêncio, pausas, fuso, mudança relevante, queda e isolamento. Navegador real validou ordem, erros legíveis, rotina sem duplicar, pausar/retomar/silenciar, edição preservada durante polling, XSS como texto, teclado, tema escuro e 360 px sem overflow; o teste adversarial inicial encontrou reset de formulário e overflow, ambos corrigidos e retestados. Evidência saneada em `docs/evidence/f21/`; CI do PR #92 estava pendente no checkpoint.
+
+Limitações: rotinas por evento ainda não existem; a alternância anti-inanição é dentro do espaço/projetos, não justiça global entre contas; o limite simultâneo é enforcement na ativação de planos, não admission control completo do executor Firecracker; notificações são internas, sem envio externo/consentimento de canal; fonte desatualizada é parcial. A issue #22 deve permanecer aberta.
+
 ## CI da pilha
 
-No último estado observado, os PRs #66–#91 estavam abertos na pilha; o PR #91 estava com CI pendente em `a0488fb` e havia passado em `d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
+No último estado observado, os PRs #66–#92 estavam abertos na pilha; o PR #92 estava com CI pendente em `b04b31f`; o PR #91 passou em `a0488fb` (`verify`, job 154753184349) e havia passado em `d68acb1` (`verify`, job 154731677523); o PR #90 passou no CI em `2b93d90` (`verify`, job 154659777219); o PR #89 passou no CI em `277074e` (`verify`, job 154523351499); o PR #85 passou no CI (`verify`, job 153930091439) e o PR #84 também estava verde; o CI do PR #86 passou (`verify`, job 153967565893); o CI do PR #87 passou (`verify`, job 153999784410). Não mergear nem alterar bases manualmente; a pilha do GitHub gerencia os retargets.
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#91.
-2. Continuar F20 com avaliação retroativa, correções entre revisões, reteste/preparação de entrega e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#92.
+2. Continuar F21 com rotinas por evento, resumo multi-projeto mais completo, justiça global/admission control do executor e integração futura ao envio consentido; continuar F20 com avaliação retroativa, correções entre revisões, reteste/preparação de entrega e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
 3. Evoluir F24 para pacotes/dependências e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
@@ -193,7 +201,7 @@ No último estado observado, os PRs #66–#91 estavam abertos na pilha; o PR #91
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.

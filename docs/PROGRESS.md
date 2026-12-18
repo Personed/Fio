@@ -318,7 +318,7 @@ No último estado observado, os PRs #66–#110 estavam abertos na pilha; o PR #9
 1. Entrar em `/home/ubuntu/repos/Fio`.
 2. Executar `git fetch origin` e conferir `git status`, branches, worktrees e a pilha no GitHub.
 3. Ler este arquivo, `AGENTS.md`, `PRD.md`, `SDD.md`, `ROADMAP.md`, `docs/VALIDACAO.md`, `docs/ASSINATURAS.md` e ADRs 0001/0002.
-4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115 → #116 → #117 → #118.
+4. Conferir issue central #1 e a pilha #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115 → #116 → #117 → #118 → #119.
 5. Não sobrescrever documentação v0.2 com versões antigas.
 6. Conferir evidência F06 versionada; não assumir que nó executor dedicado ou custo real já foram provados.
 7. Continuar na primeira tarefa elegível listada acima, mantendo evidências e atualizando este checkpoint.
@@ -398,3 +398,11 @@ Implementado em `af3dc3f`; CI verde (`verify` job 155466969409): conversão cont
 Evidência local antes do CI: `./scripts/test_plan_catalog.sh` passou em PostgreSQL real com substituição de checkout expirado, origem alterada rejeitada, adjacência `trial`/`solo`, regra pós-expiração `pro`, replay, inserção sobreposta rejeitada, segunda assinatura viva rejeitada, imutabilidade e custo projetado no trial vigente. Navegador real validou texto antes de contratar, teclado, processamento sem acesso, webhook, trial vigente, início pago no portal, desktop/360px e console limpo. `just check`, `just test`, `just e2e` e `just test-kvm` passaram no SHA final, com boot KVM de 64 ms. Evidências em `docs/evidence/f30/trial-conversion-*`; decisão em `docs/adr/0027-conversao-trial-plano-pago.md`.
 
 Limitações explícitas: somente `test-local` Solo/Pro mensal; sem provedor real, conciliação financeira, preços externos completos por ferramenta, estimativa de uso antes da contratação ou medição comercial das execuções duráveis de projeto. Não fechar #31/#32.
+
+### F31 · [#32](https://github.com/Personed/Fio/issues/32) · PR [#119](https://github.com/Personed/Fio/pull/119)
+
+Implementado em `6532966`; CI do PR ainda pendente no momento deste checkpoint: estimativa de uso e divulgação limitada de custos externos antes da contratação. `usage_estimate` é derivado no servidor por versão ativa do catálogo, sem migração nem novo termo contratual. O exemplo contínuo de 61 segundos mostra 2 minutos/créditos e preço estimado dentro da franquia; a média contábil por minuto incluído é explicitamente não tarifa de excedente; excedente permanece bloqueado/não cobrado. Avaliação gratuita não recebe média aritmética zero; preço de teste ausente é `unavailable_fail_closed`, não gratuidade. Custos externos ficam separados com dupla cobrança proibida e cobertura explicitamente limitada ao provedor de teste zero.
+
+Evidência local antes do CI: `./scripts/test_plan_catalog.sh` passou em PostgreSQL real com Solo `0.0967/0.1933`, Pro `0.0825/0.1650`, trial sem média, preço ausente fail-closed e política externa. Navegador real validou comparação antes de contratar, teclado/foco, desktop/360px, sem overflow e console limpo. `just check`, `just test`, `just e2e` e `just test-kvm` passaram no SHA final, com boot KVM de 61 ms. Evidências em `docs/evidence/f31/usage-estimate-*`; decisão em `docs/adr/0028-estimativa-uso-custos-externos.md`.
+
+Limitações explícitas: preços de ferramentas reais, provedor externo real, reconciliação financeira, separação integral assinante/destinatário e medição comercial das execuções duráveis de projeto continuam abertos. Não fechar #32.

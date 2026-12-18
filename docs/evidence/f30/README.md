@@ -10,13 +10,13 @@ Escopo comprovado nesta fatia, em PostgreSQL real e modo de teste:
 - período vencido não renova silenciosamente nem enfileira custo, mas permanece no histórico/exportação;
 - estado `read_only` mantém leitura e bloqueia inferência e reserva manual de custo antes do efeito;
 - papel da aplicação sem escrita no catálogo; trial v1 retirada/v2 ativa não reescreve contrato antigo, enquanto período criado depois usa v2;
-- operação onerosa sem convite não cria avaliação; convite trial válido cria período de 7 dias, repetição no mesmo espaço é reconciliada, reuso cruzado/versão retirada é conflito, convite expirado é recusado e o papel da aplicação não emite convites;
+- operação onerosa sem convite não cria avaliação; a CLI administrativa emite convite com operador/motivo e somente hash no banco, convite válido cria período de 7 dias, repetição no mesmo espaço é reconciliada, reuso cruzado/versão retirada é conflito, convite expirado é recusado e o papel da aplicação não emite convites;
 - worker Firecracker/KVM reverifica o contrato antes da execução e falha antes de criar microVM/custo quando o período vira somente leitura;
 - com duas vagas técnicas livres, o plano trial manteve apenas uma execução running; a segunda voltou à fila sem custo e foi processada depois.
 
 Arquivos:
 
-- `plan-catalog.json`: saída resumida de `./scripts/test_plan_catalog.sh`, incluindo versão antiga preservada e novo período na versão ativa.
+- `plan-catalog.json`: saída resumida de `./scripts/test_plan_catalog.sh`, incluindo emissão administrativa auditada, versão antiga preservada e novo período na versão ativa.
 - `worker-plan-readonly.json`: saída do worker `--once` na prova KVM de `./scripts/test_model_invocation_kvm.sh`.
 - `plan-capacity-worker-a.json` e `plan-capacity-worker-b.json`: corrida de duas invocações com duas vagas técnicas e limite comercial trial 1.
 

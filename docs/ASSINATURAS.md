@@ -26,7 +26,9 @@ A franquia de integrações agora tem classificação e escolha explícita: exce
 
 `message_units` agora é enforcement real no envio autorizado em modo teste: o contrato precisa incluir a ferramenta, a aprovação reverifica o plano antes do efeito, cada intenção durável conta uma unidade no período e disputas simultâneas não excedem a franquia. Rascunho/recusa/repetição/recibo não consomem nova mensagem. Ver [ADR 0016](adr/0016-franquia-mensagens.md).
 
-Ainda faltam emissão administrativa auditada, checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais e conciliação financeira. Esta seção não é uma oferta comercial.
+A emissão de convites trial agora tem caminho operacional auditado: `fio-admin issue-trial-invite` exige credencial administrativa, operador e motivo, usa a versão ativa do catálogo, fixa 7 dias, mostra o token uma única vez e grava somente hash. Não há endpoint público de emissão. Ver [ADR 0017](adr/0017-emissao-administrativa-convites.md).
+
+Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, minutos/conversão operacional e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 

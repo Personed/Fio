@@ -1,3 +1,4 @@
+pub mod plan_entitlements;
 pub mod queue;
 pub mod scheduler;
 

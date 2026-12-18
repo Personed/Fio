@@ -4,6 +4,12 @@
 
 O responsável assina um espaço com limites compreensíveis. Cada cliente atendido pode avaliar uma prévia destinada a ele sem contratar o Fio ou ocupar um assento. A oferta precisa permitir prever custo, interromper uso e cancelar sem surpresa. O primeiro experimento comercial usa uma assinatura mensal por espaço pessoal e uma moeda por contrato. Stripe Billing, Checkout e portal hospedado são a referência inicial de integração em modo de teste. A decisão final de fornecedor e moeda é comercial.
 
+## Primeira implementação F30 em modo teste
+
+A migração `0030_plan_catalog.sql` cria catálogo global versionado e adiciona contrato imutável/digestado aos períodos de uso. As hipóteses `trial`, `solo` e `pro` já existem em modo teste, sem preço anunciado nem cobrança real. O servidor ignora parâmetros de plano enviados pelo cliente, não renova silenciosamente período vencido, bloqueia nova inferência ou reserva manual quando o estado não permite execução e bloqueia inferência quando já há operação running no limite do plano. O orquestrador reverifica o direito antes de marcar execução: somente leitura falha antes do efeito e libera a reserva; simultaneidade ocupada volta para a fila sem custo. `GET /v1/account/plan` expõe catálogo, contrato, uso, histórico e suporte/exportação em leitura. Ver [ADR 0008](adr/0008-catalogo-planos.md).
+
+Ainda faltam checkout, webhook/renovação, upgrade/downgrade, contagem de projetos ativos, cotas operacionais de mídia/mensagens/integrações, interface visual da conta e conciliação financeira. Esta seção não é uma oferta comercial.
+
 ## Hipóteses para simular, sem preço anunciado
 
 | Limite de teste | Avaliação por convite | Solo | Pro |

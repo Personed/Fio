@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use fio_adapters::plan_entitlements::check_model_plan_access;
 use fio_model::PriceBook;
 use serde::Deserialize;
 use sqlx::Row;
@@ -241,6 +242,14 @@ pub async fn create_model_invocation(
         Ok(period) => period,
         Err(status) => return status.into_response(),
     };
+
+    match check_model_plan_access(&mut tx, auth.workspace_id, None).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(reason)) => {
+            return error(StatusCode::FORBIDDEN, "plan_not_entitled", &reason);
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 
     let goal = sqlx::query(
         "SELECT g.state, g.version, g.budget_amount, trim(g.budget_currency) AS budget_currency,

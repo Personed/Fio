@@ -215,7 +215,7 @@ import sys,uuid
 workspace,user,goal_a1,goal_b1,goal_a2=sys.argv[1:6]
 print('BEGIN;')
 print(f"SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '{user}', true);")
-print(f"INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency) VALUES ('{workspace}', '2026-01-01', '2026-02-01', 1000, 'USD');")
+print(f"INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency) VALUES ('{workspace}', date_trunc('month', now())::date, (date_trunc('month', now())::date + interval '1 month')::date, 1000, 'USD');")
 
 def fixture(goal,label,status):
     base=uuid.uuid5(uuid.NAMESPACE_URL, 'fio-routine-plan-'+label)
@@ -224,7 +224,7 @@ def fixture(goal,label,status):
     activated=', now()' if status=='active' else ', NULL'
     print(f"INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload) VALUES ('{workspace}', '{job}', 'agent.model_inference', '{label}', '{{}}');")
     print(f"INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts) VALUES ('{workspace}', '{job}', 'agent.model_inference', 'done', 100, 1, 1);")
-    print(f"INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id) VALUES ('{workspace}', '{reservation}', '{goal}', '2026-01-01', 'model', '{label}', 1, 'USD', 'settled', 'plano sintético de simultaneidade', '{user}');")
+    print(f"INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id) VALUES ('{workspace}', '{reservation}', '{goal}', date_trunc('month', now())::date, 'model', '{label}', 1, 'USD', 'settled', 'plano sintético de simultaneidade', '{user}');")
     print(f"INSERT INTO model_invocations (workspace_id, id, goal_id, job_id, reservation_id, operation_key, selected_model, provider, price_version, status, currency, created_by_user_id, finished_at, goal_version, goal_revision) VALUES ('{workspace}', '{model}', '{goal}', '{job}', '{reservation}', '{label}', 'modelo-teste-v1', 'deterministic-test', 'teste-v1', 'failed', 'USD', '{user}', now(), 1, 1);")
     print(f"INSERT INTO goal_plans (workspace_id, id, goal_id, model_invocation_id, goal_version, goal_revision, idempotency_key, revision, status, schema_version, intent, extraction, questions, plan, cursor, activation_notes, max_duration_ms, max_repetitions, created_by_user_id, activated_at) VALUES ('{workspace}', '{plan}', '{goal}', '{model}', 1, 1, '{label}', 1, '{status}', 1, 'validar limite simultâneo', '{{}}', '[]', '{{}}', '{{}}', '{{}}', 3600000, 3, '{user}'{activated});")
     print(f"INSERT INTO goal_plan_steps (workspace_id, id, plan_id, seq, step_key, action, target, status) VALUES ('{workspace}', '{step}', '{plan}', 1, 'observar', 'observe', 'projeto', 'pending');")

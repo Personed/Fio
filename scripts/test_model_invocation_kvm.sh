@@ -248,6 +248,38 @@ usage_after_no_kvm=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amo
 [[ "$reservation6" == "released" ]]
 [[ "$usage_after_no_kvm" == "2:2" ]]
 
+# Reverificação de assinatura antes da execução: a fila é admitida com acesso ativo,
+# mas o worker falha fechado sem microVM/custo quando o contrato vira somente leitura.
+create_invocation "$goal_id" kvm-inferencia-plano-leitura > /tmp/fio-model-kvm-inv-plan.json
+inv_plan=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv-plan.json"))["id"])')
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+UPDATE usage_periods SET access_state='read_only'
+WHERE workspace_id='$workspace' AND period_start=date_trunc('month', now())::date;
+COMMIT;
+SQL
+run_worker /tmp/fio-model-kvm-worker-plan.json valid
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-worker-plan.json'))
+assert run['processed'] is True and run['outcome']=='rejected_before_effect', run
+assert 'assinatura sem direito' in run['reason'], run
+PY
+status_plan=$(db_at_workspace "SELECT status || ':' || error_kind || ':' || COALESCE((microvm_id IS NULL)::text,'true') FROM model_invocations WHERE id='$inv_plan'")
+reservation_plan=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SELECT reservation_id FROM model_invocations WHERE id='$inv_plan')")
+usage_after_plan=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$status_plan" == "failed:authorization_expired:true" ]]
+[[ "$reservation_plan" == "released" ]]
+[[ "$usage_after_plan" == "2:2" ]]
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
+UPDATE usage_periods SET access_state='trialing'
+WHERE workspace_id='$workspace' AND period_start=date_trunc('month', now())::date;
+COMMIT;
+SQL
+
 # Capacidade do executor: duas invocações concorrentes disputam uma única vaga.
 # Uma entra na microVM lenta determinística; a outra volta para a fila antes do efeito,
 # sem custo, e só então é processada quando a vaga é liberada.
@@ -264,6 +296,7 @@ run_capacity_worker() {
 }
 run_capacity_worker /tmp/fio-model-kvm-capacity-worker-a.json ops/jailer-admission-a &
 capacity_pid_a=$!
+sleep 0.2
 run_capacity_worker /tmp/fio-model-kvm-capacity-worker-b.json ops/jailer-admission-b &
 capacity_pid_b=$!
 wait "$capacity_pid_a" "$capacity_pid_b"
@@ -297,6 +330,51 @@ cap_final_reservations=$(db_at_workspace "SELECT count(*) FROM cost_reservations
 [[ "$cap_final_usage" == "4:4" ]]
 [[ "$cap_final_reservations" == "2" ]]
 
+# Simultaneidade comercial: com duas vagas técnicas livres, o plano trial mantém apenas
+# uma execução running. A segunda volta à fila sem custo e é processada depois.
+create_invocation "$goal_id" kvm-inferencia-plano-cap-a > /tmp/fio-model-kvm-plan-cap-a.json
+plan_cap_a=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-plan-cap-a.json"))["id"])')
+create_invocation "$goal_id" kvm-inferencia-plano-cap-b > /tmp/fio-model-kvm-plan-cap-b.json
+plan_cap_b=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-plan-cap-b.json"))["id"])')
+run_plan_capacity_worker() {
+  local output="$1" workdir="$2"
+  sudo rm -rf "$workdir" 2>/dev/null || rm -rf "$workdir"
+  sudo env     DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_model_kvm_test     FIO_CONTROL_SECRET=segredo-de-controle-sintetico-com-32bytes     FIO_FC_WORKDIR="$workdir"     FIO_EXECUTOR_MAX_CONCURRENT_MICROVMS=2     FIO_TEST_MODEL_BEHAVIOR=delayed     FIO_ORCHESTRATOR_ID="plan-admission-$(basename "$workdir")"     RUST_LOG=warn     target/debug/fio-orchestrator --once >"$output"
+}
+run_plan_capacity_worker /tmp/fio-model-kvm-plan-capacity-worker-a.json ops/jailer-plan-admission-a &
+plan_capacity_pid_a=$!
+sleep 0.2
+run_plan_capacity_worker /tmp/fio-model-kvm-plan-capacity-worker-b.json ops/jailer-plan-admission-b &
+plan_capacity_pid_b=$!
+wait "$plan_capacity_pid_a" "$plan_capacity_pid_b"
+python3 - <<'PY'
+import json
+runs=[json.load(open('/tmp/fio-model-kvm-plan-capacity-worker-a.json')),json.load(open('/tmp/fio-model-kvm-plan-capacity-worker-b.json'))]
+outcomes=sorted(run.get('outcome') for run in runs)
+assert outcomes==['plan_capacity_wait','succeeded'], runs
+assert all(run.get('processed') is True for run in runs), runs
+PY
+plan_cap_pending=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE id IN ('$plan_cap_a','$plan_cap_b') AND status='pending'")
+plan_cap_done=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE id IN ('$plan_cap_a','$plan_cap_b') AND status='succeeded'")
+plan_cap_usage=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+plan_wait_transitions=$(db_at_workspace "SELECT count(*) FROM work_transitions WHERE reason='simultaneidade do plano temporariamente ocupada'")
+[[ "$plan_cap_pending" == "1" ]]
+[[ "$plan_cap_done" == "1" ]]
+[[ "$plan_cap_usage" == "5:5" ]]
+[[ "$plan_wait_transitions" == "1" ]]
+run_plan_capacity_worker /tmp/fio-model-kvm-plan-capacity-worker-final.json ops/jailer-plan-admission-a
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-plan-capacity-worker-final.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+plan_cap_final_pending=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE id IN ('$plan_cap_a','$plan_cap_b') AND status='pending'")
+plan_cap_final_done=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE id IN ('$plan_cap_a','$plan_cap_b') AND status='succeeded'")
+plan_cap_final_usage=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$plan_cap_final_pending" == "0" ]]
+[[ "$plan_cap_final_done" == "2" ]]
+[[ "$plan_cap_final_usage" == "6:6" ]]
+
 echo "sucesso: $status1 · reserva $reservation1 · uso $usage1 · fila $job1"
 echo "falha controlada: $status2 · reserva $reservation2 · nova tentativa autorizada attempt=$attempt3"
-echo "inferência KVM validada: fila durável, microVM descartada, recibo sanitizado, custo liquidado uma vez, incerteza preservada, retry autorizado, microVMs distintas, admission control com reenfileiramento antes do efeito, expiração de configuração e expiração por mudança do objetivo e recusa sem KVM"
+echo "inferência KVM validada: fila durável, microVM descartada, recibo sanitizado, custo liquidado uma vez, incerteza preservada, retry autorizado, microVMs distintas, admission control com reenfileiramento antes do efeito, expiração de configuração e expiração por mudança do objetivo, reverificação de assinatura, simultaneidade do plano com reenfileiramento e recusa sem KVM"

@@ -50,6 +50,13 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    IF NEW.status IS DISTINCT FROM OLD.status
+       AND NOT (
+           (OLD.status = 'created' AND NEW.status IN ('returned', 'expired', 'cancelled', 'completed'))
+           OR (OLD.status = 'returned' AND NEW.status IN ('expired', 'cancelled', 'completed'))
+       ) THEN
+        RAISE EXCEPTION 'transição de estado de checkout não permitida: % -> %', OLD.status, NEW.status;
+    END IF;
     IF NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
        OR NEW.id IS DISTINCT FROM OLD.id
        OR NEW.billing_customer_id IS DISTINCT FROM OLD.billing_customer_id

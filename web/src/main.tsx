@@ -2540,7 +2540,8 @@ function App() {
                           <p>Preço de teste: {plano.price.amount_minor === null || !plano.price.currency ? 'não disponível' : (plano.price.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: plano.price.currency })} · moeda {plano.currency} · cobrança {rotuloPeriodicidade(plano.periodicity)}.</p>
                           <p>{resumoLimitesCatalogo(plano)}; mensagens {plano.limits.message_units}; integrações {plano.limits.integration_units}.</p>
                           <p><small>Cancelamento: leitura, histórico e exportação preservados; cobrança real indisponível neste piloto.</small></p>
-                          {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
+                          {contaPlano.current && <p><small>Já há período vigente; alteração de plano/upgrade ainda não está disponível nesta fatia.</small></p>}
+                          {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && !contaPlano.current && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
                             <button type="button" disabled={checkoutOcupado === plano.plan_key} onClick={() => criarCheckoutTeste(plano.plan_key as 'solo' | 'pro')}>{checkoutOcupado === plano.plan_key ? 'Criando…' : 'Criar checkout de teste'}</button>
                           )}
                         </article>

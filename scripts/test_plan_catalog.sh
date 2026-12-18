@@ -19,6 +19,7 @@ DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_plan_catalog_test \
 MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_plan_catalog_test \
 FIO_BIND="$bind" \
 FIO_AUTH_TEST_MODE=true \
+FIO_BILLING_TEST_WEBHOOK_SECRET=test-billing-webhook-secret \
 target/debug/fio-server >/tmp/fio-plan-catalog-flow.log 2>&1 &
 server_pid=$!
 cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; }
@@ -78,6 +79,12 @@ VALUES ('$expired_workspace', '$expired_project', '$expired_installation', 'repo
 COMMIT;
 SQL
 
+login test-github-user-checkout
+checkout_session="$session_cookie"; checkout_csrf="$csrf_cookie"
+curl -sS -o /tmp/fio-plan-body -H "Cookie: fio_session=$checkout_session" "$base/v1/auth/session"
+checkout_workspace=$(json_field workspace_id)
+checkout_user=$(json_field user_id)
+
 login test-github-user-race-a
 race_a_session="$session_cookie"; race_a_csrf="$csrf_cookie"
 login test-github-user-race-b
@@ -85,9 +92,10 @@ race_b_session="$session_cookie"; race_b_csrf="$csrf_cookie"
 
 export PLAN_BASE="$base" OWNER_SESSION="$owner_session" OWNER_CSRF="$owner_csrf" PROJECT="$project" WORKSPACE="$workspace" USER_ID="$user"
 export EXPIRED_SESSION="$expired_session" EXPIRED_CSRF="$expired_csrf" EXPIRED_PROJECT="$expired_project" EXPIRED_WORKSPACE="$expired_workspace" EXPIRED_USER="$expired_user"
+export CHECKOUT_SESSION="$checkout_session" CHECKOUT_CSRF="$checkout_csrf" CHECKOUT_WORKSPACE="$checkout_workspace" CHECKOUT_USER="$checkout_user"
 export RACE_A_SESSION="$race_a_session" RACE_A_CSRF="$race_a_csrf" RACE_B_SESSION="$race_b_session" RACE_B_CSRF="$race_b_csrf"
 python3 - <<'PY' >/tmp/fio-plan-catalog-result.json
-import concurrent.futures,hashlib,http.client, json, os, re, subprocess
+import concurrent.futures,hashlib,hmac,http.client, json, os, re, subprocess
 
 conn=http.client.HTTPConnection('127.0.0.1:4116')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
@@ -144,9 +152,22 @@ assert status==200 and account_after_billing['billing_customer']['id']==billing_
 
 # Checkout em modo teste: preço escolhido no servidor, idempotência concorrente, uma sessão aberta e nenhuma concessão antes do processamento.
 checkout_payload={'idempotency_key':'checkout-solo-teste','plan_key':'solo'}
+checkout_cookies=f"fio_session={os.environ['CHECKOUT_SESSION']}; fio_csrf={os.environ['CHECKOUT_CSRF']}"
+checkout_csrf=os.environ['CHECKOUT_CSRF']; checkout_workspace=os.environ['CHECKOUT_WORKSPACE']
+def checkout_req(method,path,payload=None):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    body=None if payload is None else json.dumps(payload)
+    headers={'content-type':'application/json','cookie':checkout_cookies,'x-fio-csrf':checkout_csrf}
+    local.request(method,path,body=body,headers=headers)
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+status,checkout_billing=checkout_req('POST','/v1/account/billing-customer',{})
+assert status in (200,201),(status,checkout_billing)
 def checkout_request(payload):
     local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
-    local.request('POST','/v1/account/checkout-sessions',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':csrf})
+    local.request('POST','/v1/account/checkout-sessions',body=json.dumps(payload),headers={'content-type':'application/json','cookie':checkout_cookies,'x-fio-csrf':checkout_csrf})
     response=local.getresponse(); data=response.read().decode(); local.close()
     try: parsed=json.loads(data) if data else {}
     except json.JSONDecodeError: parsed={'raw':data}
@@ -161,33 +182,98 @@ assert checkout_repeat['id']==checkout_created['id'],checkout_race
 assert checkout_created['status']=='created' and checkout_created['amount_minor']==2900 and checkout_created['currency']=='USD',checkout_created
 assert checkout_created['plan_key']=='solo' and checkout_created['catalog_version']==1,checkout_created
 checkout_id=checkout_created['id']
-status,checkout_conflict=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-solo-teste','plan_key':'pro'})
+status,checkout_conflict=checkout_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-solo-teste','plan_key':'pro'})
 assert status==409 and checkout_conflict.get('error')=='checkout_idempotency_conflict',(status,checkout_conflict)
-status,checkout_busy=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-outro','plan_key':'pro'})
+status,checkout_busy=checkout_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-outro','plan_key':'pro'})
 assert status==409 and checkout_busy.get('error')=='checkout_in_progress',(status,checkout_busy)
-status,checkout_return=req('POST',f'/v1/account/checkout-sessions/{checkout_id}/return',{})
+status,checkout_return=checkout_req('POST',f'/v1/account/checkout-sessions/{checkout_id}/return',{})
 assert status==200 and checkout_return['status']=='returned',(status,checkout_return)
-status,checkout_return_repeat=req('POST',f'/v1/account/checkout-sessions/{checkout_id}/return',{})
+status,checkout_return_repeat=checkout_req('POST',f'/v1/account/checkout-sessions/{checkout_id}/return',{})
 assert status==200 and checkout_return_repeat['id']==checkout_id,(status,checkout_return_repeat)
-status,checkout_still_busy=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-outro','plan_key':'pro'})
+status,checkout_still_busy=checkout_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-outro','plan_key':'pro'})
 assert status==409 and checkout_still_busy.get('error')=='checkout_in_progress',(status,checkout_still_busy)
-status,account_checkout=req('GET','/v1/account/plan',csrf_token=False)
+
+
+pre_webhook_period_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert pre_webhook_period_result.returncode==0,pre_webhook_period_result.stderr
+pre_webhook_periods=pre_webhook_period_result.stdout.strip()
+assert pre_webhook_periods=='0',pre_webhook_periods
+
+# Confirmação em modo teste exige HMAC do provedor; somente ela conclui checkout e concede período.
+def webhook_post(raw,signature=None):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    headers={'content-type':'application/json'}
+    if signature is not None: headers['x-fio-test-signature']='sha256='+signature
+    local.request('POST','/v1/billing/test-provider/events',body=raw,headers=headers)
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+
+def checkout_event(event_id,session,amount=2900,currency='USD'):
+    payload={'schema':'fio-test-checkout-completed-v1','event_id':event_id,'event_type':'checkout.completed','provider_session_id':session,'amount_minor':amount,'currency':currency}
+    raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
+    signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
+    return raw,signature
+raw_event,event_signature=checkout_event('evt-checkout-1',checkout_created['provider_session_id'])
+status,unsigned_event=webhook_post(raw_event)
+assert status==401,(status,unsigned_event)
+status,bad_event=webhook_post(raw_event,'0'*64)
+assert status==401,(status,bad_event)
+status,completed_event=webhook_post(raw_event,event_signature)
+assert status==200 and completed_event['checkout_status']=='completed',(status,completed_event)
+assert completed_event['event_replay'] is False and completed_event['subscription_replay'] is False,completed_event
+status,completed_repeat=webhook_post(raw_event,event_signature)
+assert status==200 and completed_repeat['event_replay'] is True,(status,completed_repeat)
+raw_second,second_signature=checkout_event('evt-checkout-2',checkout_created['provider_session_id'])
+status,second_delivery=webhook_post(raw_second,second_signature)
+assert status==200 and second_delivery['subscription_replay'] is True,(status,second_delivery)
+raw_mismatch,mismatch_signature=checkout_event('evt-checkout-valor-divergente',checkout_created['provider_session_id'],amount=2899)
+status,mismatch_event=webhook_post(raw_mismatch,mismatch_signature)
+assert status==409 and mismatch_event.get('error')=='checkout_amount_mismatch',(status,mismatch_event)
+period_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || limit_amount::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY plan_key"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert period_rows.returncode==0,period_rows.stderr
+assert period_rows.stdout.strip().splitlines()==['solo:active:300'],period_rows.stdout
+webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert webhook_event_result.returncode==0,webhook_event_result.stderr
+webhook_event_count=webhook_event_result.stdout.strip()
+assert webhook_event_count=='2',webhook_event_count
+status,account_completed=checkout_req('GET','/v1/account/plan')
+assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
+assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
+status,checkout_after_active=checkout_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-pos-ativo','plan_key':'pro'})
+assert status==409 and checkout_after_active.get('error')=='checkout_existing_subscription',(status,checkout_after_active)
+status,account_checkout=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_checkout['latest_checkout']['id']==checkout_id,(status,account_checkout.get('latest_checkout'))
-assert account_checkout['latest_checkout']['status']=='returned',account_checkout['latest_checkout']
-period_count_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert account_checkout['latest_checkout']['status']=='completed',account_checkout['latest_checkout']
+period_count_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_count_result.returncode==0,period_count_result.stderr
 period_count=period_count_result.stdout.strip()
-assert period_count=='0',period_count
-expiry_update=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE checkout_sessions SET expires_at=now()-interval '1 second' WHERE workspace_id='{workspace}' AND id='{checkout_id}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-assert expiry_update.returncode==0,expiry_update.stderr
-immutable_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '{user}', true); UPDATE checkout_sessions SET amount_minor=1 WHERE workspace_id='{workspace}' AND id='{checkout_id}'; COMMIT;",check=False)
+assert period_count=='1',period_count
+immutable_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE checkout_sessions SET amount_minor=1 WHERE workspace_id='{checkout_workspace}' AND id='{checkout_id}'; COMMIT;",check=False)
 assert immutable_update.returncode!=0 and 'imut' in immutable_update.stderr,immutable_update.stderr
 price_write=sql("UPDATE billing_test_prices SET amount_minor=1 WHERE provider_price_id='test_solo_v1'",check=False)
 assert price_write.returncode!=0 and 'permission denied' in price_write.stderr,price_write.stderr
-status,expired_return=req('POST',f'/v1/account/checkout-sessions/{checkout_id}/return',{})
+# Expiração continua valendo em espaço sem assinatura vigente: retorno vencido falha e nova intenção pode ser criada.
+def request_as_local(session,csrf_token,path,payload):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('POST',path,body=json.dumps(payload),headers={'content-type':'application/json','cookie':f'fio_session={session}; fio_csrf={csrf_token}','x-fio-csrf':csrf_token})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+status,expired_billing=request_as_local(os.environ['EXPIRED_SESSION'],os.environ['EXPIRED_CSRF'],'/v1/account/billing-customer',{})
+assert status in (200,201),(status,expired_billing)
+status,expiring_checkout=request_as_local(os.environ['EXPIRED_SESSION'],os.environ['EXPIRED_CSRF'],'/v1/account/checkout-sessions',{'idempotency_key':'checkout-expira-sozinho','plan_key':'solo'})
+assert status==201,(status,expiring_checkout)
+expiry_update=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE checkout_sessions SET expires_at=now()-interval '1 second' WHERE workspace_id='{os.environ['EXPIRED_WORKSPACE']}' AND id='{expiring_checkout['id']}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expiry_update.returncode==0,expiry_update.stderr
+status,expired_return=request_as_local(os.environ['EXPIRED_SESSION'],os.environ['EXPIRED_CSRF'],f"/v1/account/checkout-sessions/{expiring_checkout['id']}/return",{})
 assert status==409 and expired_return.get('error')=='checkout_not_returnable',(status,expired_return)
-status,checkout_after_expiry=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-depois-expirado','plan_key':'pro'})
+status,checkout_after_expiry=request_as_local(os.environ['EXPIRED_SESSION'],os.environ['EXPIRED_CSRF'],'/v1/account/checkout-sessions',{'idempotency_key':'checkout-depois-expirado','plan_key':'pro'})
 assert status==201 and checkout_after_expiry['status']=='created',(status,checkout_after_expiry)
+close_after_expiry=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE checkout_sessions SET expires_at=now()-interval '1 second' WHERE workspace_id='{os.environ['EXPIRED_WORKSPACE']}' AND id='{checkout_after_expiry['id']}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert close_after_expiry.returncode==0,close_after_expiry.stderr
 status,body=req('POST','/v1/account/plan',{'plan_key':'pro','included_units':999999})
 assert status in (404,405), status
 
@@ -245,6 +331,8 @@ assert accepted['plan_key']=='trial' and accepted['period_days']==7,accepted
 assert accepted['idempotent_replay'] is False,accepted
 status,replay_invite=req('POST','/v1/account/trial-invitations/accept',{'token':invite_token})
 assert status==200 and replay_invite['idempotent_replay'] is True,(status,replay_invite)
+status,trial_checkout_denied=req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-durante-trial','plan_key':'solo'})
+assert status==409 and trial_checkout_denied.get('error')=='checkout_existing_subscription',(status,trial_checkout_denied)
 direct_invite=sql("INSERT INTO plan_activation_invites (id, token_hash, plan_key, catalog_version, period_days, expires_at_unix, created_by) VALUES ('abababab-abab-abab-abab-ababababab99', decode('00','hex'), 'trial', 1, 7, 1, 'bypass')",check=False)
 assert direct_invite.returncode!=0 and 'permission denied' in direct_invite.stderr,direct_invite.stderr
 
@@ -420,10 +508,18 @@ print(json.dumps({
  'checkout_conflict_error':checkout_conflict.get('error'),
  'checkout_busy_error':checkout_busy.get('error'),
  'checkout_returned':checkout_return['status']=='returned',
- 'checkout_no_usage_period':period_count=='0',
+ 'checkout_no_usage_period':pre_webhook_periods=='0',
+ 'checkout_period_after_completion':period_count=='1',
  'checkout_expired_return_error':expired_return.get('error'),
  'checkout_after_expiry_status':checkout_after_expiry['status'],
  'checkout_terms_immutable':immutable_update.returncode!=0,
+ 'checkout_completed_without_card':completed_event['checkout_status']=='completed',
+ 'checkout_event_replay':completed_repeat['event_replay'],
+ 'checkout_subscription_replay':second_delivery['subscription_replay'],
+ 'checkout_amount_mismatch_error':mismatch_event.get('error'),
+ 'checkout_existing_subscription_error':checkout_after_active.get('error'),
+ 'checkout_trial_blocked_error':trial_checkout_denied.get('error'),
+ 'checkout_single_period_rows':period_rows.stdout.strip().splitlines(),
  'checkout_price_read_only':price_write.returncode!=0,
  'expired_goal_id':expired_goal_id,
  'old_contract_version':after_retire['current']['catalog_version'],

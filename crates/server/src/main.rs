@@ -332,6 +332,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/account/checkout-sessions/{checkout_id}/return": {
                 "post": { "summary": "Marca retorno de checkout de teste como processamento pendente, sem conceder acesso", "responses": { "200": { "description": "Retorno registrado" }, "409": { "description": "Estado não retornável" } } }
             },
+            "/v1/billing/test-provider/events": {
+                "post": { "summary": "Recebe confirmação HMAC do provedor de teste, persiste evento e conclui checkout atomicamente", "responses": { "200": { "description": "Evento confirmado ou reconciliado" }, "202": { "description": "Sessão desconhecida" }, "401": { "description": "Assinatura inválida" }, "409": { "description": "Valor, evento ou estado divergente" } } }
+            },
             "/v1/account/trial-invitations/accept": {
                 "post": {
                     "summary": "Consome convite trial controlado sem criar cobrança ou renovação automática",
@@ -564,6 +567,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/account/checkout-sessions/{checkout_id}/return",
             post(subscriptions::return_checkout_session),
+        )
+        .route(
+            "/v1/billing/test-provider/events",
+            post(subscriptions::billing_test_webhook),
         )
         .route(
             "/v1/account/trial-invitations/accept",

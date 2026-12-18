@@ -1,0 +1,61 @@
+{
+  "escopo": "checkout completo HMAC em modo teste",
+  "video": "/home/ubuntu/screencasts/rec-f31-checkout-complete/rec-f31-checkout-complete-edited.mp4",
+  "pre_webhook": {
+    "foco_criacao": {
+      "text": "Checkout de teste solo · US$ 29,00 · aguardando retorno.",
+      "activeIsStatus": true,
+      "visible": true,
+      "fullyVisible": true,
+      "top": 0.125,
+      "bottom": 49.71875
+    },
+    "foco_retorno": {
+      "text": "Checkout de teste solo · US$ 29,00 · processando; nenhum acesso concedido ainda.",
+      "activeIsStatus": true,
+      "visible": true,
+      "fullyVisible": true,
+      "top": 0.125,
+      "bottom": 49.71875
+    },
+    "db": "checkout=1527dde3-45c0-469c-91f9-78ab7b53b594|cs_test_e532a782b583299ae799ca34|returned|solo|2900|USD\nusage_periods=0"
+  },
+  "webhook": "status=200\n{\"checkout_id\":\"1527dde3-45c0-469c-91f9-78ab7b53b594\",\"checkout_status\":\"completed\",\"event_replay\":false,\"schema\":\"fio-billing-webhook-result-v1\",\"subscription_replay\":false}",
+  "pos_webhook_db": {
+    "checkout": "completed",
+    "periodo": "solo|active|300"
+  },
+  "dom_final": {
+    "soloAtivo": true,
+    "uso": true,
+    "contrato": true,
+    "semCartao": true,
+    "checkoutProcessando": false,
+    "checkoutButtons": 0,
+    "upgradeIndisponivel": true,
+    "checkoutSection": false
+  },
+  "desktop": {
+    "clientWidth": 1265,
+    "scrollWidth": 1265,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0
+  },
+  "mobile_360": {
+    "clientWidth": 360,
+    "innerWidth": 360,
+    "scrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0,
+    "menu": {
+      "left": 8,
+      "right": 352,
+      "width": 344
+    }
+  },
+  "console": "total=3 critical=0\n[]",
+  "resultado": "passou no escopo retestado"
+}

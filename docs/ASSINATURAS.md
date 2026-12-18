@@ -32,6 +32,8 @@ O espaço já pode associar um cliente de cobrança em modo teste com unicidade,
 
 O checkout de teste já persiste intenção idempotente com preço do servidor, comparação prévia, uma sessão aberta, retorno em processamento e nenhuma concessão antes de confirmação. O retorno atual é simulação explícita sem cobrança real, não um provedor externo. Ver [ADR 0019](adr/0019-checkout-teste.md).
 
+A confirmação de checkout em modo teste já exige evento HMAC do provedor, persiste o evento antes do efeito e cria o período/contrato atomicamente somente após confirmação; redeliveries reconciliam sem duplicar assinatura. Enquanto upgrade/conversão não existir, período vigente ou checkout aberto bloqueia transições concorrentes. Ver [ADR 0020](adr/0020-confirmacao-checkout-teste.md).
+
 Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, minutos/conversão operacional e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado

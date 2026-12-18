@@ -70,6 +70,8 @@ INSERT INTO installations (workspace_id, id, provider, external_id, status)
 VALUES ('$workspace', '$installation', 'github', 'instalacao-modelo-kvm', 'active');
 INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
 VALUES ('$workspace', '$project', '$installation', 'repo-modelo-kvm', 'octo-org/modelo-kvm', 'ready', 'active');
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
+VALUES ('$workspace', CURRENT_DATE, (CURRENT_DATE + 7)::date, 100, 'USD');
 COMMIT;
 SQL
 

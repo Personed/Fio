@@ -1,0 +1,120 @@
+{
+  "escopo": "ativacao trial por convite F30 em navegador real",
+  "resultado_geral": "procedimento concluido sem bug do produto no escopo testado",
+  "protecao_token": "token sintetico nunca gravado em artefatos; digitacao apareceu mascarada em input password",
+  "pre_convite": {
+    "formExists": true,
+    "inputType": "password",
+    "minLength": 64,
+    "maxLength": 64,
+    "required": true,
+    "buttonDisabled": true,
+    "historyZero": true,
+    "noPeriod": true
+  },
+  "codigo_nao_persistido": {
+    "role": "alert",
+    "text": "Convite inválido, inexistente ou indisponível.",
+    "insideMenu": true,
+    "insideCard": true,
+    "visible": true,
+    "fullyVisible": true,
+    "alertRect": {
+      "top": 391.453125,
+      "bottom": 443.84375,
+      "left": 824,
+      "right": 1240
+    },
+    "menuRect": {
+      "top": 32,
+      "bottom": 653.8125
+    },
+    "cardRect": {
+      "top": 142.09375,
+      "bottom": 588.125
+    },
+    "scrollY": 0,
+    "inputType": "password",
+    "inputLength": 64
+  },
+  "ativacao": {
+    "formExists": false,
+    "showsTrialV1": true,
+    "showsEnd": true,
+    "showsUsage": true,
+    "history": true,
+    "rawTokenVisibleInText": false,
+    "scrollY": 0
+  },
+  "repeticao": {
+    "access_state": "trialing",
+    "catalog_version": 1,
+    "idempotent_replay": true,
+    "period_days": 7,
+    "period_end": "2026-12-25",
+    "period_start": "2026-12-18",
+    "plan_key": "trial",
+    "schema": "fio-trial-invitation-acceptance-v1"
+  },
+  "segundo_espaco": {
+    "workspaceId": "bb582739-e6ce-458a-892d-ff0234ddd860",
+    "workspaceName": "Espaço de fio-other-user",
+    "role": "alert",
+    "text": "Convite já consumido por outro espaço.",
+    "insideMenu": true,
+    "visible": true,
+    "fullyVisible": true,
+    "scrollY": 0,
+    "inputType": "password"
+  },
+  "teclado": {
+    "inputLength": 64,
+    "inputType": "password",
+    "activeText": "Ativar avaliação",
+    "activeTag": "BUTTON",
+    "focusVisible": true,
+    "outline": "rgb(103, 232, 249) solid 3px"
+  },
+  "desktop": {
+    "clientWidth": 1265,
+    "scrollWidth": 1265,
+    "bodyScrollWidth": 1265,
+    "scrollX": 0,
+    "overflowingCount": 0,
+    "overflowing": []
+  },
+  "mobile_360": {
+    "clientWidth": 360,
+    "innerWidth": 360,
+    "scrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0,
+    "overflowing": [],
+    "menuWidth": 344,
+    "cardWidth": 318,
+    "inputWidth": 318,
+    "alertWidth": 318,
+    "inputRight": 339,
+    "alertRight": 339
+  },
+  "console_limpo": "total=6 critical=0\n[]",
+  "auth_csrf_complementar": {
+    "sem_autenticacao": "401",
+    "sem_csrf": "403"
+  },
+  "banco": {
+    "apos_invalido": "0",
+    "apos_ativacao": [
+      "trial|v1|2026-12-18|2026-12-25|7d|30USD|trialing",
+      "consumed=1"
+    ],
+    "apos_repeticao": "1",
+    "apos_segundo_reuso": [
+      "second_periods=0",
+      "all_periods=1",
+      "consumed_invites=1"
+    ]
+  }
+}

@@ -1618,6 +1618,9 @@ function App() {
   const [sessao, setSessao] = useState<Sessao | null | 'verificando'>('verificando');
   const [contaPlano, setContaPlano] = useState<ContaPlano | null>(null);
   const [contaPlanoErro, setContaPlanoErro] = useState(false);
+  const [conviteTrial, setConviteTrial] = useState('');
+  const [conviteTrialOcupado, setConviteTrialOcupado] = useState(false);
+  const [erroConviteTrial, setErroConviteTrial] = useState('');
   const [instalacoes, setInstalacoes] = useState<Instalacao[]>([]);
   const [projetos, setProjetos] = useState<Projeto[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
@@ -1846,6 +1849,34 @@ function App() {
   );
   const objetivosEmDecisao = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state) && !decisoesHumanas.some((decisao) => decisao.goal_id === objetivo.id && ['pending', 'deferred'].includes(decisao.status)));
   const criterioVisivel = objetivoForm.success_condition.trim() && objetivoForm.title.trim() && objetivoForm.request_text.trim() && objetivoForm.expected_outcome.trim() && projetoAtivo;
+
+  async function ativarConviteTrial(event: React.FormEvent) {
+    event.preventDefault();
+    setErroConviteTrial('');
+    setConviteTrialOcupado(true);
+    try {
+      await api('/v1/account/trial-invitations/accept', mutacao('POST', { token: conviteTrial.trim() }));
+      setConviteTrial('');
+      await carregar(true);
+    } catch (error) {
+      let codigo = '';
+      try {
+        codigo = JSON.parse((error as Error).message)?.error ?? '';
+      } catch {
+        // resposta não JSON mantém a causa genérica
+      }
+      const mensagens: Record<string, string> = {
+        invite_expired: 'Convite expirado; solicite uma nova emissão controlada.',
+        invite_already_used: 'Convite já consumido por outro espaço.',
+        invite_catalog_retired: 'A versão do convite não está mais ativa; solicite nova emissão.',
+        plan_activation_unavailable: 'Este espaço já possui período comercial ou de avaliação.',
+        invalid_invite_token: 'Código malformado; confira os 64 caracteres do convite.',
+      };
+      setErroConviteTrial(mensagens[codigo] ?? 'Convite inválido, inexistente ou indisponível.');
+    } finally {
+      setConviteTrialOcupado(false);
+    }
+  }
 
   async function sair() {
     await fetch('/v1/auth/logout', { method: 'POST', headers: { 'x-fio-csrf': cookie('fio_csrf') ?? '' } });
@@ -2225,6 +2256,12 @@ function App() {
     return new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', dateStyle: 'short' }).format(new Date(`${data}T00:00:00Z`));
   }
 
+  function diasPeriodo(periodo: PeriodoPlano) {
+    const inicio = Date.parse(`${periodo.period_start}T00:00:00Z`);
+    const fim = Date.parse(`${periodo.period_end}T00:00:00Z`);
+    return Math.max(0, Math.round((fim - inicio) / 86_400_000));
+  }
+
   function nomePeriodo(periodo: PeriodoPlano) {
     return contaPlano?.catalog.find((plano) => plano.plan_key === periodo.plan_key && plano.version === periodo.catalog_version)?.display_name ?? periodo.plan_key;
   }
@@ -2266,13 +2303,36 @@ function App() {
                 {contaPlanoErro && <p className="aviso">Assinatura indisponível no momento; os dados não foram inventados.</p>}
                 {contaPlano?.current ? (
                   <>
-                    <p><strong>{nomePeriodo(contaPlano.current)} v{contaPlano.current.catalog_version}</strong> · {rotuloEstadoPlano(contaPlano.current.access_state)} · até {formatarData(contaPlano.current.period_end)}</p>
+                    <p><strong>{nomePeriodo(contaPlano.current)} v{contaPlano.current.catalog_version}</strong> · {rotuloEstadoPlano(contaPlano.current.access_state)} · {diasPeriodo(contaPlano.current)} dias · até {formatarData(contaPlano.current.period_end)}</p>
                     <dl>
                       <div><dt>Uso do período</dt><dd>{contaPlano.current.usage.used} usado · {contaPlano.current.usage.reserved} reservado · {contaPlano.current.usage.available} disponível de {contaPlano.current.limit_amount} unidades ({contaPlano.current.currency})</dd></div>
                       <div><dt>Contrato</dt><dd>cópia imutável {contaPlano.current.contract_digest.slice(0, 12)}…</dd></div>
                     </dl>
                   </>
-                ) : !contaPlanoErro && <p>Nenhum período vigente. Leitura, histórico e exportação permanecem disponíveis quando houver contrato anterior.</p>}
+                ) : !contaPlanoErro && (
+                  <>
+                    <p>Nenhum período vigente. Leitura, histórico e exportação permanecem disponíveis quando houver contrato anterior.</p>
+                    {contaPlano && contaPlano.history.length === 0 && <form className="convite-trial" onSubmit={ativarConviteTrial}>
+                      <label>
+                        Código do convite de avaliação
+                        <input
+                          type="password"
+                          value={conviteTrial}
+                          onChange={(event) => setConviteTrial(event.target.value)}
+                          autoComplete="off"
+                          minLength={64}
+                          maxLength={64}
+                          required
+                        />
+                      </label>
+                      <button type="submit" disabled={conviteTrialOcupado || conviteTrial.trim().length !== 64}>
+                        {conviteTrialOcupado ? 'Ativando…' : 'Ativar avaliação'}
+                      </button>
+                      {erroConviteTrial && <p className="erro" role="alert">{erroConviteTrial}</p>}
+                      <p><small>O convite é de uso único, encerra em 7 dias e não renova automaticamente.</small></p>
+                    </form>}
+                  </>
+                )}
                 {contaPlano && (
                   <>
                     <p>Histórico: {contaPlano.history.length} período(s) preservado(s); exportação incluída: {contaPlano.support.export_included ? 'sim' : 'não'}.</p>

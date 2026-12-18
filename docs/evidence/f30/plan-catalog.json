@@ -1,10 +1,10 @@
 {
   "stage": "plan_catalog_ok",
-  "goal_id": "9ba10427-5b15-435a-be50-df90097d0fe1",
-  "first_invocation": "e64a442b-bebc-4eef-8cd1-78d5250442e8",
-  "second_invocation": "62c76469-9508-471e-bb14-7cfb312b3702",
+  "goal_id": "931cb375-0c57-4a1f-85f1-90dd74f8e729",
+  "first_invocation": "5e2f4174-b79d-4d61-b8cc-ccb4d1045cd4",
+  "second_invocation": "ad201a34-49dc-4c7e-a955-3ae1f44d3ea3",
   "plan_key": "trial",
-  "contract_digest": "093c965842573f8a684484a129eb088c58208b23d1fca785f00a8092c166ecfa",
+  "contract_digest": "ff63d540a47edd400aef52a303ccdd9d8392a33ac1cbec9e14d9bec92d784f2d",
   "denied_error": "plan_not_entitled",
   "read_only_error": "plan_not_entitled",
   "read_only_cost_error": "plan_not_entitled",
@@ -13,9 +13,18 @@
     "solo",
     "trial"
   ],
-  "expired_goal_id": "40dba423-e5cc-4d39-9540-1b593ca946e0",
+  "expired_goal_id": "18238002-daf0-4bd3-a27d-14b40c79dc99",
   "old_contract_version": 1,
   "new_period_catalog_version": 2,
   "new_period_included_units": 45,
-  "trial_period_days": 7
+  "trial_period_days": 7,
+  "pre_activation_status": 403,
+  "invite_replay": true,
+  "expired_invite_error": "invite_expired",
+  "retired_invite_error": "invite_catalog_retired",
+  "invite_race_statuses": [
+    200,
+    409
+  ],
+  "invite_race_winner": "b"
 }

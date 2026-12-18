@@ -640,3 +640,12 @@ pre {
   border-top: 1px solid rgba(255,255,255,.1);
   padding: .55rem 0;
 }
+.convite-trial {
+  display: grid;
+  gap: .5rem;
+}
+.convite-trial label {
+  display: grid;
+  gap: .3rem;
+  font-weight: 700;
+}

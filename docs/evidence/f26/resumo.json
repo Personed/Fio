@@ -1,0 +1,41 @@
+{
+  "command": "./scripts/test_evidence_storage.sh",
+  "environment": "PostgreSQL local 14 + servidor Rust em modo de teste; filesystem privado temporário; dados sintéticos",
+  "result": "passed",
+  "verified": [
+    "manifesto criado e replay idempotente",
+    "conflito de idempotência de manifesto e objeto",
+    "teste falho persistido como failed",
+    "mídia textual de cliente sanitizada antes do armazenamento",
+    "segredo em original técnico bloqueado antes de gravar bytes",
+    "imagem destinada ao cliente bloqueada por sanitização binária ausente",
+    "imagem técnica interna aceita como restricted_original",
+    "limite de tamanho retornou 413",
+    "metadados de saída do manifesto foram sanitizados antes da persistência",
+    "link curto criado e conteúdo lido com sessão do espaço",
+    "email, telefone e segredo ausentes do conteúdo servido",
+    "criação de link e leitura cruzada negadas em outro espaço",
+    "URL expirada negada",
+    "checksum divergente retornou 409 e quarentenou objeto",
+    "worker durável removeu objeto expirado do armazenamento",
+    "listagem marcou expirado sem alegar disponibilidade",
+    "criação idempotente concorrente convergiu para um único objeto",
+    "repetição após intenção pendente recuperou escrita e ativação sem duplicar objeto",
+    "limite de quantidade por manifesto retornou 409 no objeto excedente"
+  ],
+  "backend_result": {
+    "stage1": "ok",
+    "manifest_id": "737417a9-6007-4ec8-b468-3d6365ee8268",
+    "client_object": "3c60b7f7-dca0-4a17-bb38-76574f953dd6",
+    "technical_object": "da73db6a-c518-45a0-8fb7-5251d95b82be",
+    "failed_manifest": "97a450b6-00b7-4464-a2be-47d26f87b983",
+    "sha256": "35683a5b8cc929c31b0d095e107280138b98eeb44d9bc7ff57e8f3838b12d20e",
+    "metadata_sanitized": true,
+    "unsafe_file_names_rejected": 2
+  },
+  "limitations": [
+    "filesystem local do nó de controle, sem replicação multi-nó",
+    "mídia binária de cliente bloqueada até sanitização visual/áudio existir",
+    "sem integração automática com F17/F24 nesta fatia"
+  ]
+}

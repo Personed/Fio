@@ -1,0 +1,3 @@
+$ ./scripts/test_evidence_storage.sh
+resultado: passed
+etapa inicial de evidências validada

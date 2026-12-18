@@ -1,6 +1,11 @@
 :root {
   color: #f5f7fb;
   background: #090b12;
+  --border: #33415c;
+  --surface: rgba(15, 23, 42, 0.45);
+  --panel-alt: rgba(15, 23, 42, 0.28);
+  --accent: #67e8f9;
+  --muted: #aab4c8;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -440,6 +445,16 @@ pre {
   .linha-controle { grid-template-columns: 1fr; }
 }
 
+@media (prefers-color-scheme: light) {
+  :root {
+    --border: #cbd5e1;
+    --surface: rgba(248, 250, 252, 0.82);
+    --panel-alt: rgba(241, 245, 249, 0.86);
+    --accent: #175cd3;
+    --muted: #46516a;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .panel, .tabs button, .card { transition: background 180ms ease, color 180ms ease, border-color 180ms ease; }
 }
@@ -545,4 +560,65 @@ pre {
 .lista-rotinas li,
 .lista-notificacoes li {
   overflow: hidden;
+}
+
+.evidencias-objetivo,
+.evidencia-manifesto {
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+  margin: 0.75rem 0;
+  background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.evidencias-objetivo *,
+.evidencia-manifesto * {
+  min-width: 0;
+}
+
+.evidencia-manifesto header {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.evidencia-manifesto dl {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.35rem;
+}
+
+.evidencia-manifesto dl div {
+  display: grid;
+  grid-template-columns: minmax(7rem, auto) minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+}
+
+.evidencia-manifesto dt {
+  font-weight: 700;
+}
+
+.evidencia-manifesto dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.assertions,
+.lista-evidencias {
+  padding-left: 1.25rem;
+}
+
+.lista-evidencias li {
+  margin: 0.6rem 0;
+}
+
+@media (max-width: 520px) {
+  .evidencia-manifesto dl,
+  .evidencia-manifesto dl div {
+    grid-template-columns: 1fr;
+  }
 }

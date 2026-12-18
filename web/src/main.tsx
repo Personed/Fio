@@ -297,6 +297,46 @@ type EventoDependencia = {
   created_at: string;
 };
 
+type EvidenciaObjeto = {
+  id: string;
+  manifest_id: string;
+  object_kind: 'technical_original' | 'client_media';
+  artifact_format: string;
+  file_name: string;
+  media_type: string;
+  size_bytes: number;
+  sha256: string;
+  state: string;
+  available: boolean;
+  sanitization_status: string;
+  sanitization_report: Record<string, unknown>;
+  created_at_unix: number;
+  expires_at_unix: number;
+  deleted_at_unix?: number | null;
+};
+
+type EvidenciaManifesto = {
+  id: string;
+  goal_id: string;
+  criterion_key: string;
+  repositories: string[];
+  base_revision: string;
+  tree_revision: string;
+  environment: string;
+  test_name: string;
+  test_digest: string;
+  test_result: string;
+  output_summary: string;
+  origin: string;
+  clock_source: string;
+  retention_days: number;
+  assertions: Array<{ criterion_key: string; result: string; statement: string }>;
+  sanitization_report: Record<string, unknown>;
+  status: string;
+  created_at_unix: number;
+  objects: EvidenciaObjeto[];
+};
+
 type DependenciasObjetivo = {
   dependencies: DependenciaObjetivo[];
   events: EventoDependencia[];
@@ -1310,6 +1350,73 @@ function SecaoDependenciasObjetivo({
 }
 
 
+function SecaoEvidenciasObjetivo({ manifestos, ocupado, onMudou }: { manifestos: EvidenciaManifesto[]; ocupado: boolean; onMudou: () => void }) {
+  const [links, setLinks] = useState<Record<string, string>>({});
+  const [erro, setErro] = useState('');
+  async function criarLink(objeto: EvidenciaObjeto) {
+    setErro('');
+    try {
+      const resposta = await api<{ path: string }>(
+        `/v1/evidence-objects/${objeto.id}/links`,
+        mutacao('POST', { ttl_seconds: 900 }),
+      );
+      setLinks((atuais) => ({ ...atuais, [objeto.id]: resposta.path }));
+      onMudou();
+    } catch (error) {
+      setErro((error as Error).message || 'não foi possível criar o link curto');
+    }
+  }
+  if (manifestos.length === 0) return null;
+  return (
+    <details className="evidencias-objetivo">
+      <summary>Evidências por revisão ({manifestos.length})</summary>
+      {erro && <p className="erro" role="alert">{erro}</p>}
+      {manifestos.map((manifesto) => (
+        <article className="evidencia-manifesto" key={manifesto.id}>
+          <header>
+            <strong>{manifesto.test_name}</strong>
+            <span>{manifesto.origin} · {manifesto.test_result} · {manifesto.status} · critério {manifesto.criterion_key}</span>
+          </header>
+          <dl>
+            <div><dt>Revisões</dt><dd>base {manifesto.base_revision.slice(0, 12)} → árvore {manifesto.tree_revision.slice(0, 12)}</dd></div>
+            <div><dt>Ambiente</dt><dd>{manifesto.environment} · relógio {manifesto.clock_source}</dd></div>
+            <div><dt>Digest do teste</dt><dd>{manifesto.test_digest.slice(0, 16)}…</dd></div>
+            <div><dt>Retenção</dt><dd>{manifesto.retention_days} dia(s)</dd></div>
+            <div><dt>Saída</dt><dd>{manifesto.output_summary}</dd></div>
+          </dl>
+          {manifesto.assertions.length > 0 && (
+            <ul className="assertions">
+              {manifesto.assertions.map((assertion, indice) => <li key={`${manifesto.id}-${indice}`}><strong>{assertion.result}</strong> · {assertion.criterion_key}: {assertion.statement}</li>)}
+            </ul>
+          )}
+          <ul className="lista-evidencias">
+            {manifesto.objects.map((objeto) => {
+              const expirado = objeto.expires_at_unix * 1000 <= Date.now();
+              return (
+                <li key={objeto.id}>
+                  <strong>{objeto.file_name}</strong> · {objeto.object_kind === 'client_media' ? 'mídia saneada para cliente' : 'original técnico interno'} · {objeto.state}
+                  <br />
+                  <small>
+                    {objeto.artifact_format} · {Math.ceil(objeto.size_bytes / 1024)} KiB · sha256 {objeto.sha256.slice(0, 12)}… · sanitização {objeto.sanitization_status}
+                    {' · '}expira {new Date(objeto.expires_at_unix * 1000).toLocaleString('pt-BR')}
+                  </small>
+                  {!objeto.available || expirado ? (
+                    <p className="aviso">Objeto indisponível/expirado; a interface não afirma que a mídia continua acessível.</p>
+                  ) : links[objeto.id] ? (
+                    <p><a href={links[objeto.id]} target="_blank" rel="noreferrer">Abrir objeto autorizado</a> <small>link curto, sessão e espaço continuam obrigatórios</small></p>
+                  ) : (
+                    <button type="button" disabled={ocupado} onClick={() => void criarLink(objeto)}>Criar link curto</button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </article>
+      ))}
+    </details>
+  );
+}
+
 function SecaoRotinasNotificacoes({
   preferencias,
   rotinas,
@@ -1470,6 +1577,7 @@ function App() {
   const [planos, setPlanos] = useState<Record<string, Plano[]>>({});
   const [invocacoes, setInvocacoes] = useState<Record<string, InvocacaoModelo[]>>({});
   const [dependencias, setDependencias] = useState<Record<string, DependenciasObjetivo>>({});
+  const [evidencias, setEvidencias] = useState<Record<string, EvidenciaManifesto[]>>({});
   const [decisoesHumanas, setDecisoesHumanas] = useState<DecisaoHumana[]>([]);
   const [preferencias, setPreferencias] = useState<PreferenciasNotificacao | undefined>();
   const [rotinas, setRotinas] = useState<RotinaAgente[]>([]);
@@ -1638,6 +1746,17 @@ function App() {
         }),
       );
       setDependencias(Object.fromEntries(dependenciaEntries));
+      const evidenciaEntries = await Promise.all(
+        goals.slice(0, 30).map(async (objetivo) => {
+          try {
+            const response = await api<{ manifests: EvidenciaManifesto[] }>(`/v1/goals/${objetivo.id}/evidence-manifests`);
+            return [objetivo.id, response.manifests] as const;
+          } catch {
+            return [objetivo.id, []] as const;
+          }
+        }),
+      );
+      setEvidencias(Object.fromEntries(evidenciaEntries));
       setReconexao((estado) => (estado === 'reconectando' ? 'conectado' : estado));
     } catch {
       setReconexao('erro');
@@ -2054,6 +2173,7 @@ function App() {
                       <BlocoEntrega objetivo={objetivo} projecao={projecoes[objetivo.id]} onTransicao={transicao} />
                       <SecaoPlanoObjetivo objetivo={objetivo} planos={planos[objetivo.id] ?? []} invocacoes={invocacoes[objetivo.id] ?? []} onMudou={() => carregar(true)} />
                       <SecaoDependenciasObjetivo objetivo={objetivo} objetivos={objetivos} dependencias={dependencias[objetivo.id]} projecoes={projecoes} ocupado={decisaoOcupada !== ''} onCriar={criarDependenciaObjetivo} />
+                      <SecaoEvidenciasObjetivo manifestos={evidencias[objetivo.id] ?? []} ocupado={decisaoOcupada !== ''} onMudou={() => carregar(true)} />
                     </React.Fragment>
                   ))}
                 </div>

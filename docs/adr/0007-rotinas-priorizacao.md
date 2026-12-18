@@ -6,12 +6,13 @@ F21 exige que o agente avance trabalho elegível enquanto uma entrega espera, ag
 
 ## Decisão
 
-1. A ordenação de trabalho é calculada no servidor por dados tipados: dependência bloqueante, prioridade declarada, prazo, idade e alternância entre projetos. A alternância é uma proteção contra inanição dentro do espaço; não é afirmação de escalonamento global entre contas.
+1. A ordenação de trabalho é calculada no servidor por dados tipados: dependência bloqueante, prioridade declarada, prazo, idade e alternância entre projetos. A alternância é proteção contra inanição entre projetos dentro do espaço.
 2. Preferências de notificação ficam em PostgreSQL por espaço: fuso IANA, horário local, período de quietude, limite simultâneo e pausa total.
 3. Rotinas locais e por evento são entidades versionadas. Rotinas locais possuem próximo job durável; rotinas por evento ficam sem job em repouso e recebem um job quando um evento persistido compatível é gravado. Pausa cancela o job pendente; retomada/reagendamento usa nova versão. Um job antigo é descartado quando versão ou `current_job_id` não correspondem, permitindo coalescer eventos próximos na geração mais recente.
 4. O processamento da rotina é determinístico e registra `model_invocations: 0`. Não há consulta periódica ao modelo nem chamada de inferência para resumo, risco de prazo, espera de terceiro ou retorno devido.
 5. Notificações internas são deduplicadas por `(cause_key, revision_key)`. Uma repetição do mesmo fato não cria nova linha; uma mudança de versão/estado relevante pode criar nova revisão da mesma causa.
-6. Nesta fatia, publicar significa disponibilizar a notificação na API/interface interna do espaço. Não é envio a cliente, WhatsApp, email ou canal externo.
+6. A fila global de jobs evita monopólio seriado por uma conta: cada workspace tem no máximo dois elegíveis por lote e o último instante de reivindicação do workspace passa a ordenar a arbitragem. Após concluir trabalho de um espaço, um espaço ainda não servido vence a próxima reivindicação serial.
+7. Nesta fatia, publicar significa disponibilizar a notificação na API/interface interna do espaço. Não é envio a cliente, WhatsApp, email ou canal externo.
 
 ## Consequências e reversão
 
@@ -25,6 +26,5 @@ F21 exige que o agente avance trabalho elegível enquanto uma entrega espera, ag
 
 - Rotinas por evento cobrem inicialmente `goal_changed`, `goal_waiting`, `decision_requested` e `dependency_released`; ainda não existe catálogo completo de eventos de entrega, fonte, cliente ou executor.
 - O limite simultâneo já é enforcement transacional na ativação de planos, mas ainda não é admission control global do executor Firecracker.
-- A proteção contra inanição é por projeto dentro do espaço autenticado; justiça global entre contas exige métricas e escalonador do executor em fatia posterior.
 - Resumos são agregados curtos e determinísticos, sem análise semântica. Fonte desatualizada é detectada apenas para espera externa antiga nesta fatia.
 - Cliente externo não recebe essas notificações; qualquer envio futuro precisa passar por decisão, consentimento, janela e outbox de F19/F63.

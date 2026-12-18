@@ -3,6 +3,7 @@
 ## Escopo comprovado nesta fatia
 
 - Ordenação tipada por dependência bloqueante, prioridade declarada, prazo e idade, com alternância entre projetos para reduzir inanição.
+- Fila global com teto de dois elegíveis por espaço por lote e alternância por última reivindicação, evitando monopólio seriado de uma conta.
 - Limite simultâneo do espaço aplicado transacionalmente na ativação de planos; a terceira ativação sintética foi recusada com `simultaneous_limit_reached`.
 - Preferências de fuso, horário local, quietude, limite e pausa total.
 - Rotinas locais versionadas em fila durável, com criação idempotente, pausa, retomada, silêncio, reagendamento e retomada após queda.
@@ -22,6 +23,7 @@ Os fixtures de plano usados para provar o limite simultâneo foram inseridos dir
 ## Resultados
 
 - `teste-fluxo.txt`: integração backend passou com ordering, enforcement, deduplicação, zero inferências novas, quietude, silêncio, pausas, fuso, mudança relevante, queda e isolamento.
+- `fila-justica.txt`: contratos de fila passaram em banco vazio e pré-existente, incluindo distribuição entre espaços e prova serial de que um espaço ainda não servido vence após a conclusão do espaço anterior.
 - `ordem-deterministica.webp`: ordem visível em Projetos.
 - `rotina-ui-criada.webp` e `rotina-ui-silenciada.webp`: rotina real criada e silenciada pela interface.
 - `edicao-preservada-6s.webp`: edição não salva preservada durante atualização incremental após correção.
@@ -42,7 +44,6 @@ Os fixtures de plano usados para provar o limite simultâneo foram inseridos dir
 ## Limitações que permanecem em F21
 
 - Rotinas por evento cobrem o catálogo inicial `goal_changed`, `goal_waiting`, `decision_requested` e `dependency_released`; eventos de entrega, fonte, cliente e executor ainda não estão no catálogo.
-- A proteção contra inanição é dentro do espaço/projetos; justiça global entre contas ainda exige instrumentação do escalonador/executor.
 - O limite simultâneo é enforcement na ativação de planos, não ainda admission control completo do executor Firecracker.
 - Notificações são internas ao espaço; não há envio externo, WhatsApp/email ou preferência de consentimento de canal nesta fatia.
 - Fonte desatualizada é detectada apenas para espera externa antiga; análise semântica e resumo completo multi-projeto continuam abertos.

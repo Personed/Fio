@@ -34,6 +34,7 @@ test:
     ./scripts/test_evidence_storage.sh
     ./scripts/test_evidence_v29_import.sh
     ./scripts/test_plan_catalog.sh
+    ./scripts/test_plan_projects.sh
     cd web && npm run build
 
 e2e:
@@ -77,6 +78,9 @@ test-evidence-v29:
 
 test-plan-catalog:
     ./scripts/test_plan_catalog.sh
+
+test-plan-projects:
+    ./scripts/test_plan_projects.sh
 
 test-kvm:
     ./scripts/test_kvm_agent.sh

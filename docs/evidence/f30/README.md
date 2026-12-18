@@ -20,7 +20,11 @@ Arquivos:
 
 Limitações explícitas:
 
-- ainda não há checkout, webhook/renovação comercial auditada, upgrade/downgrade, interface visual da conta, contagem de projetos ativos nem cotas específicas de mídia/mensagens/integrações;
+- ainda não há checkout, webhook/renovação comercial auditada, upgrade/downgrade, escolha explícita de excedentes, interface visual completa da conta nem cotas específicas de mídia/mensagens/integrações;
 - os identificadores de provedor são sintéticos e nenhum preço real foi anunciado/cobrado;
 - a contagem de simultaneidade considera execução running, não trabalho apenas pendente na fila;
 - F30 permanece aberta.
+
+## Projetos na franquia
+
+`plan-projects.json` é a saída sanitizada de `./scripts/test_plan_projects.sh` em PostgreSQL real com GitHub App em modo teste. A instalação sintética concede dois repositórios a um espaço sem período comercial: `octo-org/alpha` fica `included` e `octo-org/beta` fica `plan_limited`. O objetivo no projeto incluído retorna 201; o objetivo no excedente retorna 403. Repetir a sincronização não duplica projetos. Depois que o único projeto incluído é arquivado e um período expirado é registrado, uma segunda instalação com `octo-org/gamma` também fica `plan_limited`, comprovando que período vencido não abre nova franquia.

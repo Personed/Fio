@@ -246,8 +246,18 @@ pub async fn create_goal(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if !project_exists(&mut tx, auth.workspace_id, request.project_id).await {
-        return (StatusCode::NOT_FOUND, "projeto não encontrado no espaço").into_response();
+    match project_plan_state(&mut tx, auth.workspace_id, request.project_id).await {
+        Some(state) if state == "included" => {}
+        Some(_) => {
+            return (
+                StatusCode::FORBIDDEN,
+                "projeto excede a franquia ativa do plano",
+            )
+                .into_response();
+        }
+        None => {
+            return (StatusCode::NOT_FOUND, "projeto não encontrado no espaço").into_response();
+        }
     }
     if let Err(error) = validate_delivery_relationships(
         &mut tx,
@@ -590,8 +600,18 @@ pub async fn patch_goal(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if !project_exists(&mut tx, auth.workspace_id, project_id).await {
-        return (StatusCode::NOT_FOUND, "projeto não encontrado no espaço").into_response();
+    match project_plan_state(&mut tx, auth.workspace_id, project_id).await {
+        Some(state) if state == "included" => {}
+        Some(_) => {
+            return (
+                StatusCode::FORBIDDEN,
+                "projeto excede a franquia ativa do plano",
+            )
+                .into_response();
+        }
+        None => {
+            return (StatusCode::NOT_FOUND, "projeto não encontrado no espaço").into_response();
+        }
     }
     if let Err(error) =
         validate_delivery_relationships(&mut tx, auth.workspace_id, &clients, &criterion_links)
@@ -1095,13 +1115,13 @@ async fn persist_idempotent_response(
     Ok(())
 }
 
-async fn project_exists(
+async fn project_plan_state(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace_id: Uuid,
     project_id: Uuid,
-) -> bool {
-    sqlx::query(
-        "SELECT 1 AS found FROM projects WHERE workspace_id = $1 AND id = $2 AND status = 'active'",
+) -> Option<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT plan_state FROM projects WHERE workspace_id = $1 AND id = $2 AND status = 'active'",
     )
     .bind(workspace_id)
     .bind(project_id)
@@ -1109,7 +1129,6 @@ async fn project_exists(
     .await
     .ok()
     .flatten()
-    .is_some()
 }
 
 fn fact_type_for_key(fact_key: &str) -> Option<&str> {
@@ -1292,8 +1311,14 @@ async fn validate_delivery_relationships(
         }
     }
     for link in links {
-        if !project_exists(tx, workspace_id, link.project_id).await {
-            return Err("projeto do vínculo não encontrado no espaço".into());
+        match project_plan_state(tx, workspace_id, link.project_id).await {
+            Some(state) if state == "included" => {}
+            Some(_) => {
+                return Err("projeto do vínculo excede a franquia ativa do plano".into());
+            }
+            None => {
+                return Err("projeto do vínculo não encontrado no espaço".into());
+            }
         }
     }
     Ok(())

@@ -22,7 +22,7 @@ Arquivos:
 
 Limitações explícitas:
 
-- ainda não há emissão administrativa auditada, checkout, webhook/renovação comercial auditada, upgrade/downgrade, portal/ações comerciais nem cotas operacionais específicas de mídia/mensagens/integrações;
+- ainda não há emissão administrativa auditada, checkout, webhook/renovação comercial auditada, upgrade/downgrade, portal/ações comerciais nem cotas operacionais específicas de mensagens/integrações;
 - os identificadores de provedor são sintéticos e nenhum preço real foi anunciado/cobrado;
 - a contagem de simultaneidade considera execução running, não trabalho apenas pendente na fila;
 - F30 permanece aberta.
@@ -44,3 +44,7 @@ Limitações explícitas:
 ## Ativação trial por convite
 
 `trial-invite-browser.json` e `trial-invite-browser-retest.json` consolidam navegador real em espaços sintéticos. A primeira rodada cobriu formulário somente sem histórico, token mascarado, erro local visível, ativação/reload, repetição idempotente, reuso recusado no segundo espaço, autenticação/CSRF, desktop, 360 px e console. Ela apontou ambiguidade porque o intervalo mostrava 7 dias sem texto literal; a correção passou no reteste com `Avaliação controlada v1 · avaliação · 7 dias · até 25/12/2026`. O token bruto não aparece nos artefatos.
+
+## Franquia de retenção de mídia
+
+`../f26/resultado-backend.json` passa a incluir `retention_limit_error=plan_media_retention_exceeded`: em trial com franquia de 3 dias, manifesto novo pedindo 4 dias é recusado antes de persistir; manifesto de 1 dia e a expiração durável existente continuam funcionando. A prova V29 usa 3 dias no mesmo teto trial.

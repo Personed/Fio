@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{AuthenticatedSession, authenticate, now_unix, set_context, valid_csrf};
+use fio_adapters::plan_entitlements::current_plan_access;
 
 const MAX_OBJECTS_PER_MANIFEST: i64 = 20;
 const MAX_LINK_TTL_SECONDS: i64 = 3600;
@@ -185,15 +186,17 @@ async fn begin_evidence_tx<'a>(
     state: &'a AppState,
     auth: &AuthenticatedSession,
 ) -> Result<Transaction<'a, Postgres>, StatusCode> {
-    let mut tx: Transaction<'_, Postgres> = state
-        .db
-        .pool()
-        .begin()
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    set_context(&mut tx, auth.workspace_id, auth.user_id)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut tx: Transaction<'_, Postgres> = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            tracing::warn!(?error, "falha ao abrir transação de evidência");
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    if let Err(error) = set_context(&mut tx, auth.workspace_id, auth.user_id).await {
+        tracing::warn!(?error, "falha ao configurar contexto de evidência");
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     Ok(tx)
 }
 
@@ -273,6 +276,36 @@ pub async fn create_manifest(
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
+    let plan = match current_plan_access(&mut tx, auth.workspace_id).await {
+        Ok(plan) => plan,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(plan) = plan else {
+        return error(
+            StatusCode::FORBIDDEN,
+            "plan_not_entitled",
+            "período de assinatura ativo ausente ou vencido",
+        );
+    };
+    if !matches!(plan.access_state.as_str(), "trialing" | "active") {
+        return error(
+            StatusCode::FORBIDDEN,
+            "plan_not_entitled",
+            "assinatura em modo de leitura não permite nova evidência",
+        );
+    }
+    if input.retention_days > plan.media_retention_days {
+        let message = format!(
+            "retenção solicitada excede a franquia de {} dias do plano",
+            plan.media_retention_days
+        );
+        return error(
+            StatusCode::FORBIDDEN,
+            "plan_media_retention_exceeded",
+            &message,
+        );
+    }
+
     let id = Uuid::new_v4();
     let now = now_unix();
     let inserted = sqlx::query(

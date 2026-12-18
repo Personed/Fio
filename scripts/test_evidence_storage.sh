@@ -60,6 +60,8 @@ INSERT INTO installations (workspace_id, id, provider, external_id, status)
 VALUES ('$workspace', '$installation', 'github', 'instalacao-evidencia', 'active');
 INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
 VALUES ('$workspace', '$project', '$installation', 'repo-evidencia', 'octo-org/evidencia', 'ready', 'active');
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
+VALUES ('$workspace', CURRENT_DATE, (CURRENT_DATE + 7)::date, 100, 'USD');
 COMMIT;
 SQL
 
@@ -109,6 +111,9 @@ manifest={
  'retention_days':1,'assertions':[{'criterion_key':'c1','result':'passed','statement':'fluxo sintético passou'}],
  'idempotency_key':'manifest-1',
 }
+excessive_retention=dict(manifest); excessive_retention['retention_days']=4; excessive_retention['idempotency_key']='manifest-retencao-excedente'
+status,retention_denied=req('POST',f'/v1/goals/{goal_id}/evidence-manifests',excessive_retention)
+assert status==403 and retention_denied.get('error')=='plan_media_retention_exceeded',(status,retention_denied)
 status,created=req('POST',f'/v1/goals/{goal_id}/evidence-manifests',manifest); need(status,201,'criar manifesto')
 manifest_id=created['id']
 assert 'ana@example.test' not in created['output_summary'] and 'abc123456789' not in created['output_summary']
@@ -274,7 +279,7 @@ print(json.dumps({
  'link_path': path,
  'sanitized_text': text,
 }, indent=2), file=open('/tmp/fio-evidence-stage1.json','w'))
-print(json.dumps({'stage1':'ok','manifest_id':manifest_id,'client_object':client_object,'technical_object':technical['id'],'failed_manifest':failed_created['id'],'sha256':obj['sha256']}, indent=2))
+print(json.dumps({'stage1':'ok','manifest_id':manifest_id,'client_object':client_object,'technical_object':technical['id'],'failed_manifest':failed_created['id'],'sha256':obj['sha256'],'retention_limit_error':retention_denied.get('error')}, indent=2))
 PY
 
 echo "etapa inicial de evidências validada"

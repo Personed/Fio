@@ -50,6 +50,7 @@ pub async fn current_plan_access(
          WHERE up.workspace_id = $1
            AND up.period_start <= CURRENT_DATE
            AND up.period_end > CURRENT_DATE
+           AND up.access_state <> 'cancelled'
          ORDER BY up.period_start DESC
          LIMIT 1
          FOR UPDATE OF up",

@@ -84,6 +84,7 @@ pub(crate) async fn lock_current_period(
          WHERE workspace_id = $1
            AND period_start <= CURRENT_DATE
            AND period_end > CURRENT_DATE
+           AND access_state <> 'cancelled'
          ORDER BY period_start DESC
          LIMIT 1
          FOR UPDATE",
@@ -937,6 +938,7 @@ pub async fn goal_costs(
         "SELECT period_start, limit_amount, currency FROM usage_periods
          WHERE workspace_id = $1
            AND period_start <= CURRENT_DATE
+           AND access_state <> 'cancelled'
          ORDER BY period_start DESC
          LIMIT 1",
     )

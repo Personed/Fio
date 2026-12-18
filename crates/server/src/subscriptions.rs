@@ -2,7 +2,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use hmac::{Hmac, Mac};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -77,6 +79,16 @@ pub struct CreateCheckoutSessionRequest {
     pub plan_key: String,
 }
 
+#[derive(Debug, Deserialize, serde::Serialize)]
+pub struct BillingTestCheckoutEvent {
+    pub schema: String,
+    pub event_id: String,
+    pub event_type: String,
+    pub provider_session_id: String,
+    pub amount_minor: i64,
+    pub currency: String,
+}
+
 fn invitation_error(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
@@ -136,7 +148,7 @@ pub async fn accept_trial_invitation(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('plan-activation'))")
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
         .bind(auth.workspace_id.to_string())
         .execute(&mut *tx)
         .await
@@ -204,6 +216,27 @@ pub async fn accept_trial_invitation(
         let _ = tx.rollback().await;
         return invitation_error(StatusCode::FORBIDDEN, "invite_expired", "convite expirado");
     }
+    let open_checkout = match sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM checkout_sessions
+           WHERE workspace_id = $1 AND status IN ('created','returned') AND expires_at > now()
+        )",
+    )
+    .bind(auth.workspace_id)
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(value) => value,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if open_checkout {
+        let _ = tx.rollback().await;
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "checkout_in_progress",
+            "há checkout em processamento; ativação de avaliação indisponível",
+        );
+    }
     let has_period = match sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM usage_periods WHERE workspace_id = $1)",
     )
@@ -247,24 +280,6 @@ pub async fn accept_trial_invitation(
             "versão do convite não está mais ativa; peça nova emissão controlada",
         );
     }
-    let inserted = sqlx::query(
-        "INSERT INTO usage_periods
-         (workspace_id, period_start, period_end, limit_amount, currency, plan_key, catalog_version, provider_subscription_id)
-         VALUES ($1, CURRENT_DATE, CURRENT_DATE + $2, $3, $4, $5, $6, $7)
-         RETURNING *",
-    )
-    .bind(auth.workspace_id)
-    .bind(invite.get::<i32, _>("period_days"))
-    .bind(catalog.get::<i64, _>("included_units"))
-    .bind(catalog.get::<String, _>("currency"))
-    .bind(invite.get::<String, _>("plan_key"))
-    .bind(invite.get::<i32, _>("catalog_version"))
-    .bind(&provider_subscription_id)
-    .fetch_one(&mut *tx)
-    .await;
-    let Ok(inserted) = inserted else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
     let consumed = match sqlx::query(
         "UPDATE plan_activation_invites
          SET consumed_workspace_id = $2, consumed_by_user_id = $3, consumed_at_unix = $4
@@ -288,6 +303,24 @@ pub async fn accept_trial_invitation(
             "convite já foi consumido por outro espaço",
         );
     }
+    let inserted = sqlx::query(
+        "INSERT INTO usage_periods
+         (workspace_id, period_start, period_end, limit_amount, currency, plan_key, catalog_version, provider_subscription_id)
+         VALUES ($1, CURRENT_DATE, CURRENT_DATE + $2, $3, $4, $5, $6, $7)
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(invite.get::<i32, _>("period_days"))
+    .bind(catalog.get::<i64, _>("included_units"))
+    .bind(catalog.get::<String, _>("currency"))
+    .bind(invite.get::<String, _>("plan_key"))
+    .bind(invite.get::<i32, _>("catalog_version"))
+    .bind(&provider_subscription_id)
+    .fetch_one(&mut *tx)
+    .await;
+    let Ok(inserted) = inserted else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -377,7 +410,7 @@ pub async fn create_checkout_session(
             "somente o dono do espaço pode criar checkout",
         );
     }
-    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('billing-checkout'))")
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
         .bind(auth.workspace_id.to_string())
         .execute(&mut *tx)
         .await
@@ -418,6 +451,28 @@ pub async fn create_checkout_session(
     .await;
     if expired.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let existing_subscription = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM usage_periods
+           WHERE workspace_id=$1
+             AND access_state IN ('trialing','active','read_only','suspended')
+             AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+        )",
+    )
+    .bind(auth.workspace_id)
+    .fetch_one(&mut *tx)
+    .await;
+    match existing_subscription {
+        Ok(true) => {
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "checkout_existing_subscription",
+                "já há assinatura vigente; alteração de plano ainda não está disponível",
+            );
+        }
+        Ok(false) => {}
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
     let busy = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM checkout_sessions WHERE workspace_id=$1 AND status IN ('created','returned'))",
@@ -481,6 +536,18 @@ pub async fn create_checkout_session(
     let Ok(Some(inserted)) = inserted else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let indexed = sqlx::query(
+        "INSERT INTO checkout_provider_index (provider, provider_session_id, workspace_id, checkout_session_id)
+         VALUES ('test-local',$1,$2,$3)",
+    )
+    .bind(&provider_session_id)
+    .bind(auth.workspace_id)
+    .bind(inserted.get::<Uuid, _>("id"))
+    .execute(&mut *tx)
+    .await;
+    if indexed.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let body = checkout_session_json(&inserted, false);
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -569,6 +636,275 @@ pub async fn return_checkout_session(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     (StatusCode::OK, Json(body)).into_response()
+}
+
+fn valid_billing_test_signature(secret: &str, headers: &HeaderMap, body: &[u8]) -> bool {
+    let Some(signature) = headers
+        .get("x-fio-test-signature")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("sha256="))
+        .and_then(|value| hex::decode(value).ok())
+    else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(body);
+    mac.verify_slice(&signature).is_ok()
+}
+
+pub async fn billing_test_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if body.len() > 64 * 1024 {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let Ok(secret) = std::env::var("FIO_BILLING_TEST_WEBHOOK_SECRET") else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if !valid_billing_test_signature(&secret, &headers, body.as_bytes()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let payload: BillingTestCheckoutEvent = match serde_json::from_str(&body) {
+        Ok(payload) => payload,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    if payload.schema != "fio-test-checkout-completed-v1"
+        || payload.event_type != "checkout.completed"
+        || payload.event_id.trim().is_empty()
+        || payload.event_id.len() > 120
+        || payload.provider_session_id.trim().is_empty()
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let route = sqlx::query(
+        "SELECT workspace_id, checkout_session_id FROM checkout_provider_index
+         WHERE provider='test-local' AND provider_session_id=$1",
+    )
+    .bind(&payload.provider_session_id)
+    .fetch_optional(state.db.pool())
+    .await;
+    let route = match route {
+        Ok(route) => route,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(route) = route else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let workspace_id = route.get::<Uuid, _>("workspace_id");
+    let checkout_id = route.get::<Uuid, _>("checkout_session_id");
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if sqlx::query("SELECT set_config('app.workspace_id', $1, true)")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let payload_digest = hex::encode(Sha256::digest(body.as_bytes()));
+    let event_insert = sqlx::query(
+        "INSERT INTO billing_webhook_events
+         (workspace_id,id,provider,provider_event_id,event_type,payload_digest,payload)
+         VALUES ($1,$2,'test-local',$3,$4,$5,$6)
+         ON CONFLICT (provider, provider_event_id) DO NOTHING
+         RETURNING id",
+    )
+    .bind(workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(&payload.event_id)
+    .bind(&payload.event_type)
+    .bind(&payload_digest)
+    .bind(serde_json::to_value(&payload).unwrap_or_else(|_| serde_json::json!({})))
+    .fetch_optional(&mut *tx)
+    .await;
+    let event_insert = match event_insert {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let mut event_replay = false;
+    let event_row = if let Some(row) = event_insert {
+        Some((row, payload_digest.clone()))
+    } else {
+        event_replay = true;
+        match sqlx::query(
+            "SELECT id, payload_digest FROM billing_webhook_events
+             WHERE workspace_id=$1 AND provider='test-local' AND provider_event_id=$2",
+        )
+        .bind(workspace_id)
+        .bind(&payload.event_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(Some(row)) => {
+                let digest = row.get::<String, _>("payload_digest");
+                Some((row, digest))
+            }
+            Ok(None) => None,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    };
+    let Some((event_row, stored_digest)) = event_row else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if stored_digest != payload_digest {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "webhook_event_payload_conflict",
+            "evento de cobrança repetido com conteúdo diferente",
+        );
+    }
+    let checkout =
+        sqlx::query("SELECT * FROM checkout_sessions WHERE workspace_id=$1 AND id=$2 FOR UPDATE")
+            .bind(workspace_id)
+            .bind(checkout_id)
+            .fetch_optional(&mut *tx)
+            .await;
+    let checkout = match checkout {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(checkout) = checkout else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if payload.amount_minor != checkout.get::<i64, _>("amount_minor")
+        || payload.currency != checkout.get::<String, _>("currency")
+    {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "checkout_amount_mismatch",
+            "valor ou moeda confirmada diverge da intenção persistida",
+        );
+    }
+    let provider_subscription_id = format!("test-checkout:{checkout_id}");
+    let existing_period = sqlx::query(
+        "SELECT * FROM usage_periods WHERE workspace_id=$1 AND provider_subscription_id=$2",
+    )
+    .bind(workspace_id)
+    .bind(&provider_subscription_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let existing_period = match existing_period {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let mut subscription_replay = existing_period.is_some();
+    if !subscription_replay {
+        let status = checkout.get::<String, _>("status");
+        if !matches!(status.as_str(), "created" | "returned") {
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "checkout_not_completable",
+                "checkout expirado/cancelado não pode conceder acesso",
+            );
+        }
+        let overlapping_period = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(
+               SELECT 1 FROM usage_periods
+               WHERE workspace_id=$1 AND access_state IN ('trialing','active','read_only','suspended')
+                 AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+            )",
+        )
+        .bind(workspace_id)
+        .fetch_one(&mut *tx)
+        .await;
+        match overlapping_period {
+            Ok(true) => {
+                return invitation_error(
+                    StatusCode::CONFLICT,
+                    "subscription_already_active",
+                    "já há período vigente; conversão/upgrade ainda não está disponível",
+                );
+            }
+            Ok(false) => {}
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+        let catalog = sqlx::query(
+            "SELECT included_units, currency, periodicity FROM plan_catalog_versions
+             WHERE plan_key=$1 AND version=$2",
+        )
+        .bind(checkout.get::<String, _>("plan_key"))
+        .bind(checkout.get::<i32, _>("catalog_version"))
+        .fetch_optional(&mut *tx)
+        .await;
+        let catalog = match catalog {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let Some(catalog) = catalog else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let period_insert = sqlx::query(
+            "INSERT INTO usage_periods
+             (workspace_id, period_start, period_end, limit_amount, currency, plan_key, catalog_version, provider_subscription_id, access_state)
+             VALUES ($1, CURRENT_DATE,
+               (CURRENT_DATE + CASE WHEN $7 = 'monthly' THEN INTERVAL '1 month' ELSE INTERVAL '30 days' END)::date,
+               $2,$3,$4,$5,$6,'active')",
+        )
+        .bind(workspace_id)
+        .bind(catalog.get::<i64, _>("included_units"))
+        .bind(catalog.get::<String, _>("currency"))
+        .bind(checkout.get::<String, _>("plan_key"))
+        .bind(checkout.get::<i32, _>("catalog_version"))
+        .bind(&provider_subscription_id)
+        .bind(catalog.get::<String, _>("periodicity"))
+        .execute(&mut *tx)
+        .await;
+        if period_insert.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    if checkout.get::<String, _>("status") != "completed" {
+        let updated = sqlx::query(
+            "UPDATE checkout_sessions SET status='completed', updated_at=now()
+             WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(workspace_id)
+        .bind(checkout_id)
+        .execute(&mut *tx)
+        .await;
+        if updated.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    } else {
+        subscription_replay = true;
+    }
+    let processed = sqlx::query(
+        "UPDATE billing_webhook_events SET processed_at=now()
+         WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace_id)
+    .bind(event_row.get::<Uuid, _>("id"))
+    .execute(&mut *tx)
+    .await;
+    if processed.is_err() || tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "schema": "fio-billing-webhook-result-v1",
+            "checkout_id": checkout_id,
+            "checkout_status": "completed",
+            "event_replay": event_replay,
+            "subscription_replay": subscription_replay,
+        })),
+    )
+        .into_response()
 }
 
 pub async fn ensure_billing_customer(
@@ -711,7 +1047,11 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             };
         let item = period_json(&row, used, reserved, external_reserved);
         let period_end = row.get::<chrono::NaiveDate, _>("period_end");
-        if current.is_none() && period_start <= today && period_end > today {
+        if current.is_none()
+            && period_start <= today
+            && period_end > today
+            && row.get::<String, _>("access_state") != "cancelled"
+        {
             current = Some(item.clone());
         }
         history.push(item);

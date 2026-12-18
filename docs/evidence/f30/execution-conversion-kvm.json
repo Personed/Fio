@@ -1,0 +1,55 @@
+{
+  "scope": "F30 execution-minute conversion KVM validation",
+  "script": "./scripts/test_model_invocation_kvm.sh",
+  "result": "passed",
+  "database": "fio_model_kvm_test",
+  "succeededExamples": [
+    {
+      "status": "succeeded",
+      "chargedCredits": 2,
+      "modelCredits": 1,
+      "executionMs": 1727,
+      "executionCredits": 1
+    },
+    {
+      "status": "succeeded",
+      "chargedCredits": 2,
+      "modelCredits": 1,
+      "executionMs": 1281,
+      "executionCredits": 1
+    },
+    {
+      "status": "succeeded",
+      "chargedCredits": 2,
+      "modelCredits": 1,
+      "executionMs": 3272,
+      "executionCredits": 1
+    },
+    {
+      "status": "succeeded",
+      "chargedCredits": 2,
+      "modelCredits": 1,
+      "executionMs": 3258,
+      "executionCredits": 1
+    }
+  ],
+  "ledgerExamples": [
+    {
+      "amount": 2,
+      "reason": "modelo modelo-teste-v1 (1 crédito(s)) + execução microVM 1727 ms (1 crédito(s)); referência de operação 3d233dc8ec577cda"
+    },
+    {
+      "amount": 2,
+      "reason": "modelo modelo-teste-v1 (1 crédito(s)) + execução microVM 1281 ms (1 crédito(s)); referência de operação 3d233dc8ec577cda"
+    }
+  ],
+  "assertions": [
+    "execução medida dentro da microVM descartável, sem tempo de fila/espera",
+    "cobrança combinada uma única vez: modelo 1 + execução 1 = 2 créditos na tarifa sintética",
+    "custo de modelo, medição e créditos de execução liquidados não podem ser reescritos pelo papel da aplicação",
+    "seis sucessos no fluxo completo produziram seis débitos de 2 créditos, sem segundo medidor",
+    "autorização expirada, reverificação read_only e ausência de KVM liberaram reserva sem custo",
+    "simultaneidade comercial/técnica reenfileirou antes do efeito sem custo"
+  ],
+  "rawLogTail": "sucesso: succeeded:2:true · reserva settled · uso 1:2 · fila done"
+}

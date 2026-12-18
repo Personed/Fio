@@ -139,9 +139,16 @@ job_state=$(db_at_workspace "SELECT state FROM job_queue_index WHERE workspace_i
 reservation_state=$(db_at_workspace "SELECT state || ':' || worst_case_amount FROM cost_reservations WHERE workspace_id='$workspace' AND goal_id='$goal_id'")
 payload_text=$(db_at_workspace "SELECT payload::text FROM jobs WHERE workspace_id='$workspace' AND id=(SELECT job_id FROM model_invocations WHERE workspace_id='$workspace' AND id='$invocation_id')")
 [[ "$job_state" == "pending" ]]
-[[ "$reservation_state" == "reserved:4" ]]
+[[ "$reservation_state" == "reserved:5" ]]
 [[ "$payload_text" != *"Pedido sintético"* ]]
 [[ "$payload_text" == *'"selected_model": "modelo-teste-v1"'* || "$payload_text" == *'"selected_model":"modelo-teste-v1"'* ]]
+[[ "$payload_text" == *'"schema": "fio-execution-metering-v1"'* || "$payload_text" == *'"schema":"fio-execution-metering-v1"'* ]]
+[[ "$payload_text" == *'"max_runtime_ms": 30000'* || "$payload_text" == *'"max_runtime_ms":30000'* ]]
+[[ "$payload_text" == *'"worst_case_execution_credits": 1'* || "$payload_text" == *'"worst_case_execution_credits":1'* ]]
+conversion_state=$(db_at_workspace "SELECT (execution_conversion->>'schema') || ':' || (execution_conversion->>'rounding') || ':' || (execution_conversion->>'credits_per_execution_minute') FROM model_invocations WHERE workspace_id='$workspace' AND id='$invocation_id'")
+[[ "$conversion_state" == "fio-execution-metering-v1:per_operation_ceiling:1" ]]
+mutation_output=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_api_test -v ON_ERROR_STOP=0 -c "SELECT set_config('app.workspace_id', '$workspace', false); UPDATE model_invocations SET execution_conversion='{}'::jsonb WHERE id='$invocation_id'" 2>&1 || true)
+[[ "$mutation_output" == *"conversão de execução da operação é imutável"* ]]
 reservation_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-api-first.json"))["reservation_id"])')
 release_status=$(curl -sS -o /tmp/fio-model-api-release-body -w '%{http_code}' \
   -X POST -H 'content-type: application/json' -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" \
@@ -155,5 +162,69 @@ other_status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: fio_session=$
 other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/model-invocations" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$other_count" == "0" ]]
 
+login test-github-user-checkout
+invalid_session="$session_cookie"; invalid_csrf="$csrf_cookie"
+curl -sS -o /tmp/fio-model-api-invalid-session -H "Cookie: fio_session=$invalid_session" "$base/v1/auth/session"
+invalid_workspace=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-api-invalid-session"))["workspace_id"])')
+invalid_user=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-api-invalid-session"))["user_id"])')
+invalid_project=abababab-abab-abab-abab-abababababab
+invalid_installation=cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd
+sudo -n -u postgres "$psql_bin" -d fio_model_api_test -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+UPDATE plan_catalog_versions SET lifecycle_status='retired' WHERE plan_key='trial' AND version=1;
+INSERT INTO plan_catalog_versions (
+  plan_key, version, display_name, lifecycle_status, currency, periodicity, provider_price_id,
+  active_projects, concurrent_operations, included_units, execution_minutes, media_retention_days,
+  message_units, integration_units, included_tools, conversion
+) VALUES (
+  'trial', 999, 'Avaliação com conversão inválida', 'active', 'USD', 'once', 'test_trial_invalid_conversion',
+  1, 1, 30, 30, 3, 0, 1,
+  '["model.inference", "project.read", "evidence.read"]'::jsonb,
+  '{"schema":"fio-plan-conversion-experimental","credits_per_execution_minute":1,"rounding":"per_operation_ceiling"}'::jsonb
+);
+SQL
+PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_api_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
+BEGIN;
+SELECT set_config('app.workspace_id', '$invalid_workspace', true), set_config('app.user_id', '$invalid_user', true);
+INSERT INTO installations (workspace_id, id, provider, external_id, status)
+VALUES ('$invalid_workspace', '$invalid_installation', 'github', 'instalacao-conversao-invalida', 'active');
+INSERT INTO projects (workspace_id, id, installation_id, external_id, name, sync_state, status)
+VALUES ('$invalid_workspace', '$invalid_project', '$invalid_installation', 'repo-conversao-invalida', 'octo-org/conversao-invalida', 'ready', 'active');
+INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
+VALUES ('$invalid_workspace', CURRENT_DATE, (CURRENT_DATE + 7)::date, 100, 'USD');
+COMMIT;
+SQL
+project="$invalid_project"
+create_goal() {
+  local key="$1" title="$2"
+  OWNER_SESSION="$invalid_session" OWNER_CSRF="$invalid_csrf" PROJECT="$project" KEY="$key" TITLE="$title" python3 - <<'PYGOAL'
+import http.client,json,os
+conn=http.client.HTTPConnection('127.0.0.1:4112')
+cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
+payload={
+ 'idempotency_key':os.environ['KEY'],'title':os.environ['TITLE'],'action':'analisar antes de agir',
+ 'success_condition':'plano válido sem execução automática','project_id':os.environ['PROJECT'],'priority':10,'budget_amount':20,
+ 'budget_currency':'USD','request_text':'Pedido sintético autorizado para planejamento.','expected_outcome':'Plano tipado e custo reconciliado.',
+ 'request_origin':'manual_paste','sources':[{'key':'pedido','kind':'conversation','version':'v1','origin':'manual_paste','digest':'d'*64,'metadata':{}}],
+ 'criteria':[{'key':'c1','description':'plano válido','required':True,'expected_proof':{'kind':'check'},'review_policy':'required','source_versions':{'pedido':'v1'}}],
+}
+conn.request('POST','/v1/goals',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['OWNER_CSRF']})
+r=conn.getresponse(); data=r.read().decode()
+if r.status != 201: raise SystemExit(f'criar objetivo: {r.status} {data}')
+print(json.loads(data)['id'])
+PYGOAL
+}
+invalid_goal=$(create_goal invalid-conversion-goal 'Objetivo sem conversão válida')
+INVALID_SESSION="$invalid_session" INVALID_CSRF="$invalid_csrf" GOAL_ID="$invalid_goal" python3 - <<'PYTEST'
+import http.client,json,os
+conn=http.client.HTTPConnection('127.0.0.1:4112')
+cookies=f"fio_session={os.environ['INVALID_SESSION']}; fio_csrf={os.environ['INVALID_CSRF']}"
+payload={'idempotency_key':'invalid-conversion','selected_model':'modelo-teste-v1'}
+conn.request('POST',f"/v1/goals/{os.environ['GOAL_ID']}/model-invocations",body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['INVALID_CSRF']})
+r=conn.getresponse(); body=json.loads(r.read().decode())
+assert r.status==409 and body['error']=='execution_conversion_invalid', (r.status,body)
+PYTEST
+invalid_effects=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_api_test -Atc "SELECT set_config('app.workspace_id', '$invalid_workspace', false); SELECT (SELECT count(*) FROM model_invocations) || ':' || (SELECT count(*) FROM cost_reservations) || ':' || (SELECT count(*) FROM jobs)" | tail -1)
+[[ "$invalid_effects" == "0:0:0" ]]
+
 echo "invocação criada: $invocation_id · fila $job_state · reserva $reservation_state"
-echo "api de inferência validada: reserva atômica, fila durável, idempotência concorrente, payload sem prompt duplicado, proteção da reserva operacional e isolamento"
+echo "api de inferência validada: reserva atômica, fila durável, idempotência concorrente, payload sem prompt duplicado, proteção da reserva operacional, recusa sem conversão válida e isolamento"

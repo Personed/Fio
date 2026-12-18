@@ -42,7 +42,9 @@ Falha de renovação em modo teste move a assinatura para pagamento pendente sem
 
 Portal de cobrança em modo teste já existe com token curto gravado só como hash, expiração, revogação e vínculo exclusivo ao cliente que originou a sessão. O portal permite consultar períodos e cancelar renovação sem aceitar espaço/cliente forjado. Ver [ADR 0024](adr/0024-portal-cobranca-teste.md).
 
-Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, minutos/conversão operacional e conciliação financeira. Esta seção não é uma oferta comercial.
+A conversão de minutos agora é enforcement operacional na inferência do agente: a duração real da microVM descartável é medida fora da fila/espera, convertida uma vez pela tarifa imutável copiada do contrato e liquidada em uma única entrada junto do modelo. A mesma medição ainda precisa ser ligada às execuções duráveis de projeto. Conversão desconhecida bloqueia a ação antes da reserva; não há segundo saldo de minutos. Ver [ADR 0025](adr/0025-minutos-execucao-creditos.md).
+
+Ainda faltam upgrade/downgrade, conversão de trial em plano pago, conciliação financeira, provedor externo real, cobertura completa de custos externos e medição comercial das execuções duráveis de projeto. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 

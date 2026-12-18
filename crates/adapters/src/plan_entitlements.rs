@@ -174,3 +174,102 @@ pub async fn check_model_plan_access(
     }
     Ok(Ok(access))
 }
+
+fn positive_conversion_rate(contract: &JsonValue) -> Option<i64> {
+    let conversion = contract.get("conversion")?;
+    let schema = conversion.get("schema")?.as_str()?;
+    if !matches!(schema, "fio-plan-conversion-v1" | "fio-plan-conversion-v2") {
+        return None;
+    }
+    if conversion.get("rounding")?.as_str()? != "per_operation_ceiling" {
+        return None;
+    }
+    let rate = conversion.get("credits_per_execution_minute")?.as_i64()?;
+    if !(1..=1000).contains(&rate) {
+        return None;
+    }
+    Some(rate)
+}
+
+pub fn execution_metering_from_contract(
+    contract: &JsonValue,
+    max_runtime_ms: i64,
+) -> Option<JsonValue> {
+    if max_runtime_ms <= 0 {
+        return None;
+    }
+    let rate = positive_conversion_rate(contract)?;
+    let worst_case_ms = max_runtime_ms;
+    let worst_case = (worst_case_ms.checked_add(59_999)? / 60_000).checked_mul(rate)?;
+    Some(serde_json::json!({
+        "schema": "fio-execution-metering-v1",
+        "source_conversion_schema": contract.get("conversion").and_then(|value| value.get("schema")).and_then(|value| value.as_str()),
+        "credits_per_execution_minute": rate,
+        "rounding": "per_operation_ceiling",
+        "max_runtime_ms": max_runtime_ms,
+        "worst_case_execution_credits": worst_case,
+        "external_costs": "visible_never_double_debited",
+    }))
+}
+
+pub fn execution_credits_from_metering(metering: &JsonValue, execution_ms: i64) -> Option<i64> {
+    if execution_ms < 0 {
+        return None;
+    }
+    if metering.get("schema")?.as_str()? != "fio-execution-metering-v1"
+        || metering.get("rounding")?.as_str()? != "per_operation_ceiling"
+    {
+        return None;
+    }
+    let rate = metering.get("credits_per_execution_minute")?.as_i64()?;
+    if !(1..=1000).contains(&rate) {
+        return None;
+    }
+    if execution_ms == 0 {
+        return Some(0);
+    }
+    (execution_ms.checked_add(59_999)? / 60_000).checked_mul(rate)
+}
+
+pub fn execution_metering_worst_case(metering: &JsonValue) -> Option<i64> {
+    let worst = metering.get("worst_case_execution_credits")?.as_i64()?;
+    if worst < 0 {
+        return None;
+    }
+    Some(worst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversao_de_execucao_usa_teto_por_operacao() {
+        let contract = serde_json::json!({
+            "conversion": {
+                "schema": "fio-plan-conversion-v1",
+                "credits_per_execution_minute": 2,
+                "rounding": "per_operation_ceiling"
+            }
+        });
+        let metering = execution_metering_from_contract(&contract, 30_000).unwrap();
+        assert_eq!(execution_metering_worst_case(&metering), Some(2));
+        assert_eq!(execution_credits_from_metering(&metering, 0), Some(0));
+        assert_eq!(execution_credits_from_metering(&metering, 1), Some(2));
+        assert_eq!(execution_credits_from_metering(&metering, 59_999), Some(2));
+        assert_eq!(execution_credits_from_metering(&metering, 60_000), Some(2));
+        assert_eq!(execution_credits_from_metering(&metering, 60_001), Some(4));
+    }
+
+    #[test]
+    fn conversao_desconhecida_nao_permite_execucao() {
+        let contract = serde_json::json!({
+            "conversion": {
+                "schema": "fio-plan-conversion-experimental",
+                "credits_per_execution_minute": 1,
+                "rounding": "per_operation_ceiling"
+            }
+        });
+        assert_eq!(execution_metering_from_contract(&contract, 30_000), None);
+    }
+}

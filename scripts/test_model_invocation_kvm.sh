@@ -83,7 +83,7 @@ conn=http.client.HTTPConnection('127.0.0.1:4113')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
 payload={
  'idempotency_key':os.environ['KEY'],'title':os.environ['TITLE'],'action':'analisar antes de agir',
- 'success_condition':'plano válido sem execução automática','project_id':os.environ['PROJECT'],'priority':10,'budget_amount':20,
+ 'success_condition':'plano válido sem execução automática','project_id':os.environ['PROJECT'],'priority':10,'budget_amount':60,
  'budget_currency':'USD','request_text':'Pedido sintético autorizado para planejamento.','expected_outcome':'Plano tipado e custo reconciliado.',
  'request_origin':'manual_paste','sources':[{'key':'pedido','kind':'conversation','version':'v1','origin':'manual_paste','digest':'d'*64,'metadata':{}}],
  'criteria':[{'key':'c1','description':'plano válido','required':True,'expected_proof':{'kind':'check'},'review_policy':'required','source_versions':{'pedido':'v1'}}],
@@ -145,11 +145,21 @@ reservation1=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SE
 usage1=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
 job1=$(db_at_workspace "SELECT state FROM job_queue_index WHERE id=(SELECT job_id FROM model_invocations WHERE id='$inv1')")
 digest1=$(db_at_workspace "SELECT length(input_digest) || ':' || length(output_digest) FROM model_invocations WHERE id='$inv1'")
-[[ "$status1" == "succeeded:1:true" ]]
+[[ "$status1" == "succeeded:2:true" ]]
 [[ "$reservation1" == "settled" ]]
-[[ "$usage1" == "1:1" ]]
+[[ "$usage1" == "1:2" ]]
 [[ "$job1" == "done" ]]
 [[ "$digest1" == "64:64" ]]
+execution1=$(db_at_workspace "SELECT (execution_ms > 0)::text || ':' || COALESCE(execution_credit_amount::text,'null') || ':' || (execution_conversion->>'schema') FROM model_invocations WHERE id='$inv1'")
+[[ "$execution1" == "true:1:fio-execution-metering-v1" ]]
+model_cost1=$(db_at_workspace "SELECT COALESCE(model_cost_amount::text,'null') FROM model_invocations WHERE id='$inv1'")
+[[ "$model_cost1" == "1" ]]
+execution_mutation=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v ON_ERROR_STOP=0 -c "SELECT set_config('app.workspace_id', '$workspace', false); UPDATE model_invocations SET execution_ms=0 WHERE id='$inv1'" 2>&1 || true)
+[[ "$execution_mutation" == *"medição de execução liquidada é imutável"* ]]
+model_mutation=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v ON_ERROR_STOP=0 -c "SELECT set_config('app.workspace_id', '$workspace', false); UPDATE model_invocations SET model_cost_amount=99 WHERE id='$inv1'" 2>&1 || true)
+[[ "$model_mutation" == *"custo de modelo liquidado é imutável"* ]]
+ledger_reason1=$(db_at_workspace "SELECT reason FROM usage_entries WHERE goal_id='$goal_id' LIMIT 1")
+[[ "$ledger_reason1" == *"execução microVM"* ]]
 
 create_invocation "$goal_id" kvm-inferencia-2 > /tmp/fio-model-kvm-inv2.json
 inv2=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv2.json"))["id"])')
@@ -175,7 +185,7 @@ run=json.load(open('/tmp/fio-model-kvm-worker3.json'))
 assert run['processed'] is True and run['outcome']=='succeeded', run
 PY
 usage_final=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
-[[ "$usage_final" == "2:2" ]]
+[[ "$usage_final" == "2:4" ]]
 prompt_leaks=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE proposal::text LIKE '%Pedido sintético%' OR COALESCE(error_kind,'') LIKE '%Pedido sintético%'")
 [[ "$prompt_leaks" == "0" ]]
 microvm1=$(db_at_workspace "SELECT microvm_id FROM model_invocations WHERE id='$inv1'")
@@ -203,7 +213,7 @@ reservation4=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SE
 usage_after_config=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
 [[ "$status4" == "failed:authorization_expired" ]]
 [[ "$reservation4" == "released" ]]
-[[ "$usage_after_config" == "2:2" ]]
+[[ "$usage_after_config" == "2:4" ]]
 
 create_invocation "$goal_id" kvm-inferencia-expirada > /tmp/fio-model-kvm-inv5.json
 inv5=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv5.json"))["id"])')
@@ -225,7 +235,7 @@ reservation5=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SE
 usage_after_expiry=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
 [[ "$status5" == "failed:authorization_expired" ]]
 [[ "$reservation5" == "released" ]]
-[[ "$usage_after_expiry" == "2:2" ]]
+[[ "$usage_after_expiry" == "2:4" ]]
 
 create_invocation "$goal_id" kvm-inferencia-sem-kvm > /tmp/fio-model-kvm-inv6.json
 inv6=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-inv6.json"))["id"])')
@@ -248,7 +258,7 @@ reservation6=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id=(SE
 usage_after_no_kvm=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
 [[ "$status6" == "failed:executor_unavailable:true" ]]
 [[ "$reservation6" == "released" ]]
-[[ "$usage_after_no_kvm" == "2:2" ]]
+[[ "$usage_after_no_kvm" == "2:4" ]]
 
 # Reverificação de assinatura antes da execução: a fila é admitida com acesso ativo,
 # mas o worker falha fechado sem microVM/custo quando o contrato vira somente leitura.
@@ -273,7 +283,7 @@ reservation_plan=$(db_at_workspace "SELECT state FROM cost_reservations WHERE id
 usage_after_plan=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
 [[ "$status_plan" == "failed:authorization_expired:true" ]]
 [[ "$reservation_plan" == "released" ]]
-[[ "$usage_after_plan" == "2:2" ]]
+[[ "$usage_after_plan" == "2:4" ]]
 PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v ON_ERROR_STOP=1 >/dev/null <<SQL
 BEGIN;
 SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
@@ -290,7 +300,7 @@ cap_a=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-cap-a.
 create_invocation "$goal_id" kvm-inferencia-capacidade-b > /tmp/fio-model-kvm-cap-b.json
 cap_b=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-cap-b.json"))["id"])')
 usage_before_capacity=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
-[[ "$usage_before_capacity" == "2:2" ]]
+[[ "$usage_before_capacity" == "2:4" ]]
 run_capacity_worker() {
   local output="$1" workdir="$2"
   sudo rm -rf "$workdir" 2>/dev/null || rm -rf "$workdir"
@@ -315,7 +325,7 @@ cap_usage_after_race=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(a
 cap_queue_pending=$(db_at_workspace "SELECT count(*) FROM job_queue_index queue JOIN model_invocations mi ON mi.workspace_id=queue.workspace_id AND mi.job_id=queue.id WHERE mi.id IN ('$cap_a','$cap_b') AND queue.state='pending'")
 [[ "$cap_pending_after_race" == "1" ]]
 [[ "$cap_done_after_race" == "1" ]]
-[[ "$cap_usage_after_race" == "3:3" ]]
+[[ "$cap_usage_after_race" == "3:6" ]]
 [[ "$cap_queue_pending" == "1" ]]
 run_capacity_worker /tmp/fio-model-kvm-capacity-worker-final.json ops/jailer-admission-a
 python3 - <<'PY'
@@ -329,7 +339,7 @@ cap_final_usage=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount
 cap_final_reservations=$(db_at_workspace "SELECT count(*) FROM cost_reservations WHERE id IN ((SELECT reservation_id FROM model_invocations WHERE id='$cap_a'),(SELECT reservation_id FROM model_invocations WHERE id='$cap_b')) AND state='settled'")
 [[ "$cap_final_pending" == "0" ]]
 [[ "$cap_final_done" == "2" ]]
-[[ "$cap_final_usage" == "4:4" ]]
+[[ "$cap_final_usage" == "4:8" ]]
 [[ "$cap_final_reservations" == "2" ]]
 
 # Simultaneidade comercial: com duas vagas técnicas livres, o plano trial mantém apenas
@@ -362,7 +372,7 @@ plan_cap_usage=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount)
 plan_wait_transitions=$(db_at_workspace "SELECT count(*) FROM work_transitions WHERE reason='simultaneidade do plano temporariamente ocupada'")
 [[ "$plan_cap_pending" == "1" ]]
 [[ "$plan_cap_done" == "1" ]]
-[[ "$plan_cap_usage" == "5:5" ]]
+[[ "$plan_cap_usage" == "5:10" ]]
 [[ "$plan_wait_transitions" == "1" ]]
 run_plan_capacity_worker /tmp/fio-model-kvm-plan-capacity-worker-final.json ops/jailer-plan-admission-a
 python3 - <<'PY'
@@ -375,7 +385,7 @@ plan_cap_final_done=$(db_at_workspace "SELECT count(*) FROM model_invocations WH
 plan_cap_final_usage=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
 [[ "$plan_cap_final_pending" == "0" ]]
 [[ "$plan_cap_final_done" == "2" ]]
-[[ "$plan_cap_final_usage" == "6:6" ]]
+[[ "$plan_cap_final_usage" == "6:12" ]]
 
 echo "sucesso: $status1 · reserva $reservation1 · uso $usage1 · fila $job1"
 echo "falha controlada: $status2 · reserva $reservation2 · nova tentativa autorizada attempt=$attempt3"

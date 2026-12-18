@@ -56,3 +56,7 @@ Limitações explícitas:
 ## Franquia operacional de mensagens
 
 `message-quota.json` registra corrida de autorizações `[200,409]`, erro `plan_message_quota_exceeded`, exatamente duas intenções com `message_unit_key` e trial sem ferramenta. `message-quota-browser.json` registra reteste de navegador real após correção de erro/foco local em formulário/cartão, sem persistência indevida, com 360 px e console limpos.
+
+## Conversão operacional de minutos
+
+`execution-conversion-kvm.json` consolida a prova KVM da inferência do agente de `./scripts/test_model_invocation_kvm.sh`: execução bem-sucedida grava `execution_ms` real, um crédito de execução na tarifa sintética e um único débito combinado de dois créditos (modelo + microVM), enquanto autorização expirada, `read_only`, simultaneidade e ausência de KVM não produzem custo. `execution-conversion-browser.json`, `execution-conversion-desktop.png` e `execution-conversion-mobile-360.png` mostram a fórmula visível no menu Conta em desktop e 360 px: créditos por minuto iniciado, arredondamento uma vez por operação e minutos como a mesma franquia, não segundo saldo.

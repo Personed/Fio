@@ -158,6 +158,7 @@ async fn measure_vm(
         network: NetworkPolicy::Disabled,
         init_path: None,
         vsock_port: None,
+        rootfs_read_only: false,
     };
     let lifetime_started = Instant::now();
     let started = Instant::now();
@@ -223,6 +224,7 @@ async fn measure_cancellation(
         network: NetworkPolicy::Disabled,
         init_path: None,
         vsock_port: None,
+        rootfs_read_only: false,
     };
     let vm = orchestrator.create_microvm(spec).await?;
     let pid = vm.pid().unwrap_or(0);

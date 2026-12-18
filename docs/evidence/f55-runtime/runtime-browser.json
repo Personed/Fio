@@ -1,0 +1,40 @@
+{
+  "operation_id": "2a38bde5-9794-48a8-8108-2edb8f966ced",
+  "microvm_id": "8bfd4cbc-9f1c-4ef0-b274-3b9a1d75bec5",
+  "result": {
+    "operation_id": "2a38bde5-9794-48a8-8108-2edb8f966ced",
+    "lease_generation": 1,
+    "exit_code": 50,
+    "timed_out": false,
+    "stdout": "browser-ok\n",
+    "stderr": "",
+    "truncated": false,
+    "stdout_digest": "d286ed09d9e55a74170dca0f1bd91987ac4d378ecb0ff73aa184a4d339a1c634",
+    "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "artifact_bytes": 11264,
+    "artifact_count": 3,
+    "artifact_digest": "58bea0bc47f22950ec8f1b2ccf38a5178a175da68b91899079d60475d32ddc59",
+    "response_auth": "7cf4190cec067912b6d8bb0075937a37e492ea0f005aca15cb2a62ad15d9547a"
+  },
+  "artifact_files": [
+    {
+      "path": "assertions.json",
+      "size_bytes": 212,
+      "sha256": "1f692091aad0b218570aa68ff354577e540c3ae98701a32a44b607ef0171628c"
+    },
+    {
+      "path": "tela.png",
+      "size_bytes": 2160,
+      "sha256": "5271cc3ab4b30e946d7a7829d5f9144d04d9acf5522344620b94ecd2d8df625e"
+    },
+    {
+      "path": "video.webm",
+      "size_bytes": 5268,
+      "sha256": "bbdf97718d8d937a241dc2249b5852bca7e4f59b3197313afe7316cc19d740b6"
+    }
+  ],
+  "boot_config_ms": 72,
+  "channel_ms": 3296,
+  "total_ms": 3416,
+  "destroyed_at_epoch_seconds": 1797577966
+}

@@ -2,6 +2,7 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
@@ -668,8 +669,49 @@ impl ExecutorGateway for FakeExecutor {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ImageDigestKey {
+    canonical_path: std::path::PathBuf,
+    device: u64,
+    inode: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+fn image_digest_cache() -> &'static Mutex<HashMap<ImageDigestKey, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<ImageDigestKey, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn image_digest_key(path: &std::path::Path) -> Option<ImageDigestKey> {
+    use std::os::unix::fs::MetadataExt;
+    let canonical_path = path.canonicalize().ok()?;
+    let metadata = std::fs::metadata(&canonical_path).ok()?;
+    Some(ImageDigestKey {
+        canonical_path,
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        len: metadata.len(),
+        mtime: metadata.mtime(),
+        mtime_nsec: metadata.mtime_nsec(),
+        ctime: metadata.ctime(),
+        ctime_nsec: metadata.ctime_nsec(),
+    })
+}
+
 pub fn sha256_file_hex(path: &std::path::Path) -> Result<String, ContractError> {
     use std::io::Read;
+    let key = image_digest_key(path);
+    if let Some(key) = &key {
+        if let Ok(cache) = image_digest_cache().lock() {
+            if let Some(cached) = cache.get(key).cloned() {
+                return Ok(cached);
+            }
+        }
+    }
     let mut file =
         std::fs::File::open(path).map_err(|_| ContractError::InvalidRequest("imagem ilegível"))?;
     let mut hasher = Sha256::new();
@@ -683,7 +725,16 @@ pub fn sha256_file_hex(path: &std::path::Path) -> Result<String, ContractError> 
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hex::encode(hasher.finalize()))
+    let digest = hex::encode(hasher.finalize());
+    if let Some(key) = key {
+        if let Ok(mut cache) = image_digest_cache().lock() {
+            if cache.len() >= 64 {
+                cache.clear();
+            }
+            cache.insert(key, digest.clone());
+        }
+    }
+    Ok(digest)
 }
 
 /// Converte um pedido verificado na especificação concreta da microVM. O UUID interno do espaço
@@ -711,6 +762,7 @@ pub fn microvm_spec_from_work(
         network: crate::NetworkPolicy::Disabled,
         init_path: None,
         vsock_port: None,
+        rootfs_read_only: false,
     })
 }
 
@@ -751,6 +803,17 @@ pub fn now_unix() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digest_de_imagem_invalida_cache_ao_modificar_arquivo() {
+        let path = std::env::temp_dir().join(format!("fio-digest-test-{}", Uuid::new_v4()));
+        std::fs::write(&path, b"base").unwrap();
+        let first = sha256_file_hex(&path).unwrap();
+        std::fs::write(&path, b"modificado").unwrap();
+        let second = sha256_file_hex(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_ne!(first, second);
+    }
 
     fn digest(char: char) -> String {
         char.to_string().repeat(64)

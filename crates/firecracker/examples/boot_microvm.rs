@@ -37,6 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         network: NetworkPolicy::Disabled,
         init_path: None,
         vsock_port: None,
+        rootfs_read_only: false,
     };
 
     let started = Instant::now();

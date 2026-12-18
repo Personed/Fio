@@ -1,0 +1,63 @@
+{
+  "distinct_microvms": true,
+  "first": {
+    "artifact_files": [
+      {
+        "path": "runtime.txt",
+        "sha256": "bbcd4a677228690c65cf18cc0b565fe9ab66bcd6837bbd12b4d5ddd603d00626",
+        "size_bytes": 60
+      }
+    ],
+    "boot_config_ms": 50,
+    "channel_ms": 1496,
+    "destroyed_at_epoch_seconds": 1797577970,
+    "microvm_id": "be351409-8503-4199-9694-3cded12e8efb",
+    "operation_id": "598f2994-5631-4055-bc24-d85a554faa40",
+    "result": {
+      "artifact_bytes": 2048,
+      "artifact_count": 1,
+      "artifact_digest": "1b60ae659742207c599c62e4343201dd963f63c458afe15159484ae7e1ea4057",
+      "exit_code": 48,
+      "lease_generation": 1,
+      "operation_id": "598f2994-5631-4055-bc24-d85a554faa40",
+      "response_auth": "56aaa6c11598093f03cfc1241e85b10ea776111f5e31a16adfdf941f0dd4f67d",
+      "stderr": "",
+      "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "runtime-ok\n",
+      "stdout_digest": "73b1127e386205c9fde8caf27982403231880b38a3192bd9bda1007e5849eb4b",
+      "timed_out": false,
+      "truncated": false
+    },
+    "total_ms": 1574
+  },
+  "second": {
+    "artifact_files": [
+      {
+        "path": "runtime.txt",
+        "sha256": "bbcd4a677228690c65cf18cc0b565fe9ab66bcd6837bbd12b4d5ddd603d00626",
+        "size_bytes": 60
+      }
+    ],
+    "boot_config_ms": 49,
+    "channel_ms": 1434,
+    "destroyed_at_epoch_seconds": 1797577973,
+    "microvm_id": "4240d000-194d-4b5b-9b4b-9b5b75b3a50e",
+    "operation_id": "3cc394f3-f0e1-4632-8c1a-3be24a2d88ef",
+    "result": {
+      "artifact_bytes": 2048,
+      "artifact_count": 1,
+      "artifact_digest": "1b60ae659742207c599c62e4343201dd963f63c458afe15159484ae7e1ea4057",
+      "exit_code": 48,
+      "lease_generation": 1,
+      "operation_id": "3cc394f3-f0e1-4632-8c1a-3be24a2d88ef",
+      "response_auth": "f40138f79c290766bb58dce324a5bd55b0c7962bfb8e28487c34cf8ff583ae5e",
+      "stderr": "",
+      "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "runtime-ok\n",
+      "stdout_digest": "73b1127e386205c9fde8caf27982403231880b38a3192bd9bda1007e5849eb4b",
+      "timed_out": false,
+      "truncated": false
+    },
+    "total_ms": 1537
+  }
+}

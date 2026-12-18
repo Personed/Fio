@@ -4,7 +4,7 @@ Este arquivo é o ponto de retomada operacional da missão. Ele registra o que j
 
 **Atualizado em:** 18 de dezembro de 2026
 **Base obrigatória:** `710aa74d35f8774677a3be3854886ce148c39a00` — planejamento v0.2
-**Pilha atual:** PR #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115 → #116 → #117 → #118 → #119 → #120 sobre `main`
+**Pilha atual:** PR #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115 → #116 → #117 → #118 → #119 → #120 → #121 sobre `main`
 **Estado geral:** fundação M0, primeira experiência M1, infraestrutura de execução/evidências e grande parte do piloto comercial em modo teste em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade concluída e versionada.
 
 ## Regras operacionais em vigor
@@ -414,3 +414,11 @@ Implementado em `c14a2f8`; CI verde (`verify` job 155492699945): separação exp
 Evidência local antes do CI: `./scripts/test_plan_catalog.sh` passou em PostgreSQL real com pagador correto, erro em checkout/portal para pagador errado, recipient sem membership/vínculo de usuário/sessão/assinatura e token de prévia 401. Navegador real validou texto, checkout correto habilitado, contrato inconsistente fail-closed, revogação defensiva disponível, teclado, desktop/360px e console limpo. `just check`, `just test`, `just e2e` e `just test-kvm` passaram no SHA final, com boot KVM de 63 ms. Evidências em `docs/evidence/f31/payer-recipient-*`; decisão em `docs/adr/0029-assinante-destinatario-previa.md`.
 
 Limitações explícitas: portal completo da prévia, convite por desafio, aceite/reabertura, envio externo, provedor real, preços externos por ferramenta e reconciliação financeira continuam abertos. Não fechar #32.
+
+### F32 · [#33](https://github.com/Personed/Fio/issues/33) · PR [#121](https://github.com/Personed/Fio/pull/121)
+
+Implementado em `5760f77`; CI do PR ainda pendente no momento deste checkpoint: validação explícita de ambiente em webhooks comerciais de teste. Os esquemas `checkout.completed`, `subscription.renewed` e `subscription.payment_failed` passam a v2 com `environment` obrigatório; `test-local` aceita somente `test`. Evento HMAC de outro ambiente é persistido para reconciliação, rejeitado com `billing_environment_mismatch` e não cria assinatura, período ou saldo. Esquema legado sem ambiente retorna 400 antes do processamento. Migração aditiva `0048` registra o ambiente observado.
+
+Evidência local antes do CI: `./scripts/test_plan_catalog.sh` passou em PostgreSQL real com evento `live` auditado como `billing_environment_mismatch|null`, checkout ainda `returned`, contagem comercial `0|0`, legado v1 rejeitado e fluxo `test` preservado. `just check`, `just test`, `just e2e` e `just test-kvm` passaram no SHA final, com boot KVM de 62 ms. Evidência em `docs/evidence/f32/webhook-environment-backend.json`; decisão em `docs/adr/0030-ambiente-webhook-cobranca-teste.md`.
+
+Limitações explícitas: reconciliação agendada, estorno, encerramento formal, duplicidade por efeito de fatura, homônimos em dois espaços e provedor real continuam abertos. Não fechar #33.

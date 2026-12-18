@@ -156,13 +156,13 @@ PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_goal_dependency_te
 BEGIN;
 SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
 INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
-VALUES ('$workspace', '2026-01-01', '2026-02-01', 1000, 'USD');
+VALUES ('$workspace', date_trunc('month', now())::date, (date_trunc('month', now())::date + interval '1 month')::date, 1000, 'USD');
 INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
 VALUES ('$workspace', '$plan_job', 'agent.model_inference', 'dep-plan-model', '{}');
 INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
 VALUES ('$workspace', '$plan_job', 'agent.model_inference', 'done', 100, 1, 1);
 INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id)
-VALUES ('$workspace', '$plan_reservation', '$plan_dependent', '2026-01-01', 'model', 'dep-plan-model', 1, 'USD', 'settled', 'plano sintético de dependência', '$user');
+VALUES ('$workspace', '$plan_reservation', '$plan_dependent', date_trunc('month', now())::date, 'model', 'dep-plan-model', 1, 'USD', 'settled', 'plano sintético de dependência', '$user');
 INSERT INTO model_invocations (workspace_id, id, goal_id, job_id, reservation_id, operation_key, selected_model, provider, price_version, status, currency, created_by_user_id, finished_at, goal_version, goal_revision)
 VALUES ('$workspace', '$plan_model', '$plan_dependent', '$plan_job', '$plan_reservation', 'dep-plan-model', 'modelo-teste-v1', 'deterministic-test', 'teste-v1', 'failed', 'USD', '$user', now(), 1, 1);
 INSERT INTO goal_plans (workspace_id, id, goal_id, model_invocation_id, goal_version, goal_revision, idempotency_key, revision, status, schema_version, intent, extraction, questions, plan, cursor, activation_notes, max_duration_ms, max_repetitions, created_by_user_id, activated_at)
@@ -190,7 +190,7 @@ VALUES ('$workspace', '$plan_stable_job', 'agent.model_inference', 'dep-plan-sta
 INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
 VALUES ('$workspace', '$plan_stable_job', 'agent.model_inference', 'done', 100, 1, 1);
 INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id)
-VALUES ('$workspace', '$plan_stable_reservation', '$plan_stable_dependent', '2026-01-01', 'model', 'dep-plan-stable-model', 1, 'USD', 'settled', 'plano estável sintético de dependência', '$user');
+VALUES ('$workspace', '$plan_stable_reservation', '$plan_stable_dependent', date_trunc('month', now())::date, 'model', 'dep-plan-stable-model', 1, 'USD', 'settled', 'plano estável sintético de dependência', '$user');
 INSERT INTO model_invocations (workspace_id, id, goal_id, job_id, reservation_id, operation_key, selected_model, provider, price_version, status, currency, created_by_user_id, finished_at, goal_version, goal_revision)
 VALUES ('$workspace', '$plan_stable_model', '$plan_stable_dependent', '$plan_stable_job', '$plan_stable_reservation', 'dep-plan-stable-model', 'modelo-teste-v1', 'deterministic-test', 'teste-v1', 'failed', 'USD', '$user', now(), 1, 1);
 INSERT INTO goal_plans (workspace_id, id, goal_id, model_invocation_id, goal_version, goal_revision, idempotency_key, revision, status, schema_version, intent, extraction, questions, plan, cursor, activation_notes, max_duration_ms, max_repetitions, created_by_user_id, activated_at)
@@ -340,7 +340,7 @@ VALUES ('$workspace', '$inject_job', 'agent.model_inference', 'dep-injection-mod
 INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
 VALUES ('$workspace', '$inject_job', 'agent.model_inference', 'done', 100, 1, 1);
 INSERT INTO cost_reservations (workspace_id, id, goal_id, period_start, operation_kind, operation_key, worst_case_amount, currency, state, reason, created_by_user_id)
-VALUES ('$workspace', '$inject_reservation', '$injection_dependent', '2026-01-01', 'model', 'dep-injection-model', 1, 'USD', 'settled', 'inferência sintética para injeção de dependência', '$user');
+VALUES ('$workspace', '$inject_reservation', '$injection_dependent', date_trunc('month', now())::date, 'model', 'dep-injection-model', 1, 'USD', 'settled', 'inferência sintética para injeção de dependência', '$user');
 INSERT INTO model_invocations (workspace_id, id, goal_id, job_id, reservation_id, operation_key, selected_model, provider, price_version, status, input_digest, output_digest, latency_ms, input_units, output_units, usage_unit, estimated_cost_amount, currency, microvm_id, created_by_user_id, finished_at, plan, goal_version, goal_revision)
 VALUES ('$workspace', '$inject_model', '$injection_dependent', '$inject_job', '$inject_reservation', 'dep-injection-model', 'modelo-teste-v1', 'deterministic-test', 'teste-v1', 'succeeded', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, 1, 1, 'tokens', 1, 'USD', '$inject_microvm', '$user', now(), \$plan\${"schema_version":1,"intent":"retomar aplicativo após motor","steps":[{"id":"observar","action":"observe","tool":"project.read","target":"ler estado do aplicativo","max_units":0,"required_evidence":[]},{"id":"agir","action":"act","tool":"project.read","target":"ler fluxo do aplicativo","max_units":0,"required_evidence":["leitura persistida"]}]}\$plan\$, 2, 1);
 COMMIT;

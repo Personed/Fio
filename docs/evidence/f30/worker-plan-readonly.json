@@ -1,0 +1,5 @@
+{
+  "outcome": "rejected_before_effect",
+  "processed": true,
+  "reason": "assinatura sem direito antes da execução: assinatura em estado read_only permite leitura, não nova execução"
+}

@@ -32,6 +32,7 @@ mod model_invocations;
 mod plans;
 mod project_facts;
 mod send_decisions;
+mod subscriptions;
 mod tool_policies;
 
 #[derive(Clone)]
@@ -304,6 +305,12 @@ async fn openapi() -> Json<serde_json::Value> {
                 "post": { "summary": "Autoriza inferência de modelo com reserva, fila durável e modelo explícito", "responses": { "201": { "description": "Invocação criada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Modelo, orçamento ou autorização indisponível" } } },
                 "get": { "summary": "Lista recibos sanitizados de invocações do objetivo", "responses": { "200": { "description": "Invocações" } } }
             },
+            "/v1/account/plan": {
+                "get": {
+                    "summary": "Consulta catálogo, contrato imutável, uso e histórico da assinatura em modo teste",
+                    "responses": { "200": { "description": "Assinatura e catálogo" }, "401": { "description": "Sessão inválida" } }
+                }
+            },
             "/v1/goals/{goal_id}/costs": {
                 "get": { "summary": "Mostra limite do período, teto do objetivo, reservas e lançamentos", "responses": { "200": { "description": "Custos e saldos" }, "404": { "description": "Objetivo ausente" } } }
             },
@@ -510,6 +517,7 @@ fn app(state: AppState) -> Router {
         )
         .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
+        .route("/v1/account/plan", get(subscriptions::account_plan))
         .route("/v1/goals/{goal_id}/costs", get(costs::goal_costs))
         .route(
             "/v1/goals/{goal_id}/plans",
@@ -602,7 +610,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .and_then(|value| value.parse::<i64>().ok())
             .filter(|value| *value >= 0)
-            .unwrap_or(10000),
+            .unwrap_or(30),
     };
     let scheduler_config = fio_adapters::scheduler::SchedulerConfig {
         worker_id: format!("api-{address}"),

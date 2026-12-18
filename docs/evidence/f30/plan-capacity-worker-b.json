@@ -1,0 +1,5 @@
+{
+  "outcome": "plan_capacity_wait",
+  "processed": true,
+  "reason": "simultaneidade do plano ocupada antes da execução: plan_concurrency_limit: plano permite 1 operação(ões) simultânea(s) e já há 1 ativa(s)"
+}

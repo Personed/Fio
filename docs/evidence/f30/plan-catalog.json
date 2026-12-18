@@ -1,0 +1,17 @@
+{
+  "stage": "plan_catalog_ok",
+  "goal_id": "3d195d11-1d19-4dd0-a191-b9d86cccd5fc",
+  "first_invocation": "bb87bf44-fed4-4d92-a70f-532bc3c6a503",
+  "second_invocation": "aaa0199d-aa01-47b6-bcb0-9e23d93e3a4f",
+  "plan_key": "trial",
+  "contract_digest": "6a645049ed627fc3ce0b12db135f0e323b68d2d85ef425f29a44dc0f8bd37ba7",
+  "denied_error": "plan_not_entitled",
+  "read_only_error": "plan_not_entitled",
+  "read_only_cost_error": "plan_not_entitled",
+  "catalog_plans": [
+    "pro",
+    "solo",
+    "trial"
+  ],
+  "expired_goal_id": "b050c726-822c-4e06-b361-e3aafa0bdca9"
+}

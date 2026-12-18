@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use fio_adapters::plan_entitlements::check_plan_execution_state;
 use serde::Deserialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -79,12 +80,14 @@ pub(crate) async fn lock_current_period(
 ) -> Result<(chrono::NaiveDate, i64, String), StatusCode> {
     sqlx::query(
         "INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
-         VALUES (
+         SELECT
            $1,
            date_trunc('month', now())::date,
            (date_trunc('month', now())::date + interval '1 month')::date,
            $2,
            'USD'
+         WHERE NOT EXISTS (
+           SELECT 1 FROM usage_periods WHERE workspace_id = $1
          )
          ON CONFLICT (workspace_id, period_start) DO NOTHING",
     )
@@ -96,13 +99,18 @@ pub(crate) async fn lock_current_period(
     let row = sqlx::query(
         "SELECT period_start, limit_amount, currency
          FROM usage_periods
-         WHERE workspace_id = $1 AND period_start = date_trunc('month', now())::date
+         WHERE workspace_id = $1
+           AND period_start <= CURRENT_DATE
+           AND period_end > CURRENT_DATE
+         ORDER BY period_start DESC
+         LIMIT 1
          FOR UPDATE",
     )
     .bind(workspace_id)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .ok_or(StatusCode::FORBIDDEN)?;
     Ok((
         row.get("period_start"),
         row.get("limit_amount"),
@@ -227,6 +235,13 @@ pub async fn reserve_cost(
         Ok(period) => period,
         Err(status) => return status.into_response(),
     };
+    match check_plan_execution_state(&mut tx, auth.workspace_id).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(reason)) => {
+            return error(StatusCode::FORBIDDEN, "plan_not_entitled", &reason);
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
     if request.currency != workspace_currency {
         return error(
             StatusCode::CONFLICT,

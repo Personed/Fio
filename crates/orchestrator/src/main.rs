@@ -1,3 +1,4 @@
+use fio_adapters::plan_entitlements::check_model_plan_access;
 use fio_adapters::queue::{JobClaim, claim_jobs_for_kinds, load_job_payload};
 use fio_firecracker::agent::{AgentRunInput, AgentRunOutput, run_agent_once};
 use fio_firecracker::contract::{
@@ -152,6 +153,7 @@ async fn requeue_claim_for_capacity(
     pool: &PgPool,
     worker_id: &str,
     claim: &JobClaim,
+    reason: &str,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     set_workspace_context(&mut tx, claim.workspace_id).await?;
@@ -176,11 +178,12 @@ async fn requeue_claim_for_capacity(
     }
     sqlx::query(
         "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
-         VALUES ($1,$2,$3,'running','pending','capacidade de microVM temporariamente ocupada')",
+         VALUES ($1,$2,$3,'running','pending',$4)",
     )
     .bind(claim.workspace_id)
     .bind(Uuid::new_v4())
     .bind(claim.job_id)
+    .bind(reason)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -415,6 +418,19 @@ async fn load_and_mark_running(
         return Ok(Err(
             "objetivo mudou antes da execução; autorização expirou".into()
         ));
+    }
+    match check_model_plan_access(&mut tx, claim.workspace_id, Some(invocation_id)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(reason)) => {
+            tx.rollback().await?;
+            let prefix = if reason.starts_with("plan_concurrency_limit") {
+                "simultaneidade do plano ocupada antes da execução"
+            } else {
+                "assinatura sem direito antes da execução"
+            };
+            return Ok(Err(format!("{prefix}: {reason}")));
+        }
+        Err(error) => return Err(error),
     }
     let updated = sqlx::query(
         "UPDATE model_invocations
@@ -1177,9 +1193,14 @@ async fn process_claim(
         .await
         .map_err(|error| error.to_string())?
     else {
-        let requeued = requeue_claim_for_capacity(pool, &config.worker_id, claim)
-            .await
-            .map_err(|error| error.to_string())?;
+        let requeued = requeue_claim_for_capacity(
+            pool,
+            &config.worker_id,
+            claim,
+            "capacidade de microVM temporariamente ocupada",
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         return Ok(serde_json::json!({
             "processed": true,
             "outcome": if requeued { "executor_capacity_wait" } else { "stale_result_discarded" },
@@ -1191,6 +1212,21 @@ async fn process_claim(
         Ok(Ok(start)) => start,
         Ok(Err(reason)) => {
             admission.release().await;
+            if reason.contains("plan_concurrency_limit") {
+                let requeued = requeue_claim_for_capacity(
+                    pool,
+                    &config.worker_id,
+                    claim,
+                    "simultaneidade do plano temporariamente ocupada",
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                return Ok(serde_json::json!({
+                    "processed": true,
+                    "outcome": if requeued { "plan_capacity_wait" } else { "stale_result_discarded" },
+                    "reason": reason,
+                }));
+            }
             let before_effect = !reason.contains("running");
             let kind = if before_effect {
                 "authorization_expired"

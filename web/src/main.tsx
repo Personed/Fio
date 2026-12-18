@@ -72,11 +72,22 @@ type CheckoutTeste = {
   status: 'created' | 'returned' | 'expired' | 'cancelled' | 'completed';
 };
 
+type AssinaturaCobranca = {
+  id: string;
+  provider: string;
+  provider_subscription_id: string;
+  plan_key: string;
+  status: string;
+  cancel_effective_date: string | null;
+  cancellation_reason: string | null;
+};
+
 type ContaPlano = {
   current: PeriodoPlano | null;
   history: PeriodoPlano[];
   catalog: CatalogoPlano[];
   billing_customer: ClienteCobranca | null;
+  billing_subscription: AssinaturaCobranca | null;
   latest_checkout: CheckoutTeste | null;
   support: {
     read_access_after_cancel: boolean;
@@ -1665,6 +1676,7 @@ function App() {
   const [erroCobranca, setErroCobranca] = useState('');
   const [checkoutOcupado, setCheckoutOcupado] = useState('');
   const [erroCheckout, setErroCheckout] = useState('');
+  const [confirmarCancelamentoAssinatura, setConfirmarCancelamentoAssinatura] = useState(false);
   const [checkoutFocoPendente, setCheckoutFocoPendente] = useState(false);
   const checkoutStatusRef = useRef<HTMLParagraphElement>(null);
   const [conviteTrial, setConviteTrial] = useState('');
@@ -1900,6 +1912,12 @@ function App() {
     document.getElementById(`confirmar-remocao-integracao-${confirmarExclusaoIntegracao}`)?.focus();
   }, [confirmarExclusaoIntegracao]);
 
+
+  useEffect(() => {
+    if (!confirmarCancelamentoAssinatura) return;
+    document.getElementById('confirmar-cancelamento-assinatura')?.focus();
+  }, [confirmarCancelamentoAssinatura]);
+
   useEffect(() => {
     if (!confirmarExclusaoPlano) return;
     document.getElementById(`confirmar-remocao-projeto-${confirmarExclusaoPlano}`)?.focus();
@@ -1968,6 +1986,20 @@ function App() {
       setCheckoutFocoPendente(true);
     } catch {
       setErroCheckout('Não foi possível registrar o retorno do checkout de teste; o estado anterior foi preservado.');
+    } finally {
+      setCheckoutOcupado('');
+    }
+  }
+
+  async function cancelarAssinaturaTeste() {
+    setErroCheckout('');
+    setCheckoutOcupado('cancelamento');
+    try {
+      await api('/v1/account/billing-subscription/cancel', mutacao('POST', {}));
+      await atualizarContaPlano();
+      setConfirmarCancelamentoAssinatura(false);
+    } catch {
+      setErroCheckout('Não foi possível cancelar a renovação de teste; a assinatura anterior foi preservada.');
     } finally {
       setCheckoutOcupado('');
     }
@@ -2520,6 +2552,20 @@ function App() {
                       <div className="card-actions">
                         <button type="button" disabled={cobrancaOcupada} onClick={associarCobrancaTeste}>{cobrancaOcupada ? 'Associando…' : 'Associar cobrança de teste'}</button>
                         {erroCobranca && <p className="erro" role="alert">{erroCobranca}</p>}
+                      </div>
+                    )}
+                    {contaPlano.billing_subscription?.status === 'cancelled' && contaPlano.billing_subscription.cancel_effective_date && (
+                      <p>Renovação cancelada em modo teste; o acesso pago continua até {formatarData(contaPlano.billing_subscription.cancel_effective_date)}. Leitura, histórico e exportação permanecem após o fim.</p>
+                    )}
+                    {contaPlano.billing_subscription && contaPlano.billing_subscription.status !== 'cancelled' && contaPlano.current && (
+                      <div className="card-actions">
+                        {confirmarCancelamentoAssinatura ? (
+                          <>
+                            <span>Cancelar impede novas renovações; períodos já confirmados continuam até o fim.</span>
+                            <button id="confirmar-cancelamento-assinatura" type="button" disabled={checkoutOcupado !== ''} onClick={cancelarAssinaturaTeste}>{checkoutOcupado === 'cancelamento' ? 'Cancelando…' : 'Confirmar cancelamento'}</button>
+                            <button type="button" disabled={checkoutOcupado !== ''} onClick={() => setConfirmarCancelamentoAssinatura(false)}>Manter renovação</button>
+                          </>
+                        ) : <button type="button" disabled={checkoutOcupado !== ''} onClick={() => setConfirmarCancelamentoAssinatura(true)}>Cancelar renovação de teste</button>}
                       </div>
                     )}
                     {contaPlano.history.slice(0, 3).map((periodo) => (

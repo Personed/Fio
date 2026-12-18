@@ -268,6 +268,25 @@ subscription_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkou
 assert subscription_update.returncode!=0 and 'imut' in subscription_update.stderr,subscription_update.stderr
 subscription_index_delete=sql(f"DELETE FROM billing_subscription_provider_index WHERE provider_subscription_id='{provider_subscription_id}'",check=False)
 assert subscription_index_delete.returncode!=0 and 'permission denied' in subscription_index_delete.stderr,subscription_index_delete.stderr
+status,cancelled_subscription=checkout_req('POST','/v1/account/billing-subscription/cancel')
+assert status==200 and cancelled_subscription['status']=='cancelled' and cancelled_subscription['idempotent_replay'] is False,(status,cancelled_subscription)
+assert cancelled_subscription['cancel_effective_date']==renewal_completed['period_end'],cancelled_subscription
+status,cancel_repeat=checkout_req('POST','/v1/account/billing-subscription/cancel')
+assert status==200 and cancel_repeat['idempotent_replay'] is True and cancel_repeat['status']=='cancelled',(status,cancel_repeat)
+cancellation_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status || ':' || cancellation_reason || ':' || cancel_requested_by_user_id::text FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert cancellation_row.returncode==0,cancellation_row.stderr
+assert cancellation_row.stdout.strip()==f"cancelled:user_requested_test_mode:{os.environ['CHECKOUT_USER']}",cancellation_row.stdout
+cancel_no_csrf=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+cancel_no_csrf.request('POST','/v1/account/billing-subscription/cancel',body='{}',headers={'content-type':'application/json','cookie':checkout_cookies})
+cancel_no_csrf_response=cancel_no_csrf.getresponse(); cancel_no_csrf_response.read(); cancel_no_csrf.close()
+assert cancel_no_csrf_response.status==403,cancel_no_csrf_response.status
+cancellation_audit_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscriptions SET cancellation_reason='alterado' WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert cancellation_audit_update.returncode!=0 and 'imut' in cancellation_audit_update.stderr,cancellation_audit_update.stderr
+cancellation_reactivate=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscriptions SET status='active' WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert cancellation_reactivate.returncode!=0 and 'não permitida' in cancellation_reactivate.stderr,cancellation_reactivate.stderr
+raw_after_cancel,after_cancel_signature=renewal_event('evt-renewal-depois-cancelamento',provider_subscription_id,renewal_completed['period_end'])
+status,renewal_after_cancel=webhook_post(raw_after_cancel,after_cancel_signature)
+assert status==409 and renewal_after_cancel.get('error')=='subscription_not_active',(status,renewal_after_cancel)
 period_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || limit_amount::text || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_rows.returncode==0,period_rows.stderr
 period_lines=period_rows.stdout.strip().splitlines()
@@ -279,11 +298,11 @@ assert bounds[1].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='7',webhook_event_count
+assert webhook_event_count=='8',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
-assert unprocessed_event_count=='3',unprocessed_event_count
+assert unprocessed_event_count=='4',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
@@ -573,7 +592,13 @@ print(json.dumps({
  'renewal_unknown_status':unknown_renewal if isinstance(unknown_renewal,int) else 202,
  'subscription_terms_immutable':subscription_update.returncode!=0,
  'subscription_index_delete_denied':subscription_index_delete.returncode!=0,
- 'webhook_failed_events_audited':unprocessed_event_count=='3',
+ 'webhook_failed_events_audited':unprocessed_event_count=='4',
+ 'cancel_subscription_replay':cancel_repeat['idempotent_replay'] is True,
+ 'cancel_no_csrf_status':403,
+ 'cancellation_audit_immutable':cancellation_audit_update.returncode!=0,
+ 'cancellation_reactivate_rejected':cancellation_reactivate.returncode!=0,
+ 'cancel_effective_date':cancelled_subscription['cancel_effective_date'],
+ 'renewal_after_cancel_error':renewal_after_cancel.get('error'),
  'renewal_contiguous_periods':bounds,
  'checkout_price_read_only':price_write.returncode!=0,
  'expired_goal_id':expired_goal_id,

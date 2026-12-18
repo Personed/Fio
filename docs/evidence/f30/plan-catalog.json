@@ -1,8 +1,8 @@
 {
   "stage": "plan_catalog_ok",
-  "goal_id": "8ac75654-8c74-43ee-9d65-149fa54f35d3",
-  "first_invocation": "a098bda1-01e4-41f6-b3fe-b09a35fdace0",
-  "second_invocation": "4ef895b6-febc-48b4-8110-dd50d2c218d1",
+  "goal_id": "3a9bba81-4e7d-41ca-be44-b9c2651c722a",
+  "first_invocation": "35136c0c-1169-4be0-8bc9-c3a9b49e20c9",
+  "second_invocation": "b314b51a-f70a-4c59-946b-5847e65ba6df",
   "plan_key": "trial",
   "contract_digest": "ff63d540a47edd400aef52a303ccdd9d8392a33ac1cbec9e14d9bec92d784f2d",
   "denied_error": "plan_not_entitled",
@@ -47,12 +47,18 @@
   "subscription_terms_immutable": true,
   "subscription_index_delete_denied": true,
   "webhook_failed_events_audited": true,
+  "cancel_subscription_replay": true,
+  "cancel_no_csrf_status": 403,
+  "cancellation_audit_immutable": true,
+  "cancellation_reactivate_rejected": true,
+  "cancel_effective_date": "2027-02-18",
+  "renewal_after_cancel_error": "subscription_not_active",
   "renewal_contiguous_periods": [
     "2026-12-18/2027-01-18",
     "2027-01-18/2027-02-18"
   ],
   "checkout_price_read_only": true,
-  "expired_goal_id": "5982c4a9-9202-48e4-9b8c-4b216acf7884",
+  "expired_goal_id": "c23d02e6-955c-40ea-9a5d-f804f37647f2",
   "old_contract_version": 1,
   "new_period_catalog_version": 2,
   "new_period_included_units": 45,
@@ -69,5 +75,5 @@
     200,
     409
   ],
-  "invite_race_winner": "b"
+  "invite_race_winner": "a"
 }

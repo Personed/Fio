@@ -1,0 +1,26 @@
+{
+  "escopo": "reteste exclusivo de teclado na confirmação de cancelamento",
+  "video": "/home/ubuntu/screencasts/rec-f31-cancel-keyboard/rec-f31-cancel-keyboard-edited.mp4",
+  "setup": "login_status=303\nbilling=(201, {'created_at': '2026-12-18T17:15:08.186771+00:00', 'id': '48d51388-d3a4-4fcc-b680-8f2c948e54e2', 'idempotent_replay': False, 'provider': 'test-local', 'provider_customer_id': 'cus_test_2f488f6c1475e084f14315f5', 'schema': 'fio-billing-customer-v1', 'status': 'active'})\ncheckout_create=(201, {'amount_minor': 2900, 'catalog_version': 1, 'created_at': '2026-12-18T17:15:08.191886+00:00', 'currency': 'USD', 'expires_at': '2026-12-18T18:15:08.191886+00:00', 'id': '15af4916-6d23-4f67-8719-4fa3690e7707', 'idempotent_replay': False, 'plan_key': 'solo', 'provider': 'test-local', 'provider_session_id': 'cs_test_e278d44ac798072fcef5e778', 'schema': 'fio-checkout-session-v1', 'status': 'created'})\ncheckout_return=(200, {'amount_minor': 2900, 'catalog_version': 1, 'created_at': '2026-12-18T17:15:08.191886+00:00', 'currency': 'USD', 'expires_at': '2026-12-18T18:15:08.191886+00:00', 'id': '15af4916-6d23-4f67-8719-4fa3690e7707', 'idempotent_replay': False, 'plan_key': 'solo', 'provider': 'test-local', 'provider_session_id': 'cs_test_e278d44ac798072fcef5e778', 'schema': 'fio-checkout-session-v1', 'status': 'returned'})\nwebhook_initial=(200, {'checkout_id': '15af4916-6d23-4f67-8719-4fa3690e7707', 'checkout_status': 'completed', 'event_replay': False, 'provider_subscription_id': 'sub_test_89423952beb24c6188ab75cd73b689de', 'schema': 'fio-billing-webhook-result-v1', 'subscription_replay': False})\nwebhook_renewal=(200, {'event_replay': False, 'period_end': '2027-02-18', 'period_start': '2027-01-18', 'provider_subscription_id': 'sub_test_89423952beb24c6188ab75cd73b689de', 'schema': 'fio-billing-renewal-result-v1', 'subscription_id': 'f4ccab3c-3c25-4d41-81c3-dc36959b2ed5', 'subscription_replay': False, 'subscription_status': 'active'})\nsubscription=active|null\nperiods=2",
+  "foco_cancelar": {
+    "tag": "BUTTON",
+    "text": "Cancelar renovação de teste",
+    "focusVisible": true,
+    "outline": "rgb(103, 232, 249) solid 3px"
+  },
+  "foco_confirmar": {
+    "tag": "BUTTON",
+    "id": "confirmar-cancelamento-assinatura",
+    "text": "Confirmar cancelamento",
+    "focusVisible": true,
+    "outline": "rgb(103, 232, 249) solid 3px"
+  },
+  "foco_manter": {
+    "tag": "BUTTON",
+    "text": "Manter renovação",
+    "focusVisible": true,
+    "outline": "rgb(103, 232, 249) solid 3px"
+  },
+  "db_depois": "active|null|null\nperiods=2",
+  "resultado": "passou no escopo retestado"
+}

@@ -1199,6 +1199,147 @@ pub async fn billing_test_webhook(
         .into_response()
 }
 
+fn billing_subscription_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-billing-subscription-v1",
+        "id": row.get::<Uuid, _>("id"),
+        "provider": row.get::<String, _>("provider"),
+        "provider_subscription_id": row.get::<String, _>("provider_subscription_id"),
+        "plan_key": row.get::<String, _>("plan_key"),
+        "catalog_version": row.get::<i32, _>("catalog_version"),
+        "amount_minor": row.get::<i64, _>("amount_minor"),
+        "currency": row.get::<String, _>("currency"),
+        "periodicity": row.get::<String, _>("periodicity"),
+        "status": row.get::<String, _>("status"),
+        "cancel_requested_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("cancel_requested_at").ok().flatten().map(|value| value.to_rfc3339()),
+        "cancellation_reason": row.try_get::<Option<String>, _>("cancellation_reason").ok().flatten(),
+        "cancel_effective_date": row.try_get::<Option<chrono::NaiveDate>, _>("cancel_effective_date").ok().flatten().map(|value| value.to_string()),
+        "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
+        "idempotent_replay": replay,
+    })
+}
+
+pub async fn cancel_billing_subscription(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let owner = match sqlx::query_scalar::<_, bool>(
+        "SELECT owner_user_id = $2 FROM workspaces WHERE id = $1",
+    )
+    .bind(auth.workspace_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(owner)) => owner,
+        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if !owner {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode cancelar a assinatura",
+        );
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
+        .bind(auth.workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let subscription = sqlx::query(
+        "SELECT * FROM billing_subscriptions
+         WHERE workspace_id=$1
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let subscription = match subscription {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(subscription) = subscription else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if subscription.get::<String, _>("status") == "cancelled" {
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (
+            StatusCode::OK,
+            Json(billing_subscription_json(&subscription, true)),
+        )
+            .into_response();
+    }
+    let effective = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
+        "SELECT max(period_end) FROM usage_periods
+         WHERE workspace_id=$1 AND provider_subscription_id=$2",
+    )
+    .bind(auth.workspace_id)
+    .bind(subscription.get::<String, _>("provider_subscription_id"))
+    .fetch_one(&mut *tx)
+    .await;
+    let effective = match effective {
+        Ok(value) => value,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(effective_date) = effective else {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "subscription_period_missing",
+            "assinatura sem período confirmado não pode ser cancelada",
+        );
+    };
+    let updated = sqlx::query(
+        "UPDATE billing_subscriptions
+         SET status='cancelled', cancel_requested_at=now(), cancel_requested_by_user_id=$3,
+             cancellation_reason='user_requested_test_mode', cancel_effective_date=$4, updated_at=now()
+         WHERE workspace_id=$1 AND id=$2
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(subscription.get::<Uuid, _>("id"))
+    .bind(auth.user_id)
+    .bind(effective_date)
+    .fetch_optional(&mut *tx)
+    .await;
+    let updated = match updated {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(updated) = updated else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(billing_subscription_json(&updated, false)),
+    )
+        .into_response()
+}
+
 pub async fn ensure_billing_customer(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1390,6 +1531,16 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(row) => row,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let billing_subscription = match sqlx::query(
+        "SELECT * FROM billing_subscriptions WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -1402,6 +1553,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             "history": history,
             "catalog": catalog,
             "billing_customer": billing_customer.as_ref().map(|row| billing_customer_json(row, false)),
+            "billing_subscription": billing_subscription.as_ref().map(|row| billing_subscription_json(row, false)),
             "latest_checkout": latest_checkout.as_ref().map(|row| checkout_session_json(row, false)),
             "support": {
                 "read_access_after_cancel": true,

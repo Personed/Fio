@@ -195,6 +195,8 @@ pub async fn claim_jobs(
                  last_claimed_at_unix = $5,
                  updated_at = now()
              WHERE workspace_id = $1 AND id = $2
+               AND ((state = 'pending' AND run_at_unix <= $6)
+                 OR (state = 'running' AND lease_expires_at_unix < $6))
              RETURNING lease_generation",
         )
         .bind(workspace_id)
@@ -202,13 +204,16 @@ pub async fn claim_jobs(
         .bind(worker)
         .bind(now_unix + lease_seconds)
         .bind(now_unix)
-        .fetch_one(&mut *tx)
+        .bind(now_unix)
+        .fetch_optional(&mut *tx)
         .await?;
-        claims.push(JobClaim {
-            workspace_id,
-            job_id,
-            lease_generation: generation,
-        });
+        if let Some(generation) = generation {
+            claims.push(JobClaim {
+                workspace_id,
+                job_id,
+                lease_generation: generation,
+            });
+        }
     }
     tx.commit().await?;
     Ok(claims)
@@ -277,6 +282,8 @@ pub async fn claim_jobs_for_kinds(
                  last_claimed_at_unix = $5,
                  updated_at = now()
              WHERE workspace_id = $1 AND id = $2
+               AND ((state = 'pending' AND run_at_unix <= $6)
+                 OR (state = 'running' AND lease_expires_at_unix < $6))
              RETURNING lease_generation",
         )
         .bind(workspace_id)
@@ -284,13 +291,16 @@ pub async fn claim_jobs_for_kinds(
         .bind(worker)
         .bind(now_unix + lease_seconds)
         .bind(now_unix)
-        .fetch_one(&mut *tx)
+        .bind(now_unix)
+        .fetch_optional(&mut *tx)
         .await?;
-        claims.push(JobClaim {
-            workspace_id,
-            job_id,
-            lease_generation: generation,
-        });
+        if let Some(generation) = generation {
+            claims.push(JobClaim {
+                workspace_id,
+                job_id,
+                lease_generation: generation,
+            });
+        }
     }
     tx.commit().await?;
     Ok(claims)
@@ -484,19 +494,23 @@ pub async fn claim_outbox(
                  attempts = attempts + 1,
                  updated_at = now()
              WHERE workspace_id = $1 AND id = $2
+               AND state = 'pending' AND run_at_unix <= $5
              RETURNING lease_generation",
         )
         .bind(workspace_id)
         .bind(outbox_id)
         .bind(worker)
         .bind(now_unix + lease_seconds)
-        .fetch_one(&mut *tx)
+        .bind(now_unix)
+        .fetch_optional(&mut *tx)
         .await?;
-        claims.push(OutboxClaim {
-            workspace_id,
-            outbox_id,
-            lease_generation: generation,
-        });
+        if let Some(generation) = generation {
+            claims.push(OutboxClaim {
+                workspace_id,
+                outbox_id,
+                lease_generation: generation,
+            });
+        }
     }
     tx.commit().await?;
     Ok(claims)

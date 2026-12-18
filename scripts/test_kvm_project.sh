@@ -35,8 +35,8 @@ project_pid=$!
 wait "$agent_pid"
 wait "$project_pid"
 
-for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied runtime runtime-browser runtime-sequence sequence timeout cpu memory disk network fork tamper; do
-  sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
+for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied runtime runtime-browser runtime-sequence v29 sequence timeout cpu memory disk network fork tamper; do
+  sudo rm -rf "$work" "$outdir/$mode-artifacts" 2>/dev/null || rm -rf "$work" "$outdir/$mode-artifacts"
   run_as_root FIO_ARTIFACT_EXPORT_DIR="$outdir/$mode-artifacts" FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
 done
 
@@ -129,6 +129,14 @@ videos=[item for item in browser['artifact_files'] if item['path']=='video.webm'
 assert len(videos)==1
 assert videos[0]['size_bytes']>1000
 assert browser['destroyed_at_epoch_seconds']>0
+v29=load('v29.json')
+assert v29['result']['exit_code']==51
+assert v29['result']['stdout']=='v29-ok\n'
+assert v29['result']['artifact_count']==12
+assert len([item for item in v29['artifact_files'] if item['path'].endswith('.webm')])==2
+assert all(item['size_bytes']>1000 for item in v29['artifact_files'] if item['path'].endswith('.webm'))
+assert len([item for item in v29['artifact_files'] if item['path'].endswith('.png')])==8
+assert v29['destroyed_at_epoch_seconds']>0
 sequence=load('sequence.json')
 assert sequence['distinct_microvms'] is True
 assert sequence['first']['microvm_id']!=sequence['second']['microvm_id']
@@ -181,6 +189,8 @@ print(json.dumps({
   'runtime_browser_exit': browser['result']['exit_code'],
   'runtime_browser_video_bytes': videos[0]['size_bytes'],
   'runtime_workdisk_reset': runtime_sequence['first']['result']['exit_code']==48 and runtime_sequence['second']['result']['exit_code']==48,
+  'v29_exit': v29['result']['exit_code'],
+  'v29_artifact_count': v29['result']['artifact_count'],
   'agent_project_concurrent_distinct': True,
   'sequence_distinct_microvms': sequence['distinct_microvms'],
   'timeout_destroyed': timeout['result']['timed_out'] and bool(timeout['destroyed_at_epoch_seconds']),

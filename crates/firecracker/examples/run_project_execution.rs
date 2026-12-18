@@ -110,7 +110,7 @@ async fn run_probe(
     operation_key: String,
     digest_override: Option<String>,
 ) -> Result<fio_firecracker::project::ProjectRunOutput, Box<dyn std::error::Error>> {
-    let runtime_script = probe.starts_with("runtime_");
+    let runtime_script = probe.starts_with("runtime_") || probe == "v29_offline";
     let (kernel, default_rootfs) = paths();
     let rootfs = if runtime_script {
         PathBuf::from(
@@ -157,8 +157,9 @@ async fn run_probe(
         work.limits.disk_mib = 128;
         work.limits.process_limit = 128;
         work.limits.max_runtime_ms = 25_000;
+        work.limits.inactivity_timeout_ms = 20_000;
         work.limits.max_output_bytes = 4 * 1024 * 1024;
-        work.output.max_artifacts = 12;
+        work.output.max_artifacts = if probe == "v29_offline" { 20 } else { 12 };
         work.output.max_total_bytes = 4 * 1024 * 1024;
     }
     if probe == "artifact_denied" {
@@ -263,6 +264,93 @@ fn validate_runtime_output(
             return Err("vídeo não é WebM válido".into());
         }
     }
+    if probe == "v29_offline" {
+        if output.result.exit_code != Some(51) || output.result.stdout != "v29-ok\n" {
+            return Err("sonda V29 não concluiu com o código/saída contratados".into());
+        }
+        let assertions_file = output
+            .artifact_files
+            .iter()
+            .find(|file| file.path == "assertions.json")
+            .ok_or("assertions V29 ausentes")?;
+        let assertions: serde_json::Value = serde_json::from_slice(&assertions_file.bytes)?;
+        if assertions
+            .get("classification")
+            .and_then(serde_json::Value::as_str)
+            != Some("functional_pass")
+            || assertions
+                .get("state_reset_between_base_candidate")
+                .and_then(serde_json::Value::as_bool)
+                != Some(true)
+            || assertions
+                .get("video_validation")
+                .and_then(|validation| validation.get("invalid_video_evidence"))
+                .and_then(serde_json::Value::as_bool)
+                != Some(false)
+        {
+            return Err("classificação funcional ou restauração inicial V29 não passou".into());
+        }
+        for key in ["C1", "C2", "C3", "C4"] {
+            let criterion = assertions
+                .get("criteria")
+                .and_then(|criteria| criteria.get(key))
+                .ok_or_else(|| format!("critério V29 ausente: {key}"))?;
+            if criterion
+                .get("candidate_passed")
+                .and_then(serde_json::Value::as_bool)
+                != Some(true)
+                || criterion
+                    .get("negative_detected")
+                    .and_then(serde_json::Value::as_bool)
+                    != Some(true)
+                || criterion
+                    .get("proof_status")
+                    .and_then(serde_json::Value::as_str)
+                    != Some("proof_present")
+                || criterion
+                    .get("negative_result")
+                    .and_then(serde_json::Value::as_str)
+                    != Some("functional_failure_detected")
+            {
+                return Err(format!("critério V29 sem prova positiva/negativa: {key}").into());
+            }
+        }
+        for key in ["base", "candidate"] {
+            let digest = assertions
+                .get("manifests")
+                .and_then(|manifests| manifests.get(key))
+                .and_then(|manifest| manifest.get("manifest_digest"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("manifesto V29 ausente: {key}"))?;
+            if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(format!("digest do manifesto V29 inválido: {key}").into());
+            }
+        }
+        let videos = output
+            .artifact_files
+            .iter()
+            .filter(|file| file.path.ends_with(".webm"))
+            .collect::<Vec<_>>();
+        if videos.len() < 2
+            || videos
+                .iter()
+                .any(|file| !file.bytes.starts_with(b"\x1a\x45\xdf\xa3") || file.bytes.len() < 1000)
+        {
+            return Err("vídeos V29 ausentes ou inválidos".into());
+        }
+        let screenshots = output
+            .artifact_files
+            .iter()
+            .filter(|file| file.path.ends_with(".png"))
+            .collect::<Vec<_>>();
+        if screenshots.len() < 8
+            || screenshots
+                .iter()
+                .any(|file| !file.bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+        {
+            return Err("screenshots V29 ausentes ou inválidos".into());
+        }
+    }
     Ok(())
 }
 
@@ -273,7 +361,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match mode.as_str() {
         "success" | "large" | "args" | "package" | "package-bad" | "package-link"
         | "package-checksum" | "artifact" | "artifact-link" | "artifact-denied" | "runtime"
-        | "runtime-browser" | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
+        | "runtime-browser" | "v29" | "timeout" | "cpu" | "memory" | "disk" | "network"
+        | "fork" => {
             let (probe, wall, cpu_seconds) = match mode.as_str() {
                 "large" => ("large_success", Duration::from_secs(2), 5),
                 "args" => ("args_echo", Duration::from_secs(2), 5),
@@ -286,6 +375,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "artifact-denied" => ("artifact_denied", Duration::from_secs(2), 5),
                 "runtime" => ("runtime_success", Duration::from_secs(5), 10),
                 "runtime-browser" => ("runtime_browser", Duration::from_secs(15), 20),
+                "v29" => ("v29_offline", Duration::from_secs(25), 20),
                 "timeout" => ("loop", Duration::from_millis(500), 5),
                 "cpu" => ("loop", Duration::from_secs(5), 1),
                 "fork" => ("fork_saturation", Duration::from_millis(700), 5),
@@ -303,9 +393,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None,
             )
             .await?;
-            validate_runtime_output(probe, &output)?;
             export_artifacts(&output)?;
             println!("{}", serde_json::to_string_pretty(&output)?);
+            validate_runtime_output(probe, &output)?;
         }
         "runtime-sequence" => {
             let first = run_probe(

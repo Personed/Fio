@@ -535,3 +535,22 @@ const { chromium } = require('playwright-core');
 });
 ''')
 PY
+
+python3 - <<'PYTAR'
+import io
+import tarfile
+from pathlib import Path
+out = Path('ops/probes')
+out.mkdir(parents=True, exist_ok=True)
+data = Path('scripts/fixtures/v29_offline.js').read_bytes()
+with tarfile.open(out / 'v29_offline.tar', 'w', format=tarfile.USTAR_FORMAT) as tar:
+    info = tarfile.TarInfo('test.js')
+    info.size = len(data)
+    info.mode = 0o644
+    info.mtime = 0
+    info.uid = 65534
+    info.gid = 65534
+    info.uname = ''
+    info.gname = ''
+    tar.addfile(info, io.BytesIO(data))
+PYTAR

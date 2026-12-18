@@ -335,6 +335,12 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/account/billing-subscription/cancel": {
                 "post": { "summary": "Cancela renovação da assinatura de teste com auditoria, preservando períodos pagos até o fim", "responses": { "200": { "description": "Cancelamento registrado ou repetido" }, "403": { "description": "Somente dono" }, "404": { "description": "Assinatura inexistente" }, "409": { "description": "Período inexistente" } } }
             },
+            "/v1/account/billing-subscription/plan-change": {
+                "post": { "summary": "Agenda upgrade/downgrade de teste para o próximo ciclo sem prorrateio", "responses": { "201": { "description": "Mudança agendada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Mudança, seleção ou assinatura indisponível" } } }
+            },
+            "/v1/account/billing-subscription/plan-change/cancel": {
+                "post": { "summary": "Cancela mudança de plano agendada antes da renovação", "responses": { "200": { "description": "Mudança cancelada ou nenhuma agendada" }, "403": { "description": "Somente dono" } } }
+            },
             "/v1/account/billing-portal-session": {
                 "post": { "summary": "Cria sessão curta de portal de cobrança em modo teste vinculada ao cliente do espaço", "responses": { "201": { "description": "Portal criado" }, "403": { "description": "Somente dono" }, "404": { "description": "Cliente de cobrança inexistente" } } }
             },
@@ -586,6 +592,14 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/account/billing-subscription/cancel",
             post(subscriptions::cancel_billing_subscription),
+        )
+        .route(
+            "/v1/account/billing-subscription/plan-change",
+            post(subscriptions::create_billing_plan_change),
+        )
+        .route(
+            "/v1/account/billing-subscription/plan-change/cancel",
+            post(subscriptions::cancel_billing_plan_change),
         )
         .route(
             "/v1/account/billing-portal-session",

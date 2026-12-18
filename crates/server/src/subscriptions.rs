@@ -81,6 +81,12 @@ pub struct CreateCheckoutSessionRequest {
     pub plan_key: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CreatePlanChangeRequest {
+    pub idempotency_key: String,
+    pub plan_key: String,
+}
+
 #[derive(Debug, Deserialize, serde::Serialize)]
 pub struct BillingTestEvent {
     pub schema: String,
@@ -559,7 +565,7 @@ pub async fn create_checkout_session(
             return invitation_error(
                 StatusCode::CONFLICT,
                 "checkout_existing_subscription",
-                "já há assinatura vigente; alteração de plano ainda não está disponível",
+                "já há assinatura vigente; use a mudança programada de plano em vez de novo checkout",
             );
         }
         Ok(false) => {}
@@ -1073,6 +1079,38 @@ pub async fn billing_test_webhook(
     let Some(subscription) = subscription else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let scheduled_plan_change = match scheduled_plan_change_for_period(
+        &mut tx,
+        workspace_id,
+        subscription_id,
+        renewal_period_start,
+    )
+    .await
+    {
+        Ok(change) => change,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if scheduled_plan_change.is_some() {
+        for lock in ["integration-plan", "project-plan"] {
+            if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+                .bind(workspace_id.to_string())
+                .bind(lock)
+                .execute(&mut *tx)
+                .await
+                .is_err()
+            {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
+    }
+    let expected_amount_minor = scheduled_plan_change
+        .as_ref()
+        .map(|change| change.get::<i64, _>("to_amount_minor"))
+        .unwrap_or_else(|| subscription.get::<i64, _>("amount_minor"));
+    let expected_currency = scheduled_plan_change
+        .as_ref()
+        .map(|change| change.get::<String, _>("currency"))
+        .unwrap_or_else(|| subscription.get::<String, _>("currency"));
     if payload.event_type == "subscription.payment_failed" {
         let subscription_status = subscription.get::<String, _>("status");
         if event_replay {
@@ -1136,9 +1174,7 @@ pub async fn billing_test_webhook(
                 "assinatura cancelada não pode registrar falha de pagamento",
             );
         }
-        if payload.amount_minor != subscription.get::<i64, _>("amount_minor")
-            || payload.currency != subscription.get::<String, _>("currency")
-        {
+        if payload.amount_minor != expected_amount_minor || payload.currency != expected_currency {
             fail_billing_event(tx, workspace_id, event_row_id, "payment_amount_mismatch").await;
             return invitation_error(
                 StatusCode::CONFLICT,
@@ -1258,9 +1294,7 @@ pub async fn billing_test_webhook(
             "assinatura não está ativa para renovação",
         );
     }
-    if payload.amount_minor != subscription.get::<i64, _>("amount_minor")
-        || payload.currency != subscription.get::<String, _>("currency")
-    {
+    if payload.amount_minor != expected_amount_minor || payload.currency != expected_currency {
         fail_billing_event(tx, workspace_id, event_row_id, "renewal_amount_mismatch").await;
         return invitation_error(
             StatusCode::CONFLICT,
@@ -1320,12 +1354,72 @@ pub async fn billing_test_webhook(
                 "renovação não é contígua ao período atual da assinatura",
             );
         }
+        let period_plan_key = scheduled_plan_change
+            .as_ref()
+            .map(|change| change.get::<String, _>("to_plan_key"))
+            .unwrap_or_else(|| subscription.get::<String, _>("plan_key"));
+        let period_catalog_version = scheduled_plan_change
+            .as_ref()
+            .map(|change| change.get::<i32, _>("to_catalog_version"))
+            .unwrap_or_else(|| subscription.get::<i32, _>("catalog_version"));
+        let period_periodicity = scheduled_plan_change
+            .as_ref()
+            .map(|change| change.get::<String, _>("periodicity"))
+            .unwrap_or_else(|| subscription.get::<String, _>("periodicity"));
+        if let Some(change) = scheduled_plan_change.as_ref() {
+            let target_catalog = sqlx::query(
+                "SELECT active_projects, integration_units FROM plan_catalog_versions
+                 WHERE plan_key=$1 AND version=$2",
+            )
+            .bind(change.get::<String, _>("to_plan_key"))
+            .bind(change.get::<i32, _>("to_catalog_version"))
+            .fetch_optional(&mut *tx)
+            .await;
+            let target_catalog = match target_catalog {
+                Ok(Some(row)) => row,
+                _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let included_projects = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM projects WHERE workspace_id=$1 AND status='active' AND plan_state='included'",
+            )
+            .bind(workspace_id)
+            .fetch_one(&mut *tx)
+            .await;
+            let included_integrations = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM installations WHERE workspace_id=$1 AND status='active' AND plan_state='included'",
+            )
+            .bind(workspace_id)
+            .fetch_one(&mut *tx)
+            .await;
+            let (Ok(included_projects), Ok(included_integrations)) =
+                (included_projects, included_integrations)
+            else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            if included_projects > i64::from(target_catalog.get::<i32, _>("active_projects"))
+                || included_integrations
+                    > i64::from(target_catalog.get::<i32, _>("integration_units"))
+            {
+                fail_billing_event(
+                    tx,
+                    workspace_id,
+                    event_row_id,
+                    "plan_change_selection_required",
+                )
+                .await;
+                return invitation_error(
+                    StatusCode::CONFLICT,
+                    "plan_change_selection_required",
+                    "o downgrade exige seleção explícita de projetos/integrações antes da renovação",
+                );
+            }
+        }
         let catalog = sqlx::query(
             "SELECT included_units, currency FROM plan_catalog_versions
              WHERE plan_key=$1 AND version=$2",
         )
-        .bind(subscription.get::<String, _>("plan_key"))
-        .bind(subscription.get::<i32, _>("catalog_version"))
+        .bind(&period_plan_key)
+        .bind(period_catalog_version)
         .fetch_optional(&mut *tx)
         .await;
         let catalog = match catalog {
@@ -1335,6 +1429,42 @@ pub async fn billing_test_webhook(
         let Some(catalog) = catalog else {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
+        if let Some(change) = scheduled_plan_change.as_ref() {
+            let applied = sqlx::query(
+                "UPDATE billing_subscription_plan_changes
+                 SET status='applied', applied_at=now(), updated_at=now()
+                 WHERE workspace_id=$1 AND id=$2 AND status='scheduled'",
+            )
+            .bind(workspace_id)
+            .bind(change.get::<Uuid, _>("id"))
+            .execute(&mut *tx)
+            .await;
+            match applied {
+                Ok(result) if result.rows_affected() == 1 => {}
+                Ok(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+            let updated_subscription = sqlx::query(
+                "UPDATE billing_subscriptions
+                 SET plan_key=$3, catalog_version=$4, amount_minor=$5, currency=$6,
+                     periodicity=$7, updated_at=now()
+                 WHERE workspace_id=$1 AND id=$2",
+            )
+            .bind(workspace_id)
+            .bind(subscription_id)
+            .bind(change.get::<String, _>("to_plan_key"))
+            .bind(change.get::<i32, _>("to_catalog_version"))
+            .bind(change.get::<i64, _>("to_amount_minor"))
+            .bind(change.get::<String, _>("currency"))
+            .bind(change.get::<String, _>("periodicity"))
+            .execute(&mut *tx)
+            .await;
+            match updated_subscription {
+                Ok(result) if result.rows_affected() == 1 => {}
+                Ok(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
         let inserted = sqlx::query(
             "INSERT INTO usage_periods
              (workspace_id, period_start, period_end, limit_amount, currency, plan_key, catalog_version, provider_subscription_id, access_state)
@@ -1347,9 +1477,9 @@ pub async fn billing_test_webhook(
         .bind(renewal_period_start)
         .bind(catalog.get::<i64, _>("included_units"))
         .bind(catalog.get::<String, _>("currency"))
-        .bind(subscription.get::<String, _>("plan_key"))
-        .bind(subscription.get::<i32, _>("catalog_version"))
-        .bind(subscription.get::<String, _>("periodicity"))
+        .bind(&period_plan_key)
+        .bind(period_catalog_version)
+        .bind(&period_periodicity)
         .bind(provider_subscription_id)
         .fetch_one(&mut *tx)
         .await;
@@ -1392,6 +1522,7 @@ pub async fn billing_test_webhook(
             "period_end": period_end,
             "event_replay": event_replay,
             "subscription_replay": subscription_replay,
+            "plan_change_applied": scheduled_plan_change.is_some() && !subscription_replay,
         })),
     )
         .into_response()
@@ -1421,6 +1552,384 @@ enum CancelSubscriptionError {
     NotFound,
     PeriodMissing,
     Database,
+}
+
+fn billing_plan_change_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-billing-plan-change-v1",
+        "id": row.get::<Uuid, _>("id"),
+        "billing_subscription_id": row.get::<Uuid, _>("billing_subscription_id"),
+        "from_plan_key": row.get::<String, _>("from_plan_key"),
+        "from_catalog_version": row.get::<i32, _>("from_catalog_version"),
+        "to_plan_key": row.get::<String, _>("to_plan_key"),
+        "to_catalog_version": row.get::<i32, _>("to_catalog_version"),
+        "from_amount_minor": row.get::<i64, _>("from_amount_minor"),
+        "to_amount_minor": row.get::<i64, _>("to_amount_minor"),
+        "currency": row.get::<String, _>("currency"),
+        "periodicity": row.get::<String, _>("periodicity"),
+        "effective_period_start": row.get::<chrono::NaiveDate, _>("effective_period_start"),
+        "status": row.get::<String, _>("status"),
+        "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+        "cancelled_at": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("cancelled_at"),
+        "applied_at": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("applied_at"),
+        "idempotent_replay": replay,
+    })
+}
+
+async fn scheduled_plan_change_for_period(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    subscription_id: Uuid,
+    period_start: chrono::NaiveDate,
+) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
+    sqlx::query(
+        "SELECT * FROM billing_subscription_plan_changes
+         WHERE workspace_id=$1 AND billing_subscription_id=$2
+           AND effective_period_start=$3 AND status='scheduled'
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(subscription_id)
+    .bind(period_start)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+async fn create_plan_change_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    idempotency_key: &str,
+    plan_key: &str,
+) -> Result<(sqlx::postgres::PgRow, bool), Response> {
+    let existing_key = sqlx::query(
+        "SELECT * FROM billing_subscription_plan_changes WHERE workspace_id=$1 AND idempotency_key=$2",
+    )
+    .bind(workspace_id)
+    .bind(idempotency_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    if let Some(existing) = existing_key {
+        if existing.get::<String, _>("to_plan_key") != plan_key {
+            return Err(invitation_error(
+                StatusCode::CONFLICT,
+                "idempotency_conflict",
+                "a chave idempotente já foi usada para outra mudança de plano",
+            ));
+        }
+        return Ok((existing, true));
+    }
+    let subscription = sqlx::query(
+        "SELECT * FROM billing_subscriptions WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let Some(subscription) = subscription else {
+        return Err(invitation_error(
+            StatusCode::CONFLICT,
+            "billing_subscription_required",
+            "não há assinatura de teste para alterar",
+        ));
+    };
+    if subscription.get::<String, _>("status") != "active" {
+        return Err(invitation_error(
+            StatusCode::CONFLICT,
+            "plan_change_requires_active_subscription",
+            "somente assinatura ativa pode agendar mudança de plano",
+        ));
+    }
+    let scheduled = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM billing_subscription_plan_changes
+           WHERE workspace_id=$1 AND billing_subscription_id=$2 AND status='scheduled'
+        )",
+    )
+    .bind(workspace_id)
+    .bind(subscription.get::<Uuid, _>("id"))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    if scheduled {
+        return Err(invitation_error(
+            StatusCode::CONFLICT,
+            "plan_change_already_scheduled",
+            "já existe uma mudança de plano agendada; cancele-a antes de criar outra",
+        ));
+    }
+    if !matches!(plan_key, "solo" | "pro") {
+        return Err(invitation_error(
+            StatusCode::BAD_REQUEST,
+            "plan_not_recurring",
+            "mudança comercial em modo teste aceita somente Solo ou Pro",
+        ));
+    }
+    if plan_key == subscription.get::<String, _>("plan_key") {
+        return Err(invitation_error(
+            StatusCode::CONFLICT,
+            "plan_change_same_plan",
+            "a mudança precisa usar plano diverso do plano atual",
+        ));
+    }
+    let catalog = sqlx::query(
+        "SELECT catalog.version, catalog.currency, catalog.periodicity, catalog.active_projects,
+                catalog.integration_units, price.amount_minor, price.currency AS price_currency
+         FROM plan_catalog_versions catalog
+         JOIN billing_test_prices price ON price.provider_price_id = catalog.provider_price_id AND price.active
+         WHERE catalog.plan_key=$1 AND catalog.lifecycle_status='active'
+         ORDER BY catalog.version DESC LIMIT 1",
+    )
+    .bind(plan_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let Some(catalog) = catalog else {
+        return Err(invitation_error(
+            StatusCode::CONFLICT,
+            "checkout_price_unavailable",
+            "preço de teste indisponível para o plano de destino",
+        ));
+    };
+    if catalog.get::<String, _>("currency") != catalog.get::<String, _>("price_currency")
+        || catalog.get::<String, _>("currency") != subscription.get::<String, _>("currency")
+    {
+        return Err(invitation_error(
+            StatusCode::CONFLICT,
+            "currency_mismatch",
+            "moeda do plano de destino diverge da assinatura",
+        ));
+    }
+    let effective = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
+        "SELECT max(period_end) FROM usage_periods
+         WHERE workspace_id=$1 AND provider_subscription_id=$2",
+    )
+    .bind(workspace_id)
+    .bind(subscription.get::<String, _>("provider_subscription_id"))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let Some(effective_period_start) = effective else {
+        return Err(invitation_error(
+            StatusCode::CONFLICT,
+            "subscription_period_missing",
+            "assinatura sem período confirmado não pode agendar mudança",
+        ));
+    };
+    let included_projects = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM projects WHERE workspace_id=$1 AND status='active' AND plan_state='included'",
+    )
+    .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let included_integrations = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM installations WHERE workspace_id=$1 AND status='active' AND plan_state='included'",
+    )
+    .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    if included_projects > i64::from(catalog.get::<i32, _>("active_projects"))
+        || included_integrations > i64::from(catalog.get::<i32, _>("integration_units"))
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "plan_change_requires_selection",
+                "message": "reduza explicitamente projetos/integrações incluídos antes de agendar o downgrade",
+                "included_projects": included_projects,
+                "target_active_projects": catalog.get::<i32, _>("active_projects"),
+                "included_integrations": included_integrations,
+                "target_integration_units": catalog.get::<i32, _>("integration_units"),
+            })),
+        )
+            .into_response());
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO billing_subscription_plan_changes (
+           workspace_id,id,billing_subscription_id,billing_customer_id,provider,provider_subscription_id,
+           idempotency_key,from_plan_key,from_catalog_version,to_plan_key,to_catalog_version,
+           from_amount_minor,to_amount_minor,currency,periodicity,effective_period_start,status,requested_by_user_id
+         ) VALUES ($1,$2,$3,$4,'test-local',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'scheduled',$16)
+         RETURNING *",
+    )
+    .bind(workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(subscription.get::<Uuid, _>("id"))
+    .bind(subscription.get::<Uuid, _>("billing_customer_id"))
+    .bind(subscription.get::<String, _>("provider_subscription_id"))
+    .bind(idempotency_key)
+    .bind(subscription.get::<String, _>("plan_key"))
+    .bind(subscription.get::<i32, _>("catalog_version"))
+    .bind(plan_key)
+    .bind(catalog.get::<i32, _>("version"))
+    .bind(subscription.get::<i64, _>("amount_minor"))
+    .bind(catalog.get::<i64, _>("amount_minor"))
+    .bind(catalog.get::<String, _>("currency"))
+    .bind(catalog.get::<String, _>("periodicity"))
+    .bind(effective_period_start)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let Some(inserted) = inserted else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    };
+    Ok((inserted, false))
+}
+
+pub async fn create_billing_plan_change(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreatePlanChangeRequest>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let key = request.idempotency_key.trim();
+    let plan_key = request.plan_key.trim().to_ascii_lowercase();
+    let safe_key = key
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'));
+    if key.is_empty() || key.len() > 120 || !safe_key {
+        return invitation_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_idempotency_key",
+            "chave idempotente curta e segura é obrigatória",
+        );
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !matches!(
+        require_billing_owner(&mut tx, auth.workspace_id, auth.user_id).await,
+        Ok(true)
+    ) {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode agendar mudança de plano",
+        );
+    }
+    for lock in ["commercial-period", "integration-plan", "project-plan"] {
+        if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+            .bind(auth.workspace_id.to_string())
+            .bind(lock)
+            .execute(&mut *tx)
+            .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    let result =
+        create_plan_change_tx(&mut tx, auth.workspace_id, auth.user_id, key, &plan_key).await;
+    let (change, replay) = match result {
+        Ok(result) => result,
+        Err(response) => return response,
+    };
+    let body = billing_plan_change_json(&change, replay);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        if replay {
+            StatusCode::OK
+        } else {
+            StatusCode::CREATED
+        },
+        Json(body),
+    )
+        .into_response()
+}
+
+pub async fn cancel_billing_plan_change(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !matches!(
+        require_billing_owner(&mut tx, auth.workspace_id, auth.user_id).await,
+        Ok(true)
+    ) {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode cancelar mudança de plano",
+        );
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
+        .bind(auth.workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let updated = sqlx::query(
+        "UPDATE billing_subscription_plan_changes
+         SET status='cancelled', cancelled_at=now(), cancelled_by_user_id=$2,
+             cancel_reason='user_requested_test_mode', updated_at=now()
+         WHERE workspace_id=$1 AND status='scheduled'
+           AND billing_subscription_id=(SELECT id FROM billing_subscriptions WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 1)
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let updated = match updated {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if let Some(change) = updated {
+        let body = billing_plan_change_json(&change, false);
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (StatusCode::OK, Json(body)).into_response();
+    }
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "schema": "fio-billing-plan-change-cancel-v1",
+            "status": "none_scheduled",
+            "idempotent_replay": true,
+        })),
+    )
+        .into_response()
 }
 
 async fn cancel_subscription_row(
@@ -1476,6 +1985,21 @@ async fn cancel_subscription_row(
     let Some(updated) = updated else {
         return Err(CancelSubscriptionError::Database);
     };
+    if sqlx::query(
+        "UPDATE billing_subscription_plan_changes
+         SET status='cancelled', cancelled_at=now(), cancelled_by_user_id=$3,
+             cancel_reason='subscription_cancelled_test_mode', updated_at=now()
+         WHERE workspace_id=$1 AND billing_subscription_id=$2 AND status='scheduled'",
+    )
+    .bind(workspace_id)
+    .bind(updated.get::<Uuid, _>("id"))
+    .bind(requested_by_user_id)
+    .execute(&mut **tx)
+    .await
+    .is_err()
+    {
+        return Err(CancelSubscriptionError::Database);
+    }
     Ok((updated, false))
 }
 
@@ -2163,6 +2687,19 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(row) => row,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let latest_plan_change = match sqlx::query(
+        "SELECT * FROM billing_subscription_plan_changes
+         WHERE workspace_id = $1
+         ORDER BY CASE status WHEN 'scheduled' THEN 0 WHEN 'applied' THEN 1 ELSE 2 END, created_at DESC
+         LIMIT 1",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -2176,6 +2713,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             "catalog": catalog,
             "billing_customer": billing_customer.as_ref().map(|row| billing_customer_json(row, false)),
             "billing_subscription": billing_subscription.as_ref().map(|row| billing_subscription_json(row, false)),
+            "latest_plan_change": latest_plan_change.as_ref().map(|row| billing_plan_change_json(row, false)),
             "latest_checkout": latest_checkout.as_ref().map(|row| checkout_session_json(row, false)),
             "support": {
                 "read_access_after_cancel": true,

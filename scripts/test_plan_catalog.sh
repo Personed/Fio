@@ -364,6 +364,111 @@ assert portal_read['subscription']['amount_minor']==9900 and portal_read['subscr
 assert len(portal_read['periods'])==1,portal_read
 status,checkout_portal_read=portal_public_get(checkout_portal_token)
 assert status==200 and checkout_portal_read['subscription']['amount_minor']==2900 and checkout_portal_read['subscription']['status']=='active',(status,checkout_portal_read)
+# Mudança programada Solo→Pro: preço do servidor, idempotência, sem prorrateio e aplicação somente na renovação confirmada.
+upgrade_effective=renewal_completed['period_end']
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    upgrade_creation=list(pool.map(lambda _: checkout_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'upgrade-pro-teste','plan_key':'pro'}),range(2)))
+upgrade_creation_statuses=sorted(item[0] for item in upgrade_creation)
+assert upgrade_creation_statuses==[200,201],upgrade_creation
+upgrade_created=next(item[1] for item in upgrade_creation if item[0]==201)
+upgrade_replayed=next(item[1] for item in upgrade_creation if item[0]==200)
+assert upgrade_created['id']==upgrade_replayed['id'] and upgrade_created['idempotent_replay'] is False and upgrade_replayed['idempotent_replay'] is True,(upgrade_created,upgrade_replayed)
+upgrade_change=upgrade_created
+assert upgrade_change['schema']=='fio-billing-plan-change-v1',upgrade_change
+upgrade_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM billing_subscription_plan_changes WHERE workspace_id='{checkout_workspace}' AND idempotency_key='upgrade-pro-teste'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert upgrade_rows.returncode==0 and upgrade_rows.stdout.strip()=='1',upgrade_rows.stdout
+assert upgrade_change['from_plan_key']=='solo' and upgrade_change['to_plan_key']=='pro',upgrade_change
+assert upgrade_change['from_amount_minor']==2900 and upgrade_change['to_amount_minor']==9900,upgrade_change
+assert upgrade_change['effective_period_start']==upgrade_effective and upgrade_change['status']=='scheduled',upgrade_change
+status,upgrade_repeat=checkout_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'upgrade-pro-teste','plan_key':'pro'})
+assert status==200 and upgrade_repeat['id']==upgrade_change['id'] and upgrade_repeat['idempotent_replay'] is True,(status,upgrade_repeat)
+status,upgrade_key_conflict=checkout_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'upgrade-pro-teste','plan_key':'solo'})
+assert status==409 and upgrade_key_conflict.get('error')=='idempotency_conflict',(status,upgrade_key_conflict)
+status,upgrade_busy=checkout_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'upgrade-segundo','plan_key':'solo'})
+assert status==409 and upgrade_busy.get('error')=='plan_change_already_scheduled',(status,upgrade_busy)
+plan_change_no_csrf=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+plan_change_no_csrf.request('POST','/v1/account/billing-subscription/plan-change',body=json.dumps({'idempotency_key':'sem-csrf','plan_key':'pro'}),headers={'content-type':'application/json','cookie':checkout_cookies})
+plan_change_no_csrf_response=plan_change_no_csrf.getresponse(); plan_change_no_csrf_response.read(); plan_change_no_csrf.close()
+assert plan_change_no_csrf_response.status==403,plan_change_no_csrf_response.status
+upgrade_mutation=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscription_plan_changes SET to_amount_minor=1 WHERE workspace_id='{checkout_workspace}' AND id='{upgrade_change['id']}'; COMMIT;",check=False)
+assert upgrade_mutation.returncode!=0 and 'imut' in upgrade_mutation.stderr,upgrade_mutation.stderr
+upgrade_delete=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); DELETE FROM billing_subscription_plan_changes WHERE workspace_id='{checkout_workspace}' AND id='{upgrade_change['id']}'; COMMIT;",check=False)
+assert upgrade_delete.returncode!=0,upgrade_delete.stderr
+raw_upgrade_old,upgrade_old_signature=renewal_event('evt-renewal-upgrade-valor-antigo',provider_subscription_id,upgrade_effective,amount=2900)
+status,upgrade_old_amount=webhook_post(raw_upgrade_old,upgrade_old_signature)
+assert status==409 and upgrade_old_amount.get('error')=='renewal_amount_mismatch',(status,upgrade_old_amount)
+upgrade_period_before=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}' AND period_start='{upgrade_effective}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert upgrade_period_before.returncode==0 and upgrade_period_before.stdout.strip()=='0',upgrade_period_before.stdout
+raw_upgrade_failure,upgrade_failure_signature=payment_failure_event('evt-payment-failure-upgrade-pro',provider_subscription_id,upgrade_effective,amount=9900)
+status,upgrade_payment_failed=webhook_post(raw_upgrade_failure,upgrade_failure_signature)
+assert status==200 and upgrade_payment_failed['subscription_status']=='past_due' and upgrade_payment_failed['state_changed'] is True,(status,upgrade_payment_failed)
+upgrade_failure_period_count=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}' AND period_start='{upgrade_effective}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert upgrade_failure_period_count.returncode==0 and upgrade_failure_period_count.stdout.strip()=='0',upgrade_failure_period_count.stdout
+upgrade_change_still_scheduled=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM billing_subscription_plan_changes WHERE workspace_id='{checkout_workspace}' AND id='{upgrade_change['id']}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert upgrade_change_still_scheduled.returncode==0 and upgrade_change_still_scheduled.stdout.strip()=='scheduled',upgrade_change_still_scheduled.stdout
+raw_upgrade,upgrade_signature=renewal_event('evt-renewal-upgrade-pro',provider_subscription_id,upgrade_effective,amount=9900)
+status,upgrade_renewal=webhook_post(raw_upgrade,upgrade_signature)
+assert status==200 and upgrade_renewal['plan_change_applied'] is True,(status,upgrade_renewal)
+assert upgrade_renewal['subscription_replay'] is False and upgrade_renewal['period_start']==upgrade_effective,upgrade_renewal
+status,upgrade_renewal_repeat=webhook_post(raw_upgrade,upgrade_signature)
+assert status==200 and upgrade_renewal_repeat['event_replay'] is True and upgrade_renewal_repeat['subscription_replay'] is True,(status,upgrade_renewal_repeat)
+upgrade_subscription_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || amount_minor::text || ':' || status FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert upgrade_subscription_row.returncode==0 and upgrade_subscription_row.stdout.strip()=='pro:9900:active',upgrade_subscription_row.stdout
+upgrade_period_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || limit_amount::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' AND period_start='{upgrade_effective}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert upgrade_period_row.returncode==0 and upgrade_period_row.stdout.strip()=='pro:1200',upgrade_period_row.stdout
+upgrade_change_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status || ':' || (applied_at IS NOT NULL)::text FROM billing_subscription_plan_changes WHERE workspace_id='{checkout_workspace}' AND id='{upgrade_change['id']}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert upgrade_change_row.returncode==0 and upgrade_change_row.stdout.strip()=='applied:true',upgrade_change_row.stdout
+upgrade_terminal_mutation=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscription_plan_changes SET applied_at=now() + interval '1 hour' WHERE workspace_id='{checkout_workspace}' AND id='{upgrade_change['id']}'; COMMIT;",check=False)
+assert upgrade_terminal_mutation.returncode!=0,upgrade_terminal_mutation.stderr
+# Downgrade com excedentes não escolhe nada automaticamente: exige seleção explícita e usa o teto futuro imediatamente.
+downgrade_fixture_sql=f"""INSERT INTO installations (workspace_id,id,provider,external_id,status,account_login,permissions,access_state,plan_state) VALUES ('{checkout_workspace}','11111111-1111-4111-8111-111111111111','github','inst-downgrade','active','octo-org','{{}}','active','included');
+INSERT INTO projects (workspace_id,id,installation_id,external_id,name,default_branch,sync_state,status,plan_state) VALUES
+('{checkout_workspace}','21111111-1111-4111-8111-111111111111','11111111-1111-4111-8111-111111111111','repo-1','octo-org/um','main','ready','active','included'),
+('{checkout_workspace}','22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','repo-2','octo-org/dois','main','ready','active','included'),
+('{checkout_workspace}','23333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111','repo-3','octo-org/tres','main','ready','active','included'),
+('{checkout_workspace}','24444444-4444-4444-8444-444444444444','11111111-1111-4111-8111-111111111111','repo-4','octo-org/quatro','main','ready','active','included');"""
+downgrade_fixture=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',downgrade_fixture_sql],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert downgrade_fixture.returncode==0,downgrade_fixture.stderr
+status,downgrade_needs_selection=checkout_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'downgrade-com-excedentes','plan_key':'solo'})
+assert status==409 and downgrade_needs_selection.get('error')=='plan_change_requires_selection',(status,downgrade_needs_selection)
+assert downgrade_needs_selection.get('included_projects')==4 and downgrade_needs_selection.get('target_active_projects')==3,downgrade_needs_selection
+remove_excess=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',"UPDATE projects SET plan_state='plan_limited' WHERE id='24444444-4444-4444-8444-444444444444'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert remove_excess.returncode==0,remove_excess.stderr
+status,downgrade_after_selection=checkout_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'downgrade-apos-selecao','plan_key':'solo'})
+assert status==201 and downgrade_after_selection['status']=='scheduled',(status,downgrade_after_selection)
+status,future_cap_include=checkout_req('POST','/v1/projects/24444444-4444-4444-8444-444444444444/plan-selection',{'idempotency_key':'incluir-excedente-futuro','include':True,'reason':'prova de teto futuro'})
+assert status==409 and future_cap_include.get('error')=='project_plan_capacity' and future_cap_include.get('active_project_limit')==3,(status,future_cap_include)
+status,downgrade_future_cancelled=checkout_req('POST','/v1/account/billing-subscription/plan-change/cancel',{})
+assert status==200 and downgrade_future_cancelled['status']=='cancelled',(status,downgrade_future_cancelled)
+renewal_completed=upgrade_renewal
+
+# Downgrade Pro→Solo no espaço do portal: cancelamento da agenda impede aplicação; nova agenda aplica só no ciclo seguinte.
+portal_initial_end=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT period_end::text FROM usage_periods WHERE workspace_id='{portal_workspace}' AND provider_subscription_id='{portal_provider_subscription_id}' ORDER BY period_end DESC LIMIT 1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True).stdout.strip()
+assert portal_initial_end,portal_initial_end
+status,downgrade_cancelable=portal_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'downgrade-cancelavel','plan_key':'solo'})
+assert status==201 and downgrade_cancelable['effective_period_start']==portal_initial_end,(status,downgrade_cancelable)
+status,downgrade_cancelled=portal_req('POST','/v1/account/billing-subscription/plan-change/cancel',{})
+assert status==200 and downgrade_cancelled['status']=='cancelled',(status,downgrade_cancelled)
+raw_downgrade_cancelled_event,downgrade_cancelled_signature=renewal_event('evt-renewal-downgrade-cancelado',portal_provider_subscription_id,portal_initial_end,amount=2900)
+status,downgrade_cancelled_renewal=webhook_post(raw_downgrade_cancelled_event,downgrade_cancelled_signature)
+assert status==409 and downgrade_cancelled_renewal.get('error')=='renewal_amount_mismatch',(status,downgrade_cancelled_renewal)
+raw_downgrade_current,downgrade_current_signature=renewal_event('evt-renewal-downgrade-cancelado-plano-atual',portal_provider_subscription_id,portal_initial_end,amount=9900)
+status,downgrade_current_renewal=webhook_post(raw_downgrade_current,downgrade_current_signature)
+assert status==200 and downgrade_current_renewal['plan_change_applied'] is False,(status,downgrade_current_renewal)
+portal_current_period=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || limit_amount::text FROM usage_periods WHERE workspace_id='{portal_workspace}' AND period_start='{portal_initial_end}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_current_period.returncode==0 and portal_current_period.stdout.strip()=='pro:1200',portal_current_period.stdout
+portal_initial_end=downgrade_current_renewal['period_end']
+status,downgrade_change=portal_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'downgrade-solo-teste','plan_key':'solo'})
+assert status==201 and downgrade_change['to_amount_minor']==2900 and downgrade_change['status']=='scheduled',(status,downgrade_change)
+status,downgrade_repeat=portal_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'downgrade-solo-teste','plan_key':'solo'})
+assert status==200 and downgrade_repeat['idempotent_replay'] is True,(status,downgrade_repeat)
+raw_downgrade,downgrade_signature=renewal_event('evt-renewal-downgrade-solo',portal_provider_subscription_id,portal_initial_end,amount=2900)
+status,downgrade_renewal=webhook_post(raw_downgrade,downgrade_signature)
+assert status==200 and downgrade_renewal['plan_change_applied'] is True,(status,downgrade_renewal)
+portal_downgrade_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || amount_minor::text || ':' || status FROM billing_subscriptions WHERE workspace_id='{portal_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_downgrade_row.returncode==0 and portal_downgrade_row.stdout.strip()=='solo:2900:active',portal_downgrade_row.stdout
+portal_downgrade_period=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || limit_amount::text FROM usage_periods WHERE workspace_id='{portal_workspace}' AND period_start='{portal_initial_end}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_downgrade_period.returncode==0 and portal_downgrade_period.stdout.strip()=='solo:300',portal_downgrade_period.stdout
 status,portal_expired_created=portal_req('POST','/v1/account/billing-portal-session',{})
 assert status==201,(status,portal_expired_created)
 portal_expired_token=portal_expired_created['portal_path'].split('portal_token=',1)[1]
@@ -402,6 +507,8 @@ subscription_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkou
 assert subscription_update.returncode!=0 and 'imut' in subscription_update.stderr,subscription_update.stderr
 subscription_index_delete=sql(f"DELETE FROM billing_subscription_provider_index WHERE provider_subscription_id='{provider_subscription_id}'",check=False)
 assert subscription_index_delete.returncode!=0 and 'permission denied' in subscription_index_delete.stderr,subscription_index_delete.stderr
+status,downgrade_before_cancel=checkout_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'downgrade-antes-cancelamento','plan_key':'solo'})
+assert status==201 and downgrade_before_cancel['effective_period_start']==renewal_completed['period_end'],(status,downgrade_before_cancel)
 status,cancelled_subscription=checkout_req('POST','/v1/account/billing-subscription/cancel')
 assert status==200 and cancelled_subscription['status']=='cancelled' and cancelled_subscription['idempotent_replay'] is False,(status,cancelled_subscription)
 assert cancelled_subscription['cancel_effective_date']==renewal_completed['period_end'],cancelled_subscription
@@ -410,6 +517,8 @@ assert status==200 and cancel_repeat['idempotent_replay'] is True and cancel_rep
 cancellation_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status || ':' || cancellation_reason || ':' || cancel_requested_by_user_id::text FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert cancellation_row.returncode==0,cancellation_row.stderr
 assert cancellation_row.stdout.strip()==f"cancelled:user_requested_test_mode:{os.environ['CHECKOUT_USER']}",cancellation_row.stdout
+plan_change_auto_cancel=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status || ':' || cancel_reason FROM billing_subscription_plan_changes WHERE workspace_id='{checkout_workspace}' AND id='{downgrade_before_cancel['id']}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert plan_change_auto_cancel.returncode==0 and plan_change_auto_cancel.stdout.strip()=='cancelled:subscription_cancelled_test_mode',plan_change_auto_cancel.stdout
 cancel_no_csrf=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
 cancel_no_csrf.request('POST','/v1/account/billing-subscription/cancel',body='{}',headers={'content-type':'application/json','cookie':checkout_cookies})
 cancel_no_csrf_response=cancel_no_csrf.getresponse(); cancel_no_csrf_response.read(); cancel_no_csrf.close()
@@ -424,22 +533,23 @@ assert status==409 and renewal_after_cancel.get('error')=='subscription_not_acti
 period_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || limit_amount::text || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_rows.returncode==0,period_rows.stderr
 period_lines=period_rows.stdout.strip().splitlines()
-assert len(period_lines)==2 and all(line.startswith('solo:active:300:') for line in period_lines),period_rows.stdout
+assert len(period_lines)==3 and all(line.startswith('solo:active:300:') for line in period_lines[:2]) and period_lines[2].startswith('pro:active:1200:'),period_rows.stdout
 period_bounds=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT period_start::text || '/' || period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 bounds=period_bounds.stdout.strip().splitlines()
-assert len(bounds)==2 and bounds[0].split('/')[1]==renewal_start and bounds[1].split('/')[0]==renewal_start,bounds
-assert bounds[1].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_completed)
+assert len(bounds)==3 and bounds[0].split('/')[1]==renewal_start and bounds[1].split('/')[0]==renewal_start and bounds[2].split('/')[0]==bounds[1].split('/')[1],bounds
+assert bounds[2].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_completed)
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='14',webhook_event_count
+assert webhook_event_count=='20',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
-assert unprocessed_event_count=='7',unprocessed_event_count
+assert unprocessed_event_count=='9',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
+assert account_completed['latest_plan_change']['id']==upgrade_change['id'] and account_completed['latest_plan_change']['status']=='applied',account_completed.get('latest_plan_change')
 status,checkout_after_active=checkout_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-pos-ativo','plan_key':'pro'})
 assert status==409 and checkout_after_active.get('error')=='checkout_existing_subscription',(status,checkout_after_active)
 status,account_checkout=checkout_req('GET','/v1/account/plan')
@@ -448,7 +558,7 @@ assert account_checkout['latest_checkout']['status']=='completed',account_checko
 period_count_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_count_result.returncode==0,period_count_result.stderr
 period_count=period_count_result.stdout.strip()
-assert period_count=='2',period_count
+assert period_count=='3',period_count
 immutable_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE checkout_sessions SET amount_minor=1 WHERE workspace_id='{checkout_workspace}' AND id='{checkout_id}'; COMMIT;",check=False)
 assert immutable_update.returncode!=0 and 'imut' in immutable_update.stderr,immutable_update.stderr
 price_write=sql("UPDATE billing_test_prices SET amount_minor=1 WHERE provider_price_id='test_solo_v1'",check=False)
@@ -708,7 +818,7 @@ print(json.dumps({
  'checkout_busy_error':checkout_busy.get('error'),
  'checkout_returned':checkout_return['status']=='returned',
  'checkout_no_usage_period':pre_webhook_periods=='0',
- 'checkout_period_after_completion':period_count=='1',
+ 'checkout_periods_after_upgrade':period_count=='3',
  'checkout_expired_return_error':expired_return.get('error'),
  'checkout_after_expiry_status':checkout_after_expiry['status'],
  'checkout_terms_immutable':immutable_update.returncode!=0,
@@ -727,6 +837,27 @@ print(json.dumps({
  'payment_rejected_replay_error':payment_failure_amount_repeat.get('error'),
  'payment_failure_period_mismatch_error':payment_failure_gap.get('error'),
  'payment_after_recovery_error':payment_failure_after.get('error'),
+ 'plan_change_upgrade_applied':upgrade_renewal['plan_change_applied'] is True,
+ 'plan_change_upgrade_terms':[upgrade_change['from_plan_key'],upgrade_change['to_plan_key'],upgrade_change['from_amount_minor'],upgrade_change['to_amount_minor']],
+ 'plan_change_upgrade_concurrent_statuses':upgrade_creation_statuses,
+ 'plan_change_upgrade_idempotent_replay':upgrade_repeat['idempotent_replay'] is True,
+ 'plan_change_idempotency_conflict':upgrade_key_conflict.get('error'),
+ 'plan_change_busy_error':upgrade_busy.get('error'),
+ 'plan_change_csrf_status':plan_change_no_csrf_response.status,
+ 'plan_change_terms_immutable':upgrade_mutation.returncode!=0,
+ 'plan_change_delete_rejected':upgrade_delete.returncode!=0,
+ 'plan_change_terminal_immutable':upgrade_terminal_mutation.returncode!=0,
+ 'plan_change_old_amount_error':upgrade_old_amount.get('error'),
+ 'plan_change_payment_failure_before_recovery':upgrade_payment_failed['subscription_status']=='past_due' and upgrade_change_still_scheduled.stdout.strip()=='scheduled',
+ 'plan_change_requires_selection_error':downgrade_needs_selection.get('error'),
+ 'plan_change_requires_selection_counts':[downgrade_needs_selection.get('included_projects'),downgrade_needs_selection.get('target_active_projects')],
+ 'plan_change_future_cap_limit':future_cap_include.get('active_project_limit'),
+ 'plan_change_future_cap_error':future_cap_include.get('error'),
+ 'plan_change_cancelled_status':downgrade_future_cancelled.get('status'),
+ 'plan_change_auto_cancelled_on_subscription_cancel':plan_change_auto_cancel.stdout.strip(),
+ 'plan_change_downgrade_applied':downgrade_renewal['plan_change_applied'] is True,
+ 'plan_change_cancelled_renewal_error':downgrade_cancelled_renewal.get('error'),
+ 'plan_change_cancelled_current_renewal':downgrade_current_renewal['plan_change_applied'] is False and portal_current_period.stdout.strip()=='pro:1200',
  'renewal_event_replay':renewal_repeat['event_replay'] is True,
  'renewal_subscription_replay':renewal_second['subscription_replay'] is True,
  'renewal_amount_mismatch_error':renewal_mismatch.get('error'),
@@ -734,7 +865,7 @@ print(json.dumps({
  'renewal_unknown_status':unknown_renewal if isinstance(unknown_renewal,int) else 202,
  'subscription_terms_immutable':subscription_update.returncode!=0,
  'subscription_index_delete_denied':subscription_index_delete.returncode!=0,
- 'webhook_failed_events_audited':unprocessed_event_count=='4',
+ 'webhook_failed_events_audited':unprocessed_event_count=='9',
  'portal_customer_amounts':[portal_read['subscription']['amount_minor'],checkout_portal_read['subscription']['amount_minor']],
  'portal_invalid_status':404,
  'portal_expired_state':expired_portal.get('session_state'),

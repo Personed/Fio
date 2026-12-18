@@ -44,7 +44,7 @@ Portal de cobrança em modo teste já existe com token curto gravado só como ha
 
 A conversão de minutos agora é enforcement operacional na inferência do agente: a duração real da microVM descartável é medida fora da fila/espera, convertida uma vez pela tarifa imutável copiada do contrato e liquidada em uma única entrada junto do modelo. A mesma medição ainda precisa ser ligada às execuções duráveis de projeto. Conversão desconhecida bloqueia a ação antes da reserva; não há segundo saldo de minutos. Ver [ADR 0025](adr/0025-minutos-execucao-creditos.md).
 
-Ainda faltam upgrade/downgrade, conversão de trial em plano pago, conciliação financeira, provedor externo real, cobertura completa de custos externos e medição comercial das execuções duráveis de projeto. Esta seção não é uma oferta comercial.
+A mudança Solo/Pro em modo teste já fica agendada para o próximo ciclo, sem prorrateio imediato, com preço do servidor, idempotência, seleção explícita antes de downgrade e aplicação somente por renovação autenticada. Ainda faltam conversão de trial em plano pago, conciliação financeira, provedor externo real, cobertura completa de custos externos e medição comercial das execuções duráveis de projeto. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado
 

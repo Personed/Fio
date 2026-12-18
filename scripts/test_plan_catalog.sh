@@ -220,6 +220,11 @@ def renewal_event(event_id,subscription,period_start,amount=2900,currency='USD')
     raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
     signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
     return raw,signature
+def payment_failure_event(event_id,subscription,period_start,amount=2900,currency='USD'):
+    payload={'schema':'fio-test-subscription-payment-failed-v1','event_id':event_id,'event_type':'subscription.payment_failed','provider_subscription_id':subscription,'amount_minor':amount,'currency':currency,'period_start':period_start}
+    raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
+    signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
+    return raw,signature
 raw_event,event_signature=checkout_event('evt-checkout-1',checkout_created['provider_session_id'])
 status,unsigned_event=webhook_post(raw_event)
 assert status==401,(status,unsigned_event)
@@ -242,6 +247,29 @@ assert provider_subscription_id.startswith('sub_test_'),completed_event
 initial_period_end_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' AND provider_subscription_id='{provider_subscription_id}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert initial_period_end_result.returncode==0 and initial_period_end_result.stdout.strip(),initial_period_end_result.stderr
 renewal_start=initial_period_end_result.stdout.strip()
+raw_failure,failure_signature=payment_failure_event('evt-payment-failure-1',provider_subscription_id,renewal_start)
+status,payment_failed=webhook_post(raw_failure,failure_signature)
+assert status==200 and payment_failed['schema']=='fio-billing-payment-failure-result-v1',(status,payment_failed)
+assert payment_failed['event_replay'] is False and payment_failed['payment_failure_replay'] is False and payment_failed['state_changed'] is True,payment_failed
+assert payment_failed['subscription_status']=='past_due',payment_failed
+failure_status=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}' AND provider_subscription_id='{provider_subscription_id}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True).stdout.strip()
+assert failure_status=='past_due',failure_status
+failure_period_count=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}' AND provider_subscription_id='{provider_subscription_id}' AND period_start='{renewal_start}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert failure_period_count.returncode==0 and failure_period_count.stdout.strip()=='0',failure_period_count.stdout
+status,payment_failure_repeat=webhook_post(raw_failure,failure_signature)
+assert status==200 and payment_failure_repeat['event_replay'] is True and payment_failure_repeat['state_changed'] is False,(status,payment_failure_repeat)
+raw_failure_second,failure_second_signature=payment_failure_event('evt-payment-failure-2',provider_subscription_id,renewal_start)
+status,payment_failure_second=webhook_post(raw_failure_second,failure_second_signature)
+assert status==200 and payment_failure_second['event_replay'] is False and payment_failure_second['payment_failure_replay'] is True and payment_failure_second['state_changed'] is False,(status,payment_failure_second)
+raw_failure_amount,failure_amount_signature=payment_failure_event('evt-payment-failure-valor-divergente',provider_subscription_id,renewal_start,amount=2899)
+status,payment_failure_amount=webhook_post(raw_failure_amount,failure_amount_signature)
+assert status==409 and payment_failure_amount.get('error')=='payment_amount_mismatch',(status,payment_failure_amount)
+status,payment_failure_amount_repeat=webhook_post(raw_failure_amount,failure_amount_signature)
+assert status==409 and payment_failure_amount_repeat.get('error')=='payment_amount_mismatch',(status,payment_failure_amount_repeat)
+payment_gap=(datetime.date.fromisoformat(renewal_start)+datetime.timedelta(days=1)).isoformat()
+raw_failure_gap,failure_gap_signature=payment_failure_event('evt-payment-failure-lacuna',provider_subscription_id,payment_gap)
+status,payment_failure_gap=webhook_post(raw_failure_gap,failure_gap_signature)
+assert status==409 and payment_failure_gap.get('error')=='payment_failure_period_mismatch',(status,payment_failure_gap)
 raw_renewal,renewal_signature=renewal_event('evt-renewal-1',provider_subscription_id,renewal_start)
 status,bad_renewal=webhook_post(raw_renewal,'0'*64)
 assert status==401,(status,bad_renewal)
@@ -249,6 +277,12 @@ status,renewal_completed=webhook_post(raw_renewal,renewal_signature)
 assert status==200 and renewal_completed['schema']=='fio-billing-renewal-result-v1',(status,renewal_completed)
 assert renewal_completed['event_replay'] is False and renewal_completed['subscription_replay'] is False,renewal_completed
 assert renewal_completed['period_start']==renewal_start,renewal_completed
+assert renewal_completed['subscription_status']=='active',renewal_completed
+recovery_status=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}' AND provider_subscription_id='{provider_subscription_id}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True).stdout.strip()
+assert recovery_status=='active',recovery_status
+raw_failure_after,failure_after_signature=payment_failure_event('evt-payment-failure-depois-recuperacao',provider_subscription_id,renewal_start)
+status,payment_failure_after=webhook_post(raw_failure_after,failure_after_signature)
+assert status==409 and payment_failure_after.get('error')=='payment_already_confirmed',(status,payment_failure_after)
 status,renewal_repeat=webhook_post(raw_renewal,renewal_signature)
 assert status==200 and renewal_repeat['event_replay'] is True,(status,renewal_repeat)
 raw_renewal_second,renewal_second_signature=renewal_event('evt-renewal-2',provider_subscription_id,renewal_start)
@@ -298,11 +332,11 @@ assert bounds[1].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='8',webhook_event_count
+assert webhook_event_count=='13',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
-assert unprocessed_event_count=='4',unprocessed_event_count
+assert unprocessed_event_count=='7',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
@@ -585,6 +619,14 @@ print(json.dumps({
  'checkout_existing_subscription_error':checkout_after_active.get('error'),
  'checkout_trial_blocked_error':trial_checkout_denied.get('error'),
  'checkout_single_period_rows':period_lines,
+ 'payment_failure_state_changed':payment_failed['state_changed'] is True,
+ 'payment_failure_event_replay':payment_failure_repeat['event_replay'] is True,
+ 'payment_failure_repeat_no_new_effect':payment_failure_second['state_changed'] is False,
+ 'payment_recovery_status':recovery_status,
+ 'payment_amount_mismatch_error':payment_failure_amount.get('error'),
+ 'payment_rejected_replay_error':payment_failure_amount_repeat.get('error'),
+ 'payment_failure_period_mismatch_error':payment_failure_gap.get('error'),
+ 'payment_after_recovery_error':payment_failure_after.get('error'),
  'renewal_event_replay':renewal_repeat['event_replay'] is True,
  'renewal_subscription_replay':renewal_second['subscription_replay'] is True,
  'renewal_amount_mismatch_error':renewal_mismatch.get('error'),

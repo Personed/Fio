@@ -1,0 +1,12 @@
+{
+  "metodo": "Navegador real; fixture sintética inicial por shell; webhooks HMAC válidos por shell; verificação visual/DOM/PostgreSQL",
+  "webhook_falha": "status=200\n{\"event_replay\":false,\"failure_period_start\":\"2027-01-18\",\"payment_failure_replay\":false,\"provider_subscription_id\":\"sub_test_79d8dec9de0845c4a5acf92f3a554d52\",\"schema\":\"fio-billing-payment-failure-result-v1\",\"state_changed\":true,\"subscription_id\":\"7e64d91e-0ec1-42ef-b08f-7d47d4365b0d\",\"subscription_status\":\"past_due\"}\nsubscription=past_due\nperiods=1\nfuture_period_count=0\n",
+  "dom_pendente": "{\"result\": {\"type\": \"string\", \"value\": \"{\\n  \\\"pendente\\\": true,\\n  \\\"explicacao\\\": true,\\n  \\\"currentAtiva\\\": true,\\n  \\\"scheduled\\\": false,\\n  \\\"historyCount\\\": \\\"18/12/2026–18/01/2027: Solo (hipótese de teste) v1, ativa.\\\"\\n}\"}}\n",
+  "webhook_recuperacao": "status=200\n{\"event_replay\":false,\"period_end\":\"2027-02-18\",\"period_start\":\"2027-01-18\",\"provider_subscription_id\":\"sub_test_79d8dec9de0845c4a5acf92f3a554d52\",\"schema\":\"fio-billing-renewal-result-v1\",\"subscription_id\":\"7e64d91e-0ec1-42ef-b08f-7d47d4365b0d\",\"subscription_replay\":false,\"subscription_status\":\"active\"}\nsubscription=active\nperiods=2\nperiod_rows=\n",
+  "dom_recuperacao": "{\"result\": {\"type\": \"string\", \"value\": \"{\\n  \\\"ativa\\\": true,\\n  \\\"pendente\\\": false,\\n  \\\"explicacaoPendente\\\": false,\\n  \\\"currentAtiva\\\": true,\\n  \\\"renovacaoAgendada\\\": true,\\n  \\\"historyCount\\\": \\\"2\\\",\\n  \\\"checkoutButtons\\\": 0,\\n  \\\"desktop\\\": {\\n    \\\"clientWidth\\\": 1265,\\n    \\\"scrollWidth\\\": 1265,\\n    \\\"scrollX\\\": 0,\\n    \\\"maxScrollX\\\": 0,\\n    \\\"overflowingCount\\\": 0\\n  }\\n}\"}}\n",
+  "periodos_finais": "2026-12-18|2027-01-18|active\n2027-01-18|2027-02-18|active\n",
+  "foco_teclado": "{\"result\": {\"type\": \"string\", \"value\": \"{\\n  \\\"tag\\\": \\\"SUMMARY\\\",\\n  \\\"text\\\": \\\"Conta\\\",\\n  \\\"focusVisible\\\": true,\\n  \\\"outline\\\": \\\"rgb(103, 232, 249) solid 3px\\\"\\n}\"}}\n",
+  "mobile_360": "{\"result\": {\"type\": \"string\", \"value\": \"{\\n  \\\"clientWidth\\\": 360,\\n  \\\"innerWidth\\\": 360,\\n  \\\"scrollWidth\\\": 360,\\n  \\\"bodyScrollWidth\\\": 360,\\n  \\\"scrollX\\\": 0,\\n  \\\"maxScrollX\\\": 0,\\n  \\\"overflowingCount\\\": 0,\\n  \\\"text\\\": {\\n    \\\"ativa\\\": true,\\n    \\\"agendada\\\": true\\n  }\\n}\"}}\n",
+  "console": "total=3 critical=0\n[]\n",
+  "resultado": "passou no escopo testado"
+}

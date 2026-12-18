@@ -149,6 +149,8 @@ assert current['contract']['limits']['concurrent_operations']!=99
 assert current['contract']['conversion']['schema']=='fio-plan-conversion-v1'
 assert current['contract']['conversion']['external_costs']=='visible_never_double_debited'
 assert current['contract']['external_cost_policy']['never_double_debited'] is True
+trial_duration=sql(f"SELECT set_config('app.workspace_id', '{workspace}', false), set_config('app.user_id', '{user}', false); SELECT (period_start=created_at::date)::text || ':' || (period_end-period_start)::text FROM usage_periods WHERE workspace_id='{workspace}'")
+assert trial_duration.stdout.strip().splitlines()[-1]=='true:7',trial_duration.stdout
 
 # Uma segunda operação distinta é bloqueada antes de enfileirar quando já há execução ativa no limite do plano.
 workspace_sql("UPDATE model_invocations SET status='running', started_at=now() WHERE workspace_id='%s' AND id='%s'" % (workspace,first['id']))
@@ -196,7 +198,7 @@ status,second=req('POST',path,second_payload); need(status,201,'segunda após li
 assert second['id']!=first['id']
 
 # Leitura, histórico e exportação continuam acessíveis quando a conta entra em leitura; nova execução é bloqueada.
-workspace_sql("UPDATE usage_periods SET access_state='read_only' WHERE workspace_id='%s' AND period_start=date_trunc('month', now())::date" % workspace)
+workspace_sql("UPDATE usage_periods SET access_state='read_only' WHERE workspace_id='%s'" % workspace)
 status,denied_readonly=req('POST',path,{'idempotency_key':'plano-inferencia-3','selected_model':'modelo-teste-v1'}); need(status,403,'execução em leitura')
 assert denied_readonly['error']=='plan_not_entitled'
 status,denied_cost=req('POST',f'/v1/goals/{goal_id}/cost-reservations',{'operation_kind':'media','operation_key':'media-readonly-bypass','worst_case_amount':1,'currency':'USD'})
@@ -253,6 +255,7 @@ print(json.dumps({
  'old_contract_version':after_retire['current']['catalog_version'],
  'new_period_catalog_version':int(match.group(1)),
  'new_period_included_units':int(match.group(2)),
+ 'trial_period_days':int(trial_duration.stdout.strip().splitlines()[-1].split(':')[1]),
 },indent=2,ensure_ascii=False))
 PY
 

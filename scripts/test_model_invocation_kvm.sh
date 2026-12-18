@@ -256,7 +256,7 @@ PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v 
 BEGIN;
 SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
 UPDATE usage_periods SET access_state='read_only'
-WHERE workspace_id='$workspace' AND period_start=date_trunc('month', now())::date;
+WHERE workspace_id='$workspace';
 COMMIT;
 SQL
 run_worker /tmp/fio-model-kvm-worker-plan.json valid
@@ -276,7 +276,7 @@ PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_model_kvm_test -v 
 BEGIN;
 SELECT set_config('app.workspace_id', '$workspace', true), set_config('app.user_id', '$user', true);
 UPDATE usage_periods SET access_state='trialing'
-WHERE workspace_id='$workspace' AND period_start=date_trunc('month', now())::date;
+WHERE workspace_id='$workspace';
 COMMIT;
 SQL
 

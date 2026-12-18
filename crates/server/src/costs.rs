@@ -82,8 +82,8 @@ pub(crate) async fn lock_current_period(
         "INSERT INTO usage_periods (workspace_id, period_start, period_end, limit_amount, currency)
          SELECT
            $1,
-           date_trunc('month', now())::date,
-           (date_trunc('month', now())::date + interval '1 month')::date,
+           CURRENT_DATE,
+           (CURRENT_DATE + 7)::date,
            $2,
            'USD'
          WHERE NOT EXISTS (
@@ -953,7 +953,10 @@ pub async fn goal_costs(
     };
     let period = sqlx::query(
         "SELECT period_start, limit_amount, currency FROM usage_periods
-         WHERE workspace_id = $1 AND period_start = date_trunc('month', now())::date",
+         WHERE workspace_id = $1
+           AND period_start <= CURRENT_DATE
+         ORDER BY period_start DESC
+         LIMIT 1",
     )
     .bind(auth.workspace_id)
     .fetch_optional(&mut *tx)

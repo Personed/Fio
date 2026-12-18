@@ -34,7 +34,7 @@ project_pid=$!
 wait "$agent_pid"
 wait "$project_pid"
 
-for mode in success large sequence timeout cpu memory disk network fork tamper; do
+for mode in success large package package-bad package-link package-checksum sequence timeout cpu memory disk network fork tamper; do
   sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
   run_as_root FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
 done
@@ -61,6 +61,22 @@ large=load('large.json')
 assert large['result']['exit_code']==43
 assert large['result']['stdout']=='large-ok\n'
 assert large['destroyed_at_epoch_seconds']>0
+package=load('package.json')
+assert package['result']['exit_code']==44
+assert package['result']['stdout']=='package-ok\n'
+assert package['destroyed_at_epoch_seconds']>0
+package_bad=load('package-bad.json')
+assert package_bad['result']['exit_code'] is None
+assert 'inseguro' in package_bad['result']['stderr']
+assert package_bad['destroyed_at_epoch_seconds']>0
+package_link=load('package-link.json')
+assert package_link['result']['exit_code'] is None
+assert 'tipo não permitido' in package_link['result']['stderr']
+assert package_link['destroyed_at_epoch_seconds']>0
+package_checksum=load('package-checksum.json')
+assert package_checksum['result']['exit_code'] is None
+assert 'checksum' in package_checksum['result']['stderr']
+assert package_checksum['destroyed_at_epoch_seconds']>0
 sequence=load('sequence.json')
 assert sequence['distinct_microvms'] is True
 assert sequence['first']['microvm_id']!=sequence['second']['microvm_id']
@@ -100,6 +116,10 @@ assert 'KVM' in err or 'kvm' in err
 print(json.dumps({
   'success_exit': success['result']['exit_code'],
   'large_streamed_exit': large['result']['exit_code'],
+  'package_exit': package['result']['exit_code'],
+  'package_traversal_rejected': package_bad['result']['exit_code'] is None,
+  'package_link_rejected': package_link['result']['exit_code'] is None,
+  'package_checksum_rejected': package_checksum['result']['exit_code'] is None,
   'agent_project_concurrent_distinct': True,
   'sequence_distinct_microvms': sequence['distinct_microvms'],
   'timeout_destroyed': timeout['result']['timed_out'] and bool(timeout['destroyed_at_epoch_seconds']),

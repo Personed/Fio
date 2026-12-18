@@ -12,9 +12,9 @@
     "stdout": "probe-ok\n",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 63,
-    "channel_ms": 1301,
-    "total_ms": 1393,
+    "boot_config_ms": 72,
+    "channel_ms": 1278,
+    "total_ms": 1380,
     "microvm_destroyed": true
   },
   "large_streamed": {
@@ -23,17 +23,63 @@
     "stdout": "large-ok\n",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 77,
-    "channel_ms": 1249,
-    "total_ms": 1354,
+    "boot_config_ms": 71,
+    "channel_ms": 1275,
+    "total_ms": 1372,
     "microvm_destroyed": true,
     "payload_bytes": 209528,
     "transport": "chunks vsock com digest validado no convidado"
   },
+  "tar_static_package": {
+    "exit_code": 44,
+    "timed_out": false,
+    "stdout": "package-ok\n",
+    "stderr": "",
+    "truncated": false,
+    "boot_config_ms": 65,
+    "channel_ms": 1254,
+    "total_ms": 1350,
+    "microvm_destroyed": true,
+    "package_bytes": 20480,
+    "dependency_file": "data/answer.txt lido dentro da microVM"
+  },
+  "tar_traversal_rejected": {
+    "exit_code": null,
+    "timed_out": false,
+    "stdout": "",
+    "stderr": "caminho de pacote inseguro ou repetido",
+    "truncated": false,
+    "boot_config_ms": 65,
+    "channel_ms": 1255,
+    "total_ms": 1344,
+    "microvm_destroyed": true
+  },
+  "tar_link_rejected": {
+    "exit_code": null,
+    "timed_out": false,
+    "stdout": "",
+    "stderr": "pacote contém tipo não permitido",
+    "truncated": false,
+    "boot_config_ms": 73,
+    "channel_ms": 1282,
+    "total_ms": 1385,
+    "microvm_destroyed": true
+  },
+  "tar_checksum_rejected": {
+    "exit_code": null,
+    "timed_out": false,
+    "stdout": "",
+    "stderr": "checksum do pacote diverge",
+    "truncated": false,
+    "boot_config_ms": 65,
+    "channel_ms": 1174,
+    "total_ms": 1264,
+    "microvm_destroyed": true
+  },
   "sequence": {
     "distinct_microvms": true,
-    "first_total_ms": 1377,
-    "second_total_ms": 1270,
+    "first_total_ms": 1369,
+    "second_total_ms": 1382,
     "first_destroyed": true,
     "second_destroyed": true
   },
@@ -43,9 +89,9 @@
     "stdout": "",
     "stderr": "tempo limite excedido",
     "truncated": false,
-    "boot_config_ms": 63,
-    "channel_ms": 1749,
-    "total_ms": 1835,
+    "boot_config_ms": 65,
+    "channel_ms": 1793,
+    "total_ms": 1887,
     "microvm_destroyed": true
   },
   "cpu": {
@@ -54,9 +100,9 @@
     "stdout": "",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 70,
-    "channel_ms": 2285,
-    "total_ms": 2387,
+    "boot_config_ms": 64,
+    "channel_ms": 2414,
+    "total_ms": 2506,
     "microvm_destroyed": true
   },
   "memory": {
@@ -65,9 +111,9 @@
     "stdout": "memory-blocked\n",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 66,
-    "channel_ms": 1269,
-    "total_ms": 1361,
+    "boot_config_ms": 65,
+    "channel_ms": 1255,
+    "total_ms": 1351,
     "microvm_destroyed": true
   },
   "disk": {
@@ -76,9 +122,9 @@
     "stdout": "disk-start\n",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 68,
-    "channel_ms": 1286,
-    "total_ms": 1384,
+    "boot_config_ms": 62,
+    "channel_ms": 1264,
+    "total_ms": 1360,
     "microvm_destroyed": true
   },
   "network": {
@@ -87,9 +133,9 @@
     "stdout": "network-blocked\n",
     "stderr": "",
     "truncated": false,
-    "boot_config_ms": 63,
-    "channel_ms": 1192,
-    "total_ms": 1283,
+    "boot_config_ms": 67,
+    "channel_ms": 1279,
+    "total_ms": 1372,
     "microvm_destroyed": true
   },
   "fork_saturation": {
@@ -98,9 +144,9 @@
     "stdout": "",
     "stderr": "tempo limite excedido",
     "truncated": false,
-    "boot_config_ms": 65,
-    "channel_ms": 1880,
-    "total_ms": 1972,
+    "boot_config_ms": 70,
+    "channel_ms": 1964,
+    "total_ms": 2062,
     "microvm_destroyed": true
   },
   "tamper": {
@@ -120,8 +166,8 @@
     "kernel": "vmlinux-6.18.65",
     "executor_contract_version": 2,
     "project_protocol_version": 2,
-    "rootfs_sha256": "8353eb7300bb7be80f93510b15b257c1b0aed064967385b60904016c0b1fb137",
-    "guest_project_sha256": "58c13453f3950ff9a3a882f51070ca7b6dcf73c99abd186b0faff670980d67fc"
+    "rootfs_sha256": "9d56a304a9df3579bf7e9786ab99b9db40a6bee1e9688783fe2cd1eb8a6b0a57",
+    "guest_project_sha256": "f45fb39f539664b25ce0bf785e133e77beaca5b30b7b841f3604969ece0d2ed0"
   },
   "notes": "sondas sintéticas controladas; nenhum código de cliente real, segredo ou dado pessoal"
 }

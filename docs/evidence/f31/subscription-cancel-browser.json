@@ -1,0 +1,58 @@
+{
+  "escopo": "cancelamento auditado de assinatura em modo teste",
+  "video": "/home/ubuntu/screencasts/rec-f31-cancel/rec-f31-cancel-edited.mp4",
+  "webhooks": "pre_periods=0\ninitial_status=200\ninitial_response={\"checkout_id\": \"33b016e3-c763-41cd-a234-2cfa6f47b946\", \"checkout_status\": \"completed\", \"event_replay\": false, \"provider_subscription_id\": \"sub_test_d24c98029f9c4c399ed53cfa04f5afc3\", \"schema\": \"fio-billing-webhook-result-v1\", \"subscription_replay\": false}\nsubscription=sub_test_d24c98029f9c4c399ed53cfa04f5afc3\nrenewal_start=2027-01-18\nrenewal_status=200\nrenewal_response={\"event_replay\": false, \"period_end\": \"2027-02-18\", \"period_start\": \"2027-01-18\", \"provider_subscription_id\": \"sub_test_d24c98029f9c4c399ed53cfa04f5afc3\", \"schema\": \"fio-billing-renewal-result-v1\", \"subscription_id\": \"00be2080-6ef4-488c-a70f-4cce72c9f0c9\", \"subscription_replay\": false, \"subscription_status\": \"active\"}\nperiods=solo|active|300|2026-12-18|2027-01-18\nsolo|active|300|2027-01-18|2027-02-18\nsubscription_before_cancel=active|null",
+  "foco_confirmacao": {
+    "tag": "BUTTON",
+    "id": "confirmar-cancelamento-assinatura",
+    "text": "Confirmar cancelamento",
+    "focusVisible": false,
+    "outline": "rgb(7, 89, 133) none 3px"
+  },
+  "depois_manter": "active|null",
+  "depois_cancelar": "subscription=cancelled|user_requested_test_mode|a6a2902c-0003-4719-af5e-b7616fb55f10|2027-02-18",
+  "periodos": "periods=2\nperiod_rows=2026-12-18>2027-01-18:active, 2027-01-18>2027-02-18:active",
+  "dom_final": {
+    "cancelText": true,
+    "currentActive": true,
+    "futureLine": "18/01/2027–18/02/2027: Solo (hipótese de teste) v1, renovação agendada.",
+    "currentLine": "18/12/2026–18/01/2027: Solo (hipótese de teste) v1, ativa.",
+    "cancelButton": false,
+    "checkoutButtons": 0,
+    "checkoutSection": false,
+    "subscription": {
+      "status": "cancelled",
+      "cancel_effective_date": "2027-02-18",
+      "cancellation_reason": "user_requested_test_mode"
+    },
+    "futureScheduled": true,
+    "currentApi": {
+      "access_state": "active",
+      "period_end": "2027-01-18"
+    }
+  },
+  "desktop": {
+    "clientWidth": 1265,
+    "scrollWidth": 1265,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0
+  },
+  "mobile_360": {
+    "clientWidth": 360,
+    "innerWidth": 360,
+    "scrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "scrollX": 0,
+    "maxScrollX": 0,
+    "overflowingCount": 0,
+    "menu": {
+      "left": 8,
+      "right": 352,
+      "width": 344
+    }
+  },
+  "console": "total=3 critical=0\n[]",
+  "observacao_foco": "document.activeElement era o botão Confirmar cancelamento; focusVisible=false porque a abertura foi por mouse neste percurso",
+  "resultado": "passou no escopo retestado"
+}

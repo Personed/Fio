@@ -36,6 +36,8 @@ A confirmação de checkout em modo teste já exige evento HMAC do provedor, per
 
 A assinatura confirmada agora possui identidade recorrente separada do checkout. Renovação em modo teste exige evento HMAC, valor/moeda contratados e início contíguo; redelivery não duplica período e período futuro aparece como renovação agendada. Ver [ADR 0021](adr/0021-assinatura-renovacao-teste.md).
 
+O cancelamento em modo teste já é auditado e exige confirmação do dono: impede novas renovações, preserva períodos confirmados até o fim e mantém histórico/leitura/exportação após o vencimento. Ver [ADR 0022](adr/0022-cancelamento-assinatura-teste.md).
+
 Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, minutos/conversão operacional e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado

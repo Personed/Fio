@@ -332,6 +332,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/account/checkout-sessions/{checkout_id}/return": {
                 "post": { "summary": "Marca retorno de checkout de teste como processamento pendente, sem conceder acesso", "responses": { "200": { "description": "Retorno registrado" }, "409": { "description": "Estado não retornável" } } }
             },
+            "/v1/account/billing-subscription/cancel": {
+                "post": { "summary": "Cancela renovação da assinatura de teste com auditoria, preservando períodos pagos até o fim", "responses": { "200": { "description": "Cancelamento registrado ou repetido" }, "403": { "description": "Somente dono" }, "404": { "description": "Assinatura inexistente" }, "409": { "description": "Período inexistente" } } }
+            },
             "/v1/billing/test-provider/events": {
                 "post": { "summary": "Recebe confirmação/renovação HMAC do provedor de teste, persiste evento e aplica efeito atomicamente", "responses": { "200": { "description": "Evento confirmado ou reconciliado" }, "202": { "description": "Sessão desconhecida" }, "401": { "description": "Assinatura inválida" }, "409": { "description": "Valor, evento ou estado divergente" } } }
             },
@@ -567,6 +570,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/account/checkout-sessions/{checkout_id}/return",
             post(subscriptions::return_checkout_session),
+        )
+        .route(
+            "/v1/account/billing-subscription/cancel",
+            post(subscriptions::cancel_billing_subscription),
         )
         .route(
             "/v1/billing/test-provider/events",

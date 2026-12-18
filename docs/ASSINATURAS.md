@@ -34,6 +34,8 @@ O checkout de teste já persiste intenção idempotente com preço do servidor, 
 
 A confirmação de checkout em modo teste já exige evento HMAC do provedor, persiste o evento antes do efeito e cria o período/contrato atomicamente somente após confirmação; redeliveries reconciliam sem duplicar assinatura. Enquanto upgrade/conversão não existir, período vigente ou checkout aberto bloqueia transições concorrentes. Ver [ADR 0020](adr/0020-confirmacao-checkout-teste.md).
 
+A assinatura confirmada agora possui identidade recorrente separada do checkout. Renovação em modo teste exige evento HMAC, valor/moeda contratados e início contíguo; redelivery não duplica período e período futuro aparece como renovação agendada. Ver [ADR 0021](adr/0021-assinatura-renovacao-teste.md).
+
 Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, minutos/conversão operacional e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado

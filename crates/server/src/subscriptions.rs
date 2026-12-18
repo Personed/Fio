@@ -766,7 +766,7 @@ pub async fn billing_test_webhook(
         || payload.event_id.len() > 120
         || !matches!(
             payload.event_type.as_str(),
-            "checkout.completed" | "subscription.renewed"
+            "checkout.completed" | "subscription.renewed" | "subscription.payment_failed"
         )
     {
         return StatusCode::BAD_REQUEST.into_response();
@@ -801,7 +801,12 @@ pub async fn billing_test_webhook(
         let Some(provider_subscription_id) = payload.provider_subscription_id.as_deref() else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if payload.schema != "fio-test-subscription-renewed-v1"
+        let expected_schema = if payload.event_type == "subscription.renewed" {
+            "fio-test-subscription-renewed-v1"
+        } else {
+            "fio-test-subscription-payment-failed-v1"
+        };
+        if payload.schema != expected_schema
             || provider_subscription_id.trim().is_empty()
             || payload.period_start.is_none()
         {
@@ -1067,7 +1072,184 @@ pub async fn billing_test_webhook(
     let Some(subscription) = subscription else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if subscription.get::<String, _>("status") != "active" {
+    if payload.event_type == "subscription.payment_failed" {
+        let subscription_status = subscription.get::<String, _>("status");
+        if event_replay {
+            let prior_result = sqlx::query(
+                "SELECT processed_at, processing_error FROM billing_webhook_events
+                 WHERE workspace_id=$1 AND id=$2",
+            )
+            .bind(workspace_id)
+            .bind(event_row_id)
+            .fetch_optional(&mut *tx)
+            .await;
+            let prior_result = match prior_result {
+                Ok(row) => row,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let Some(prior_result) = prior_result else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            if prior_result
+                .get::<Option<chrono::DateTime<chrono::Utc>>, _>("processed_at")
+                .is_some()
+            {
+                if tx.commit().await.is_err() {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "schema": "fio-billing-payment-failure-result-v1",
+                        "subscription_id": subscription_id,
+                        "subscription_status": subscription_status,
+                        "provider_subscription_id": provider_subscription_id,
+                        "failure_period_start": renewal_period_start,
+                        "event_replay": true,
+                        "payment_failure_replay": true,
+                        "state_changed": false,
+                    })),
+                )
+                    .into_response();
+            }
+            if let Some(error) = prior_result.get::<Option<String>, _>("processing_error") {
+                let _ = tx.commit().await;
+                return invitation_error(
+                    StatusCode::CONFLICT,
+                    &error,
+                    "falha de pagamento repetida permanece sem efeito comercial",
+                );
+            }
+        }
+        if subscription_status == "cancelled" {
+            fail_billing_event(
+                tx,
+                workspace_id,
+                event_row_id,
+                "subscription_not_recoverable",
+            )
+            .await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "subscription_not_recoverable",
+                "assinatura cancelada não pode registrar falha de pagamento",
+            );
+        }
+        if payload.amount_minor != subscription.get::<i64, _>("amount_minor")
+            || payload.currency != subscription.get::<String, _>("currency")
+        {
+            fail_billing_event(tx, workspace_id, event_row_id, "payment_amount_mismatch").await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "payment_amount_mismatch",
+                "valor ou moeda da falha diverge da assinatura persistida",
+            );
+        }
+        let existing_paid_period = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(
+               SELECT 1 FROM usage_periods
+               WHERE workspace_id=$1 AND provider_subscription_id=$2 AND period_start=$3
+            )",
+        )
+        .bind(workspace_id)
+        .bind(provider_subscription_id)
+        .bind(renewal_period_start)
+        .fetch_one(&mut *tx)
+        .await;
+        match existing_paid_period {
+            Ok(true) => {
+                fail_billing_event(tx, workspace_id, event_row_id, "payment_already_confirmed")
+                    .await;
+                return invitation_error(
+                    StatusCode::CONFLICT,
+                    "payment_already_confirmed",
+                    "já existe período confirmado para a cobrança informada como falha",
+                );
+            }
+            Ok(false) => {}
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+        let latest = sqlx::query(
+            "SELECT period_end FROM usage_periods
+             WHERE workspace_id=$1 AND provider_subscription_id=$2
+             ORDER BY period_end DESC LIMIT 1 FOR UPDATE",
+        )
+        .bind(workspace_id)
+        .bind(provider_subscription_id)
+        .fetch_optional(&mut *tx)
+        .await;
+        let latest = match latest {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let Some(latest) = latest else {
+            fail_billing_event(
+                tx,
+                workspace_id,
+                event_row_id,
+                "subscription_period_missing",
+            )
+            .await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "subscription_period_missing",
+                "assinatura não possui período inicial para reconciliar falha",
+            );
+        };
+        if latest.get::<chrono::NaiveDate, _>("period_end") != renewal_period_start {
+            fail_billing_event(
+                tx,
+                workspace_id,
+                event_row_id,
+                "payment_failure_period_mismatch",
+            )
+            .await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "payment_failure_period_mismatch",
+                "falha de pagamento não corresponde ao próximo período da assinatura",
+            );
+        }
+        let payment_failure_replay = subscription_status == "past_due";
+        if !payment_failure_replay {
+            let updated = sqlx::query(
+                "UPDATE billing_subscriptions SET status='past_due', updated_at=now()
+                 WHERE workspace_id=$1 AND id=$2 AND status='active'",
+            )
+            .bind(workspace_id)
+            .bind(subscription_id)
+            .execute(&mut *tx)
+            .await;
+            match updated {
+                Ok(result) if result.rows_affected() == 1 => {}
+                Ok(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+        if mark_billing_event_processed(&mut tx, workspace_id, event_row_id)
+            .await
+            .is_err()
+            || tx.commit().await.is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "schema": "fio-billing-payment-failure-result-v1",
+                "subscription_id": subscription_id,
+                "subscription_status": "past_due",
+                "provider_subscription_id": provider_subscription_id,
+                "failure_period_start": renewal_period_start,
+                "event_replay": event_replay,
+                "payment_failure_replay": payment_failure_replay,
+                "state_changed": !payment_failure_replay,
+            })),
+        )
+            .into_response();
+    }
+    let subscription_status = subscription.get::<String, _>("status");
+    if !matches!(subscription_status.as_str(), "active" | "past_due") {
         fail_billing_event(tx, workspace_id, event_row_id, "subscription_not_active").await;
         return invitation_error(
             StatusCode::CONFLICT,
@@ -1176,6 +1358,21 @@ pub async fn billing_test_webhook(
         };
         inserted.get::<chrono::NaiveDate, _>("period_end")
     };
+    if subscription_status == "past_due" && !subscription_replay {
+        let recovered = sqlx::query(
+            "UPDATE billing_subscriptions SET status='active', updated_at=now()
+             WHERE workspace_id=$1 AND id=$2 AND status='past_due'",
+        )
+        .bind(workspace_id)
+        .bind(subscription_id)
+        .execute(&mut *tx)
+        .await;
+        match recovered {
+            Ok(result) if result.rows_affected() == 1 => {}
+            Ok(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    }
     if mark_billing_event_processed(&mut tx, workspace_id, event_row_id)
         .await
         .is_err()
@@ -1188,7 +1385,7 @@ pub async fn billing_test_webhook(
         Json(serde_json::json!({
             "schema": "fio-billing-renewal-result-v1",
             "subscription_id": subscription_id,
-            "subscription_status": subscription.get::<String, _>("status"),
+            "subscription_status": if subscription_status == "past_due" && !subscription_replay { "active" } else { subscription_status.as_str() },
             "provider_subscription_id": provider_subscription_id,
             "period_start": renewal_period_start,
             "period_end": period_end,

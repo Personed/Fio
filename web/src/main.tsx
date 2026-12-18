@@ -2554,6 +2554,12 @@ function App() {
                         {erroCobranca && <p className="erro" role="alert">{erroCobranca}</p>}
                       </div>
                     )}
+                    {contaPlano.billing_subscription && (
+                      <p>Assinatura de teste: {contaPlano.billing_subscription.status === 'active' ? 'ativa' : contaPlano.billing_subscription.status === 'past_due' ? 'pagamento pendente' : 'cancelada'}.</p>
+                    )}
+                    {contaPlano.billing_subscription?.status === 'past_due' && (
+                      <p role="status">A renovação do próximo período está pendente no provedor de teste; nenhum novo período foi concedido. O período já confirmado permanece até o fim.</p>
+                    )}
                     {contaPlano.billing_subscription?.status === 'cancelled' && contaPlano.billing_subscription.cancel_effective_date && (
                       <p>Renovação cancelada em modo teste; o acesso pago continua até {formatarData(contaPlano.billing_subscription.cancel_effective_date)}. Leitura, histórico e exportação permanecem após o fim.</p>
                     )}

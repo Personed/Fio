@@ -6,3 +6,4 @@
 `checkout-completion-browser.json` registra navegador real do processamento sem acesso, confirmação HMAC pelo shell, plano Solo ativo após reload, contrato visível, ausência de cartão e bloqueio de novos checkouts com período vigente.
 `subscription-renewal-browser.json` registra navegador real da assinatura ativa, renovação HMAC agendada para o período seguinte, linha futura sem indicação de vigência, checkout oculto e layout desktop/360px.
 `subscription-cancel-browser.json` registra navegador real do cancelamento confirmado, preservação de períodos pagos, renovação agendada, reload e layouts. `subscription-cancel-keyboard.json` registra abertura da confirmação exclusivamente por teclado, foco visível e “manter renovação” sem mutação.
+`payment-failure-browser.json` registra navegador real de falha HMAC, pagamento pendente sem novo período, recuperação por renovação contígua, renovação agendada, foco de teclado, desktop/360px e console limpo.

@@ -38,6 +38,8 @@ A assinatura confirmada agora possui identidade recorrente separada do checkout.
 
 O cancelamento em modo teste já é auditado e exige confirmação do dono: impede novas renovações, preserva períodos confirmados até o fim e mantém histórico/leitura/exportação após o vencimento. Ver [ADR 0022](adr/0022-cancelamento-assinatura-teste.md).
 
+Falha de renovação em modo teste move a assinatura para pagamento pendente sem conceder período novo. Uma renovação válida e contígua recupera a assinatura uma única vez; evento repetido ou período já confirmado não cria cobrança/período duplicado. Ver [ADR 0023](adr/0023-falha-pagamento-assinatura-teste.md).
+
 Ainda faltam checkout, webhook/renovação, upgrade/downgrade, portal/ações comerciais, minutos/conversão operacional e conciliação financeira. Esta seção não é uma oferta comercial.
 
 ## Hipóteses para simular, sem preço anunciado

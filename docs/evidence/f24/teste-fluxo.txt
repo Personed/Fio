@@ -1,6 +1,7 @@
 {
   "success_exit": 42,
   "large_streamed_exit": 43,
+  "contract_args_exit": 45,
   "package_exit": 44,
   "package_traversal_rejected": true,
   "package_link_rejected": true,

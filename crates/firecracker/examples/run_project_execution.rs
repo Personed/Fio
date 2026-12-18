@@ -54,6 +54,7 @@ fn work_request(
     rootfs: &Path,
     payload_digest: String,
     entry_name: &str,
+    command_args: Vec<String>,
 ) -> Result<WorkRequest, Box<dyn std::error::Error>> {
     let now = now_unix();
     Ok(WorkRequest {
@@ -68,7 +69,7 @@ fn work_request(
         rootfs_digest: sha256_file_hex(rootfs)?,
         commands: vec![CommandSpec {
             program: entry_name.to_string(),
-            args: vec![],
+            args: command_args,
             working_dir: "/work".into(),
             allowed_env_keys: vec![],
         }],
@@ -117,6 +118,11 @@ async fn run_probe(
     } else {
         "probe".to_string()
     };
+    let command_args = if probe == "args_echo" {
+        vec!["alpha".to_string(), "beta".to_string()]
+    } else {
+        vec![]
+    };
     let work = work_request(
         workspace_id,
         &operation_key,
@@ -124,6 +130,7 @@ async fn run_probe(
         &rootfs,
         digest_override.unwrap_or(payload_digest),
         &entry_name,
+        command_args,
     )?;
     Ok(run_project_once(
         orchestrator,
@@ -155,10 +162,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "success".into());
     let orchestrator = orchestrator();
     match mode.as_str() {
-        "success" | "large" | "package" | "package-bad" | "package-link" | "package-checksum"
-        | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
+        "success" | "large" | "args" | "package" | "package-bad" | "package-link"
+        | "package-checksum" | "timeout" | "cpu" | "memory" | "disk" | "network" | "fork" => {
             let (probe, wall, cpu_seconds) = match mode.as_str() {
                 "large" => ("large_success", Duration::from_secs(2), 5),
+                "args" => ("args_echo", Duration::from_secs(2), 5),
                 "package" => ("package", Duration::from_secs(2), 5),
                 "package-bad" => ("package_bad", Duration::from_secs(2), 5),
                 "package-link" => ("package_link", Duration::from_secs(2), 5),
@@ -243,6 +251,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &rootfs,
                 payload_digest,
                 "probe",
+                vec![],
             )?;
             let mut spec = microvm_spec_from_work(&work, workspace_id, kernel, rootfs)?;
             spec.init_path = Some("/fio-project".into());

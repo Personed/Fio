@@ -70,6 +70,7 @@ pub struct ProjectWorkContext {
     pub credential_expires_at_unix: u64,
     pub entry_name: String,
     pub package_format: ProjectPackageFormat,
+    pub command_args: Vec<String>,
     pub payload_digest: String,
     pub payload_bytes: u64,
     pub protocol_version: u16,

@@ -172,6 +172,14 @@ fn valid_path_component(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+fn valid_command_args(args: &[String]) -> bool {
+    args.len() <= 16
+        && args.iter().map(String::len).sum::<usize>() <= 1024
+        && args
+            .iter()
+            .all(|arg| !arg.is_empty() && arg.len() <= 128 && !arg.contains('\0'))
+}
+
 fn valid_entry_for_format(entry_name: &str, package_format: ProjectPackageFormat) -> bool {
     match package_format {
         ProjectPackageFormat::Executable => valid_path_component(entry_name),
@@ -202,6 +210,22 @@ pub async fn run_project_once(
     if !valid_entry_for_format(&input.entry_name, input.package_format) {
         return Err(FirecrackerError::InvalidSpec(
             "nome de entrada inseguro".into(),
+        ));
+    }
+    if input.work.commands.len() != 1 {
+        return Err(FirecrackerError::InvalidSpec(
+            "execução inicial de projeto exige exatamente um comando contratado".into(),
+        ));
+    }
+    let command = &input.work.commands[0];
+    if command.program != input.entry_name || command.working_dir != "/work" {
+        return Err(FirecrackerError::InvalidSpec(
+            "comando contratado diverge da entrada confinada".into(),
+        ));
+    }
+    if !valid_command_args(&command.args) {
+        return Err(FirecrackerError::InvalidSpec(
+            "argumentos do comando fora do limite contratado".into(),
         ));
     }
     let payload_digest = hex::encode(Sha256::digest(&input.payload));
@@ -248,6 +272,7 @@ pub async fn run_project_once(
         credential_expires_at_unix: credential.expires_at_unix,
         entry_name: input.entry_name,
         package_format: input.package_format,
+        command_args: command.args.clone(),
         payload_digest: payload_digest.clone(),
         payload_bytes: input.payload.len() as u64,
         protocol_version: PROJECT_PROTOCOL_VERSION,

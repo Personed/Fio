@@ -34,7 +34,7 @@ project_pid=$!
 wait "$agent_pid"
 wait "$project_pid"
 
-for mode in success large package package-bad package-link package-checksum sequence timeout cpu memory disk network fork tamper; do
+for mode in success large args package package-bad package-link package-checksum sequence timeout cpu memory disk network fork tamper; do
   sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
   run_as_root FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
 done
@@ -61,6 +61,10 @@ large=load('large.json')
 assert large['result']['exit_code']==43
 assert large['result']['stdout']=='large-ok\n'
 assert large['destroyed_at_epoch_seconds']>0
+args=load('args.json')
+assert args['result']['exit_code']==45
+assert args['result']['stdout']=='args-ok\n'
+assert args['destroyed_at_epoch_seconds']>0
 package=load('package.json')
 assert package['result']['exit_code']==44
 assert package['result']['stdout']=='package-ok\n'
@@ -116,6 +120,7 @@ assert 'KVM' in err or 'kvm' in err
 print(json.dumps({
   'success_exit': success['result']['exit_code'],
   'large_streamed_exit': large['result']['exit_code'],
+  'contract_args_exit': args['result']['exit_code'],
   'package_exit': package['result']['exit_code'],
   'package_traversal_rejected': package_bad['result']['exit_code'] is None,
   'package_link_rejected': package_link['result']['exit_code'] is None,

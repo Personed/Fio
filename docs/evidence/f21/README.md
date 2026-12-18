@@ -6,6 +6,7 @@
 - Limite simultâneo do espaço aplicado transacionalmente na ativação de planos; a terceira ativação sintética foi recusada com `simultaneous_limit_reached`.
 - Preferências de fuso, horário local, quietude, limite e pausa total.
 - Rotinas locais versionadas em fila durável, com criação idempotente, pausa, retomada, silêncio, reagendamento e retomada após queda.
+- Rotinas por evento persistido para alteração/espera de objetivo, decisão solicitada e dependência liberada, sem job em repouso e com coalescimento de gerações antigas.
 - Resumos/alertas internos determinísticos deduplicados por causa e revisão; nenhuma inferência nova foi criada pela rotina.
 - Interface em Projetos/Decisões para ordem, preferências, rotinas e notificações.
 
@@ -30,10 +31,16 @@ Os fixtures de plano usados para provar o limite simultâneo foram inseridos dir
 - `foco-teclado.webp`, `tema-escuro.webp`, `xss-check.json`, `ui-console.txt`: foco, tema escuro, XSS como texto e console sem erro crítico.
 - `ui-reteste.mp4`: gravação comprimida do reteste em navegador real após as correções de formulário e overflow.
 - `ui-reteste-animado.webp`: versão animada curta usada como evidência visual no PR.
+- `evento-formulario.webp`, `evento-aguardando.webp`, `evento-notificacao.webp`: rotina por evento criada pela UI, repouso sem job e notificação após alteração persistida do objetivo.
+- `evento-local-sem-event-key.webp`: rotina local sem `event_key` indevida.
+- `evento-silenciada.webp`, `evento-mobile-360.webp`, `evento-mobile-dark.webp`, `evento-foco.webp`, `evento-xss-texto.webp`, `evento-*.json`, `evento-console.txt`: reteste de silêncio, mobile, tema, foco, injeção e console.
+- `evento-resposta-pos-correcao.json` e `evento-espera-resposta.json`: após o achado de higiene da UI, a criação por evento persiste `local_time=null` em vez do horário oculto; a rotina de espera também fica sem job em repouso.
+- `evento-aguardando-pos-correcao.webp`, `evento-notificacao-pos-correcao.webp`, `evento-mobile-pos-correcao.webp`, `evento-higiene-*.txt`, `ui-evento-final-evidence.json`, `ui-evento-final.mp4` e `ui-evento-final-animado.webp`: reteste final em navegador real confirmando `local_time=null`, ausência de job inicial, reação ao objetivo e 360 px sem overflow.
+- `ui-evento.mp4` e `ui-evento-animado.webp`: gravação do reteste de rotinas por evento.
 
 ## Limitações que permanecem em F21
 
-- Rotinas por evento ainda não estão implementadas; somente horário local nesta fatia.
+- Rotinas por evento cobrem o catálogo inicial `goal_changed`, `goal_waiting`, `decision_requested` e `dependency_released`; eventos de entrega, fonte, cliente e executor ainda não estão no catálogo.
 - A proteção contra inanição é dentro do espaço/projetos; justiça global entre contas ainda exige instrumentação do escalonador/executor.
 - O limite simultâneo é enforcement na ativação de planos, não ainda admission control completo do executor Firecracker.
 - Notificações são internas ao espaço; não há envio externo, WhatsApp/email ou preferência de consentimento de canal nesta fatia.

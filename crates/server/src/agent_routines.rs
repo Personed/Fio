@@ -100,6 +100,13 @@ fn time_valid(value: &str) -> bool {
     parse_hhmm(value).is_some()
 }
 
+fn valid_event_key(value: &str) -> bool {
+    matches!(
+        value,
+        "goal_changed" | "goal_waiting" | "decision_requested" | "dependency_released"
+    )
+}
+
 #[derive(Clone)]
 struct Preferences {
     timezone: String,
@@ -152,17 +159,33 @@ async fn ensure_preferences_tx(
     .await
 }
 
+fn routine_matches(
+    row: &sqlx::postgres::PgRow,
+    kind: &str,
+    schedule_kind: &str,
+    event_key: &Option<String>,
+    local_time: &Option<String>,
+    timezone: &str,
+) -> bool {
+    row.get::<String, _>("kind") == kind
+        && row.get::<String, _>("schedule_kind") == schedule_kind
+        && row.get::<Option<String>, _>("event_key") == *event_key
+        && row.get::<Option<String>, _>("local_time") == *local_time
+        && row.get::<String, _>("timezone") == timezone
+}
+
 fn routine_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
     serde_json::json!({
         "id": row.get::<Uuid, _>("id"),
         "routine_key": row.get::<String, _>("routine_key"),
         "kind": row.get::<String, _>("kind"),
         "schedule_kind": row.get::<String, _>("schedule_kind"),
+        "event_key": row.get::<Option<String>, _>("event_key"),
         "local_time": row.get::<Option<String>, _>("local_time"),
         "timezone": row.get::<String, _>("timezone"),
         "paused": row.get::<bool, _>("paused"),
         "silent_until": row.get::<Option<DateTime<Utc>>, _>("silent_until").map(|value| value.to_rfc3339()),
-        "next_run_at": row.get::<DateTime<Utc>, _>("next_run_at").to_rfc3339(),
+        "next_run_at": row.get::<Option<DateTime<Utc>>, _>("next_run_at").map(|value| value.to_rfc3339()),
         "current_job_id": row.get::<Option<Uuid>, _>("current_job_id"),
         "cursor": row.get::<serde_json::Value, _>("cursor"),
         "version": row.get::<i32, _>("version"),
@@ -180,10 +203,51 @@ async fn schedule_routine_job_tx(
     run_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<Uuid, sqlx::Error> {
+    schedule_routine_job_inner_tx(
+        tx,
+        workspace_id,
+        routine_id,
+        actor_user_id,
+        version,
+        run_at,
+        reason,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn schedule_routine_job_inner_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    routine_id: Uuid,
+    actor_user_id: Uuid,
+    version: i32,
+    run_at: DateTime<Utc>,
+    reason: &str,
+    event_key: Option<&str>,
+    trigger_key: Option<&str>,
+    event_payload: Option<serde_json::Value>,
+) -> Result<Uuid, sqlx::Error> {
+    let trigger_part = trigger_key
+        .map(|value| format!(":{value}"))
+        .unwrap_or_default();
     let dedupe_key = format!(
-        "agent-routine:{routine_id}:v{version}:{}",
+        "agent-routine:{routine_id}:v{version}:{}{trigger_part}",
         run_at.timestamp()
     );
+    let mut payload = serde_json::json!({
+        "routine_id": routine_id,
+        "routine_version": version,
+        "created_by_user_id": actor_user_id,
+    });
+    if let (Some(event_key), Some(trigger_key)) = (event_key, trigger_key) {
+        payload["event_key"] = serde_json::json!(event_key);
+        payload["trigger_key"] = serde_json::json!(trigger_key);
+        payload["event"] = event_payload.unwrap_or_else(|| serde_json::json!({}));
+    }
     sqlx::query(
         "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
          VALUES ($1,$2,'agent_routine',$3,$4)
@@ -192,11 +256,7 @@ async fn schedule_routine_job_tx(
     .bind(workspace_id)
     .bind(Uuid::new_v4())
     .bind(&dedupe_key)
-    .bind(serde_json::json!({
-        "routine_id": routine_id,
-        "routine_version": version,
-        "created_by_user_id": actor_user_id,
-    }))
+    .bind(payload)
     .execute(&mut **tx)
     .await?;
     let job_id = sqlx::query_scalar::<_, Uuid>(
@@ -229,18 +289,60 @@ async fn schedule_routine_job_tx(
     .await?;
     sqlx::query(
         "UPDATE agent_routines
-         SET current_job_id = $4, next_run_at = $5, version = $6, updated_at = now()
+         SET current_job_id = $3, next_run_at = $4, version = $5, updated_at = now()
          WHERE workspace_id = $1 AND id = $2",
     )
     .bind(workspace_id)
     .bind(routine_id)
-    .bind(actor_user_id)
     .bind(job_id)
     .bind(run_at)
     .bind(version)
     .execute(&mut **tx)
     .await?;
     Ok(job_id)
+}
+
+pub(crate) async fn enqueue_agent_event_routines_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    event_key: &str,
+    trigger_key: &str,
+    payload: serde_json::Value,
+) -> Result<usize, sqlx::Error> {
+    if trigger_key.trim().is_empty() || trigger_key.len() > 120 {
+        return Ok(0);
+    }
+    let routines = sqlx::query(
+        "SELECT * FROM agent_routines
+         WHERE workspace_id=$1 AND schedule_kind='event' AND event_key=$2 AND paused=false
+         ORDER BY created_at LIMIT 100
+         FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(event_key)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut scheduled = 0usize;
+    for routine in routines {
+        let version = routine.get::<i32, _>("version") + 1;
+        let routine_id = routine.get::<Uuid, _>("id");
+        let actor_user_id = routine.get::<Uuid, _>("created_by_user_id");
+        schedule_routine_job_inner_tx(
+            tx,
+            workspace_id,
+            routine_id,
+            actor_user_id,
+            version,
+            Utc::now(),
+            "rotina disparada por evento persistido",
+            Some(event_key),
+            Some(trigger_key),
+            Some(payload.clone()),
+        )
+        .await?;
+        scheduled += 1;
+    }
+    Ok(scheduled)
 }
 
 async fn cancel_routine_job_tx(
@@ -435,6 +537,7 @@ pub async fn put_notification_preferences(
         let routines = sqlx::query(
             "SELECT id, version, timezone, local_time FROM agent_routines
              WHERE workspace_id=$1 AND paused=false AND current_job_id IS NULL
+               AND schedule_kind='local_time'
              LIMIT 100",
         )
         .bind(auth.workspace_id)
@@ -489,6 +592,7 @@ pub struct CreateRoutineRequest {
     schedule_kind: String,
     local_time: Option<String>,
     timezone: Option<String>,
+    event_key: Option<String>,
 }
 
 pub async fn create_agent_routine(
@@ -513,14 +617,27 @@ pub async fn create_agent_routine(
     if !matches!(
         request.kind.as_str(),
         "project_summary" | "pending_third_party" | "client_followup"
-    ) || request.schedule_kind != "local_time"
+    ) || !matches!(request.schedule_kind.as_str(), "local_time" | "event")
     {
         return error(
             StatusCode::BAD_REQUEST,
             "invalid_routine_kind",
-            "rotina precisa ser de tipo suportado e agendada por horário local nesta fatia",
+            "rotina precisa ser de tipo suportado com horário local ou evento conhecido",
         );
     }
+    let is_event = request.schedule_kind == "event";
+    if is_event && !request.event_key.as_deref().is_some_and(valid_event_key) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid_event_key",
+            "evento precisa ser goal_changed, goal_waiting, decision_requested ou dependency_released",
+        );
+    }
+    let event_key = if is_event {
+        request.event_key.clone()
+    } else {
+        None
+    };
     let mut tx = match state.db.pool().begin().await {
         Ok(tx) => tx,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -539,24 +656,32 @@ pub async fn create_agent_routine(
         .timezone
         .clone()
         .unwrap_or_else(|| preferences.timezone.clone());
-    let local_time = request
-        .local_time
-        .clone()
-        .unwrap_or_else(|| preferences.summary_local_time.clone());
-    let Some(timezone) = parse_timezone(&timezone_name) else {
+    let local_time = if is_event {
+        None
+    } else {
+        Some(
+            request
+                .local_time
+                .clone()
+                .unwrap_or_else(|| preferences.summary_local_time.clone()),
+        )
+    };
+    if parse_timezone(&timezone_name).is_none() {
         return error(
             StatusCode::BAD_REQUEST,
             "invalid_timezone",
             "fuso IANA inválido",
         );
-    };
-    let Some(time) = parse_hhmm(&local_time) else {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "invalid_local_time",
-            "horário local precisa estar em HH:MM",
-        );
-    };
+    }
+    if let Some(local_time) = local_time.as_deref() {
+        if parse_hhmm(local_time).is_none() {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "invalid_local_time",
+                "horário local precisa estar em HH:MM",
+            );
+        }
+    }
     let existing =
         sqlx::query("SELECT * FROM agent_routines WHERE workspace_id=$1 AND routine_key=$2")
             .bind(auth.workspace_id)
@@ -565,11 +690,14 @@ pub async fn create_agent_routine(
             .await;
     match existing {
         Ok(Some(row)) => {
-            let same = row.get::<String, _>("kind") == request.kind
-                && row.get::<String, _>("schedule_kind") == request.schedule_kind
-                && row.get::<Option<String>, _>("local_time").as_deref()
-                    == Some(local_time.as_str())
-                && row.get::<String, _>("timezone") == timezone_name;
+            let same = routine_matches(
+                &row,
+                &request.kind,
+                &request.schedule_kind,
+                &event_key,
+                &local_time,
+                &timezone_name,
+            );
             if !same {
                 return error(
                     StatusCode::CONFLICT,
@@ -586,17 +714,27 @@ pub async fn create_agent_routine(
     }
     let routine_id = Uuid::new_v4();
     let now = Utc::now();
-    let next_run = next_local_run(now, timezone, time);
+    let next_run = if is_event {
+        None
+    } else {
+        let time = parse_hhmm(local_time.as_deref().unwrap_or("09:00"))
+            .unwrap_or_else(|| NaiveTime::from_hms_opt(9, 0, 0).expect("horário fixo válido"));
+        let timezone = parse_timezone(&timezone_name).unwrap_or(chrono_tz::UTC);
+        Some(next_local_run(now, timezone, time))
+    };
     let inserted = sqlx::query(
         "INSERT INTO agent_routines (
-           workspace_id,id,routine_key,kind,schedule_kind,local_time,timezone,next_run_at,created_by_user_id
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *",
+           workspace_id,id,routine_key,kind,schedule_kind,event_key,local_time,timezone,next_run_at,created_by_user_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         ON CONFLICT (workspace_id, routine_key) DO NOTHING
+         RETURNING *",
     )
     .bind(auth.workspace_id)
     .bind(routine_id)
     .bind(&request.routine_key)
     .bind(&request.kind)
     .bind(&request.schedule_kind)
+    .bind(&event_key)
     .bind(&local_time)
     .bind(&timezone_name)
     .bind(next_run)
@@ -605,21 +743,62 @@ pub async fn create_agent_routine(
     .await;
     let _row = match inserted {
         Ok(Some(row)) => row,
-        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Ok(None) => {
+            let existing = sqlx::query(
+                "SELECT * FROM agent_routines WHERE workspace_id=$1 AND routine_key=$2",
+            )
+            .bind(auth.workspace_id)
+            .bind(&request.routine_key)
+            .fetch_optional(&mut *tx)
+            .await;
+            match existing {
+                Ok(Some(row))
+                    if routine_matches(
+                        &row,
+                        &request.kind,
+                        &request.schedule_kind,
+                        &event_key,
+                        &local_time,
+                        &timezone_name,
+                    ) =>
+                {
+                    let body = routine_json(&row);
+                    if tx.commit().await.is_err() {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    return (StatusCode::OK, Json(body)).into_response();
+                }
+                Ok(Some(_)) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "routine_conflict",
+                        "a chave já foi usada com outra rotina",
+                    );
+                }
+                Ok(None) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    if schedule_routine_job_tx(
-        &mut tx,
-        auth.workspace_id,
-        routine_id,
-        auth.user_id,
-        1,
-        next_run,
-        "rotina local inicial agendada",
-    )
-    .await
-    .is_err()
-    {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    if !is_event {
+        let Some(next_run) = next_run else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        if schedule_routine_job_tx(
+            &mut tx,
+            auth.workspace_id,
+            routine_id,
+            auth.user_id,
+            1,
+            next_run,
+            "rotina local inicial agendada",
+        )
+        .await
+        .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     }
     let row = match sqlx::query("SELECT * FROM agent_routines WHERE workspace_id=$1 AND id=$2")
         .bind(auth.workspace_id)
@@ -673,6 +852,7 @@ pub struct PatchRoutineRequest {
     silent_until: Option<DateTime<Utc>>,
     timezone: Option<String>,
     local_time: Option<String>,
+    event_key: Option<String>,
 }
 
 pub async fn patch_agent_routine(
@@ -748,29 +928,61 @@ pub async fn patch_agent_routine(
             }
         }
         "resume" | "reschedule" | "silence" => {
+            let schedule_kind = row.get::<String, _>("schedule_kind");
+            let is_event = schedule_kind == "event";
             let timezone_name = request
                 .timezone
                 .clone()
                 .unwrap_or_else(|| row.get::<String, _>("timezone"));
-            let local_time = request
-                .local_time
-                .clone()
-                .or_else(|| row.get::<Option<String>, _>("local_time"))
-                .unwrap_or_else(|| "09:00".into());
-            let Some(timezone) = parse_timezone(&timezone_name) else {
+            let event_key = if is_event {
+                request
+                    .event_key
+                    .clone()
+                    .or_else(|| row.get::<Option<String>, _>("event_key"))
+            } else {
+                None
+            };
+            if is_event && !event_key.as_deref().is_some_and(valid_event_key) {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_event_key",
+                    "evento precisa ser goal_changed, goal_waiting, decision_requested ou dependency_released",
+                );
+            }
+            let local_time = if is_event {
+                None
+            } else {
+                Some(
+                    request
+                        .local_time
+                        .clone()
+                        .or_else(|| row.get::<Option<String>, _>("local_time"))
+                        .unwrap_or_else(|| "09:00".into()),
+                )
+            };
+            if parse_timezone(&timezone_name).is_none() {
                 return error(
                     StatusCode::BAD_REQUEST,
                     "invalid_timezone",
                     "fuso IANA inválido",
                 );
-            };
-            let Some(time) = parse_hhmm(&local_time) else {
+            }
+            if let Some(value) = local_time.as_deref() {
+                if parse_hhmm(value).is_none() {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_local_time",
+                        "horário local precisa estar em HH:MM",
+                    );
+                }
+            }
+            if !is_event && local_time.is_none() {
                 return error(
                     StatusCode::BAD_REQUEST,
                     "invalid_local_time",
                     "horário local precisa estar em HH:MM",
                 );
-            };
+            }
             let silent_until = if request.action == "silence" {
                 let Some(value) = request.silent_until else {
                     return error(
@@ -808,7 +1020,7 @@ pub async fn patch_agent_routine(
             }
             if sqlx::query(
                 "UPDATE agent_routines
-                 SET paused=false, silent_until=$3, timezone=$4, local_time=$5, version=$6, updated_at=now()
+                 SET paused=false, silent_until=$3, timezone=$4, local_time=$5, event_key=$6, version=$7, updated_at=now()
                  WHERE workspace_id=$1 AND id=$2",
             )
             .bind(auth.workspace_id)
@@ -816,6 +1028,7 @@ pub async fn patch_agent_routine(
             .bind(silent_until)
             .bind(&timezone_name)
             .bind(&local_time)
+            .bind(&event_key)
             .bind(version)
             .execute(&mut *tx)
             .await
@@ -823,25 +1036,32 @@ pub async fn patch_agent_routine(
             {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            let mut run_at = next_local_run(Utc::now(), timezone, time);
-            if let Some(silent) = silent_until {
-                if silent > run_at {
-                    run_at = silent;
+            if !is_event {
+                let time =
+                    parse_hhmm(local_time.as_deref().unwrap_or("09:00")).unwrap_or_else(|| {
+                        NaiveTime::from_hms_opt(9, 0, 0).expect("horário fixo válido")
+                    });
+                let timezone = parse_timezone(&timezone_name).unwrap_or(chrono_tz::UTC);
+                let mut run_at = next_local_run(Utc::now(), timezone, time);
+                if let Some(silent) = silent_until {
+                    if silent > run_at {
+                        run_at = silent;
+                    }
                 }
-            }
-            if schedule_routine_job_tx(
-                &mut tx,
-                auth.workspace_id,
-                routine_id,
-                auth.user_id,
-                version,
-                run_at,
-                "rotina reagendada",
-            )
-            .await
-            .is_err()
-            {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                if schedule_routine_job_tx(
+                    &mut tx,
+                    auth.workspace_id,
+                    routine_id,
+                    auth.user_id,
+                    version,
+                    run_at,
+                    "rotina reagendada",
+                )
+                .await
+                .is_err()
+                {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
             }
         }
         _ => {
@@ -1176,6 +1396,14 @@ async fn process_agent_routine_job(
         .and_then(|value| value.as_str())
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or(sqlx::Error::RowNotFound)?;
+    let event_key = payload
+        .get("event_key")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    let trigger_key = payload
+        .get("trigger_key")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
     let mut tx = state.db.pool().begin().await?;
     set_context(&mut tx, workspace_id, actor_user_id).await?;
     let routine =
@@ -1211,6 +1439,7 @@ async fn process_agent_routine_job(
     );
     let silent_until = routine.get::<Option<DateTime<Utc>>, _>("silent_until");
     let paused = routine.get::<bool, _>("paused") || preferences.pause_all;
+    let is_event = routine.get::<String, _>("schedule_kind") == "event";
     let should_defer = silent_until.is_some_and(|value| value > now) || quiet_end.is_some();
     let next_version = routine_version + 1;
     if paused {
@@ -1228,7 +1457,11 @@ async fn process_agent_routine_job(
         return Ok(());
     }
     if should_defer {
-        let mut next_run = next_local_run(now, timezone, local_time);
+        let mut next_run = if is_event {
+            now + Duration::minutes(1)
+        } else {
+            next_local_run(now, timezone, local_time)
+        };
         if let Some(silent) = silent_until {
             if silent > next_run {
                 next_run = silent;
@@ -1239,7 +1472,7 @@ async fn process_agent_routine_job(
                 next_run = quiet;
             }
         }
-        schedule_routine_job_tx(
+        schedule_routine_job_inner_tx(
             &mut tx,
             workspace_id,
             routine_id,
@@ -1247,6 +1480,9 @@ async fn process_agent_routine_job(
             next_version,
             next_run,
             "rotina adiada por pausa, silêncio ou período de quietude",
+            event_key.as_deref(),
+            trigger_key.as_deref(),
+            payload.get("event").cloned(),
         )
         .await?;
         tx.commit().await?;
@@ -1273,19 +1509,34 @@ async fn process_agent_routine_job(
         "at": now.to_rfc3339(),
         "inserted_notifications": inserted,
         "model_invocations": 0,
+        "event_key": event_key,
+        "trigger_key": trigger_key,
     }).to_string())
     .execute(&mut *tx)
     .await?;
-    schedule_routine_job_tx(
-        &mut tx,
-        workspace_id,
-        routine_id,
-        actor_user_id,
-        next_version,
-        next_run,
-        "próxima rotina local agendada",
-    )
-    .await?;
+    if is_event {
+        sqlx::query(
+            "UPDATE agent_routines
+             SET current_job_id=NULL, next_run_at=NULL, version=$3, updated_at=now()
+             WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(workspace_id)
+        .bind(routine_id)
+        .bind(next_version)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        schedule_routine_job_tx(
+            &mut tx,
+            workspace_id,
+            routine_id,
+            actor_user_id,
+            next_version,
+            next_run,
+            "próxima rotina local agendada",
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(())
 }

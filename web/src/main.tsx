@@ -322,11 +322,12 @@ type RotinaAgente = {
   routine_key: string;
   kind: string;
   schedule_kind: string;
+  event_key: string | null;
   local_time: string | null;
   timezone: string;
   paused: boolean;
   silent_until: string | null;
-  next_run_at: string;
+  next_run_at: string | null;
   current_job_id: string | null;
   version: number;
 };
@@ -1323,7 +1324,7 @@ function SecaoRotinasNotificacoes({
   notificacoes: NotificacaoAgente[];
   ocupado: boolean;
   onSalvarPreferencias: (entrada: PreferenciasNotificacao) => Promise<boolean>;
-  onCriarRotina: (entrada: { routine_key: string; kind: string; local_time: string; timezone: string }) => Promise<boolean>;
+  onCriarRotina: (entrada: { routine_key: string; kind: string; schedule_kind: string; event_key?: string; local_time?: string; timezone: string }) => Promise<boolean>;
   onAcaoRotina: (rotina: RotinaAgente, acao: 'pause' | 'resume' | 'silence') => Promise<boolean>;
 }) {
   const [form, setForm] = useState<PreferenciasNotificacao>(preferencias ?? {
@@ -1342,6 +1343,8 @@ function SecaoRotinasNotificacoes({
   const [rotinaForm, setRotinaForm] = useState({
     routine_key: 'resumo-projetos',
     kind: 'project_summary',
+    schedule_kind: 'local_time',
+    event_key: 'goal_changed',
     local_time: '09:00',
     timezone: preferencias?.timezone ?? 'UTC',
   });
@@ -1382,17 +1385,34 @@ function SecaoRotinasNotificacoes({
               <option value="client_followup">Retornos devidos</option>
             </select>
           </label>
-          <label>Horário local<input type="time" value={rotinaForm.local_time} onChange={(event) => setRotinaForm({ ...rotinaForm, local_time: event.target.value })} /></label>
+          <label>Agendamento
+            <select value={rotinaForm.schedule_kind} onChange={(event) => setRotinaForm({ ...rotinaForm, schedule_kind: event.target.value })}>
+              <option value="local_time">Horário local</option>
+              <option value="event">Evento persistido</option>
+            </select>
+          </label>
+          {rotinaForm.schedule_kind === 'event' ? (
+            <label>Evento
+              <select value={rotinaForm.event_key} onChange={(event) => setRotinaForm({ ...rotinaForm, event_key: event.target.value })}>
+                <option value="goal_changed">Objetivo alterado</option>
+                <option value="goal_waiting">Objetivo passou a esperar</option>
+                <option value="decision_requested">Decisão solicitada</option>
+                <option value="dependency_released">Dependência liberada</option>
+              </select>
+            </label>
+          ) : (
+            <label>Horário local<input type="time" value={rotinaForm.local_time} onChange={(event) => setRotinaForm({ ...rotinaForm, local_time: event.target.value })} /></label>
+          )}
           <label>Fuso da rotina<input value={rotinaForm.timezone} onChange={(event) => setRotinaForm({ ...rotinaForm, timezone: event.target.value })} /></label>
         </div>
-        <button type="submit" disabled={ocupado || !rotinaForm.routine_key.trim()}>Criar rotina local</button>
+        <button type="submit" disabled={ocupado || !rotinaForm.routine_key.trim()}>{rotinaForm.schedule_kind === 'event' ? 'Criar rotina por evento' : 'Criar rotina local'}</button>
       </form>
       {rotinas.length > 0 && (
         <ul className="lista-rotinas">
           {rotinas.map((rotina) => (
             <li key={rotina.id}>
-              <strong>{rotina.routine_key}</strong> · {rotina.kind} · {rotina.local_time ?? rotina.schedule_kind} em {rotina.timezone}<br />
-              <small>próxima execução {new Date(rotina.next_run_at).toLocaleString('pt-BR')} · versão {rotina.version}{rotina.paused ? ' · pausada' : ''}{rotina.silent_until ? ' · silenciada' : ''}</small>
+              <strong>{rotina.routine_key}</strong> · {rotina.kind} · {rotina.schedule_kind === 'event' ? `evento ${rotina.event_key ?? ''}` : rotina.local_time} em {rotina.timezone}<br />
+              <small>{rotina.next_run_at ? `próxima execução ${new Date(rotina.next_run_at).toLocaleString('pt-BR')}` : 'aguardando evento persistido'} · versão {rotina.version}{rotina.paused ? ' · pausada' : ''}{rotina.silent_until ? ' · silenciada' : ''}</small>
               <span className="card-actions">
                 {!rotina.paused && <button type="button" disabled={ocupado} onClick={() => void onAcaoRotina(rotina, 'pause')}>Pausar</button>}
                 {rotina.paused && <button type="button" disabled={ocupado} onClick={() => void onAcaoRotina(rotina, 'resume')}>Retomar</button>}
@@ -1941,14 +1961,11 @@ function App() {
     }
   }
 
-  async function criarRotinaAgente(entrada: { routine_key: string; kind: string; local_time: string; timezone: string }) {
+  async function criarRotinaAgente(entrada: { routine_key: string; kind: string; schedule_kind: string; event_key?: string; local_time?: string; timezone: string }) {
     setErroAcao('');
     setDecisaoOcupada('rotina-criar');
     try {
-      await api<RotinaAgente>('/v1/agent-routines', mutacao('POST', {
-        ...entrada,
-        schedule_kind: 'local_time',
-      }));
+      await api<RotinaAgente>('/v1/agent-routines', mutacao('POST', entrada));
       await carregar(true);
       return true;
     } catch (error) {
@@ -1971,6 +1988,7 @@ function App() {
       if (acao === 'resume') {
         payload.timezone = rotina.timezone;
         payload.local_time = rotina.local_time;
+        payload.event_key = rotina.event_key;
       }
       await api<RotinaAgente>(`/v1/agent-routines/${rotina.id}`, mutacao('PATCH', payload));
       await carregar(true);

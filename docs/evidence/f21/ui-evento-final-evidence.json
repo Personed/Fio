@@ -1,0 +1,11 @@
+{
+  "scope":"reteste focado da correção de higiene local_time em rotinas de evento",
+  "routine":"evento-ui3",
+  "ui_created":true,
+  "initial":{"schedule_kind":"event","event_key":"goal_changed","local_time":null,"next_run_at":null,"current_job_id":null,"pending_jobs":0,"version":1},
+  "goal_created_status":201,
+  "reaction":{"notifications_before":7,"notifications_after":8,"routine_version":3,"cursor_event_key":"goal_changed","model_invocations":0,"local_time_after":null,"next_run_at_after":null,"current_job_id_after":null},
+  "mobile":{"innerWidth":360,"clientWidth":360,"scrollWidth":360,"scrollX":0,"maxScrollX":0,"overflowElements":0},
+  "console":"sem erros críticos",
+  "note":"inserted_notifications=0 na rotina nova por deduplicação com evento-objetivo preexistente; notificação global goals:10 apareceu e cursor/versão avançaram"
+}

@@ -1,0 +1,1 @@
+Console final: nenhum erro ou exceção crítica. Somente logs de desenvolvimento do Vite/React DevTools e reconexões durante reinício local do backend/frontend de setup.

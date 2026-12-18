@@ -237,11 +237,11 @@ async fn openapi() -> Json<serde_json::Value> {
                 "put": { "summary": "Atualiza preferências de rotinas e notificações", "responses": { "200": { "description": "Preferências atualizadas" }, "400": { "description": "Fuso, horário ou limite inválido" } } }
             },
             "/v1/agent-routines": {
-                "post": { "summary": "Cria rotina local determinística de resumo, terceiros ou retorno devido", "responses": { "201": { "description": "Rotina criada" }, "200": { "description": "Mesma rotina repetida" }, "409": { "description": "Chave com configuração diferente" } } },
+                "post": { "summary": "Cria rotina determinística por horário local ou evento persistido para resumo, terceiros ou retorno devido", "responses": { "201": { "description": "Rotina criada" }, "200": { "description": "Mesma rotina repetida" }, "409": { "description": "Chave com configuração diferente" } } },
                 "get": { "summary": "Lista rotinas com próximo agendamento e cursor" }
             },
             "/v1/agent-routines/{routine_id}": {
-                "patch": { "summary": "Pausa, retoma, silencia ou reagenda rotina com versão esperada", "responses": { "200": { "description": "Rotina atualizada" }, "409": { "description": "Versão divergente" } } }
+                "patch": { "summary": "Pausa, retoma, silencia ou reagenda rotina local/de evento com versão esperada", "responses": { "200": { "description": "Rotina atualizada" }, "409": { "description": "Versão divergente" } } }
             },
             "/v1/agent-notifications": {
                 "get": { "summary": "Lista notificações determinísticas deduplicadas por causa e revisão" }

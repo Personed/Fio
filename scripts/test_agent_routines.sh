@@ -121,6 +121,22 @@ PY
   status=$(api POST "/v1/goals" "$(cat /tmp/fio-routine-goal-payload.json)" "$outfile")
   [[ "$status" == "201" ]]
 }
+create_waiting_goal() {
+  local outfile="$1" idem="$2" title="$3" project="$4"
+  python3 - "$idem" "$title" "$project" <<'PY' >/tmp/fio-routine-goal-payload.json
+import json,sys
+print(json.dumps({
+ 'idempotency_key':sys.argv[1], 'title':sys.argv[2], 'action':'acompanhar rotina sintética',
+ 'success_condition':'notificação única e retomada sem modelo', 'project_id':sys.argv[3],
+ 'priority':45, 'budget_amount':5, 'budget_currency':'USD',
+ 'wait_condition':{'type':'event','event':'third-party-review'},
+ 'criteria':[{'key':'rotina','description':'critério sintético de rotina','required':True,'expected_proof':{'kind':'check'},'review_policy':'standard'}]
+}))
+PY
+  local status
+  status=$(api POST "/v1/goals" "$(cat /tmp/fio-routine-goal-payload.json)" "$outfile")
+  [[ "$status" == "201" ]]
+}
 create_goal /tmp/fio-routine-goal-a1.json rotina-a1 'Alpha primeiro' "$project_a" 50
 create_goal /tmp/fio-routine-goal-a2.json rotina-a2 'Alpha segundo' "$project_a" 50
 create_goal /tmp/fio-routine-goal-b1.json rotina-b1 'Beta independente' "$project_b" 50
@@ -197,10 +213,23 @@ status=$(api POST /v1/agent-routines '{"routine_key":"resumo-projetos","kind":"p
 [[ "$status" == "201" ]]
 routine_id=$(json_field /tmp/fio-routine-created.json id)
 [[ "$(json_field /tmp/fio-routine-created.json current_job_id)" != "" ]]
+[[ "$(json_field /tmp/fio-routine-created.json event_key)" == "" ]]
 status=$(api POST /v1/agent-routines '{"routine_key":"resumo-projetos","kind":"project_summary","schedule_kind":"local_time","local_time":"09:00","timezone":"UTC"}' /tmp/fio-routine-repeat.json)
 [[ "$status" == "200" ]]
 status=$(api POST /v1/agent-routines '{"routine_key":"resumo-projetos","kind":"client_followup","schedule_kind":"local_time","local_time":"09:00","timezone":"UTC"}' /tmp/fio-routine-conflict.json)
 [[ "$status" == "409" ]]
+concurrent_payload='{"routine_key":"rotina-concorrencia","kind":"project_summary","schedule_kind":"local_time","local_time":"09:00","timezone":"UTC"}'
+curl -sS -o /tmp/fio-routine-conc-a.json -w '%{http_code}' -X POST -H 'content-type: application/json' -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" -d "$concurrent_payload" "$base/v1/agent-routines" >/tmp/fio-routine-conc-a.status &
+conc_a_pid=$!
+curl -sS -o /tmp/fio-routine-conc-b.json -w '%{http_code}' -X POST -H 'content-type: application/json' -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" -d "$concurrent_payload" "$base/v1/agent-routines" >/tmp/fio-routine-conc-b.status &
+conc_b_pid=$!
+wait "$conc_a_pid" "$conc_b_pid"
+python3 - <<'PY'
+statuses=sorted([open('/tmp/fio-routine-conc-a.status').read(),open('/tmp/fio-routine-conc-b.status').read()])
+assert statuses == ['200','201'], statuses
+PY
+[[ "$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE routine_key='rotina-concorrencia'")" == "1" ]]
+[[ "$(db_at_workspace "SELECT count(*) FROM jobs j JOIN agent_routines r ON r.workspace_id=j.workspace_id AND r.current_job_id=j.id WHERE r.routine_key='rotina-concorrencia'")" == "1" ]]
 
 force_due() {
   db_at_workspace "UPDATE job_queue_index SET run_at_unix=1 WHERE id=(SELECT current_job_id FROM agent_routines WHERE id='$routine_id') AND state='pending';" >/dev/null
@@ -336,6 +365,79 @@ status=$(api PUT /v1/notification-preferences "$pref_payload" /tmp/fio-routine-u
 [[ "$status" == "200" ]]
 [[ "$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$routine_id' AND current_job_id IS NOT NULL")" == "1" ]]
 
+status=$(api POST /v1/agent-routines '{"routine_key":"evento-invalido","kind":"project_summary","schedule_kind":"event","event_key":"evento_inventado","timezone":"UTC"}' /tmp/fio-routine-event-invalid.json)
+[[ "$status" == "400" ]]
+status=$(api POST /v1/agent-routines '{"routine_key":"evento-objetivo","kind":"project_summary","schedule_kind":"event","event_key":"goal_changed","timezone":"UTC"}' /tmp/fio-routine-event-created.json)
+[[ "$status" == "201" ]]
+event_routine_id=$(json_field /tmp/fio-routine-event-created.json id)
+[[ "$(json_field /tmp/fio-routine-event-created.json current_job_id)" == "" ]]
+[[ "$(json_field /tmp/fio-routine-event-created.json next_run_at)" == "" ]]
+[[ "$(json_field /tmp/fio-routine-event-created.json local_time)" == "" ]]
+status=$(api POST /v1/agent-routines '{"routine_key":"evento-objetivo","kind":"project_summary","schedule_kind":"event","event_key":"goal_changed","timezone":"UTC"}' /tmp/fio-routine-event-repeat.json)
+[[ "$status" == "200" ]]
+[[ "$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE routine_key='evento-objetivo'")" == "1" ]]
+
+before_event=$(notification_count)
+create_goal /tmp/fio-routine-goal-event.json rotina-evento 'Objetivo que dispara rotina' "$project_b" 70
+event_goal_payload=$(cat /tmp/fio-routine-goal-payload.json)
+for attempt in $(seq 1 60); do
+  count=$(notification_count)
+  (( count > before_event )) && break
+  sleep 0.2
+done
+count=$(notification_count)
+(( count > before_event ))
+[[ "$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$event_routine_id' AND payload->>'event_key'='goal_changed'")" == "1" ]]
+[[ "$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$event_routine_id' AND current_job_id IS NULL AND next_run_at IS NULL")" == "1" ]]
+status=$(api POST "/v1/goals" "$event_goal_payload" /tmp/fio-routine-goal-event-repeat.json)
+[[ "$status" == "200" || "$status" == "201" ]]
+sleep 1
+[[ "$(notification_count)" == "$count" ]]
+
+status=$(api POST /v1/agent-routines '{"routine_key":"evento-espera","kind":"project_summary","schedule_kind":"event","event_key":"goal_waiting","timezone":"UTC"}' /tmp/fio-routine-wait-event-created.json)
+[[ "$status" == "201" ]]
+wait_event_routine_id=$(json_field /tmp/fio-routine-wait-event-created.json id)
+create_waiting_goal /tmp/fio-routine-goal-waiting-event.json rotina-espera-evento 'Objetivo que entra em espera' "$project_b"
+for attempt in $(seq 1 60); do
+  waiting_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$wait_event_routine_id' AND payload->>'event_key'='goal_waiting'")
+  [[ "$waiting_jobs" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$waiting_jobs" == "1" ]]
+for attempt in $(seq 1 60); do
+  waiting_rest=$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$wait_event_routine_id' AND current_job_id IS NULL AND next_run_at IS NULL")
+  [[ "$waiting_rest" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$waiting_rest" == "1" ]]
+
+event_version=$(json_field /tmp/fio-routine-event-created.json version)
+# A versão avançou no processamento do primeiro evento; leia a versão atual antes de pausar.
+status=$(api_get /v1/agent-routines /tmp/fio-routine-event-list.json)
+[[ "$status" == "200" ]]
+event_version=$(python3 - "$event_routine_id" <<'PY'
+import json,sys
+body=json.load(open('/tmp/fio-routine-event-list.json'))
+print(next(row['version'] for row in body['routines'] if row['id']==sys.argv[1]))
+PY
+)
+status=$(api PATCH "/v1/agent-routines/$event_routine_id" "{\"expected_version\":$event_version,\"action\":\"pause\"}" /tmp/fio-routine-event-pause.json)
+[[ "$status" == "200" ]]
+before_paused_event=$(notification_count)
+create_goal /tmp/fio-routine-goal-event-paused.json rotina-evento-pausado 'Objetivo durante rotina pausada' "$project_b" 60
+sleep 1
+[[ "$(notification_count)" == "$before_paused_event" ]]
+event_version=$(json_field /tmp/fio-routine-event-pause.json version)
+status=$(api PATCH "/v1/agent-routines/$event_routine_id" "{\"expected_version\":$event_version,\"action\":\"resume\"}" /tmp/fio-routine-event-resume.json)
+[[ "$status" == "200" ]]
+create_goal /tmp/fio-routine-goal-event-resumed.json rotina-evento-retomado 'Objetivo após retomada da rotina' "$project_b" 60
+for attempt in $(seq 1 60); do
+  new_count=$(notification_count)
+  (( new_count > before_paused_event )) && break
+  sleep 0.2
+done
+[[ "$(notification_count)" -gt "$before_paused_event" ]]
+
 status=$(api_other_get /v1/agent-notifications /tmp/fio-routine-other-notifications.json)
 [[ "$status" == "200" ]]
 python3 - <<'PY'
@@ -349,4 +451,4 @@ import json
 assert json.load(open('/tmp/fio-routine-other-routines.json'))['routines'] == []
 PY
 
-printf 'rotinas F21 validadas: ordenação por dependência/prioridade/prazo/idade com alternância entre projetos, enforcement do limite simultâneo na ativação, resumo determinístico, risco de prazo, deduplicação por causa/revisão, zero inferências, quietude, silêncio, pausa individual/total, reagendamento de fuso, mudança relevante, retomada após queda e isolamento por espaço\n'
+printf 'rotinas F21 validadas: ordenação por dependência/prioridade/prazo/idade com alternância entre projetos, enforcement do limite simultâneo na ativação, resumo determinístico, criação idempotente sob concorrência, risco de prazo, deduplicação por causa/revisão, zero inferências, quietude, silêncio, pausa individual/total, reagendamento de fuso, mudança relevante, retomada após queda, rotinas por alteração/espera de objetivo com deduplicação/pausa/retomada e isolamento por espaço\n'

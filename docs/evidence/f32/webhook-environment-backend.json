@@ -1,0 +1,9 @@
+{
+  "schema": "fio-webhook-environment-evidence-v1",
+  "regression_scope": "scripts/test_plan_catalog.sh no banco PostgreSQL real fio_plan_catalog_test",
+  "environment_mismatch_error": "billing_environment_mismatch",
+  "environment_mismatch_audit": "billing_environment_mismatch|null",
+  "environment_mismatch_commercial_counts": "0|0",
+  "legacy_schema_status": 400,
+  "meaning": "evento HMAC de ambiente live é rejeitado, auditado sem processed_at e não cria assinatura/período; esquema legado sem ambiente é rejeitado antes do processamento comercial"
+}

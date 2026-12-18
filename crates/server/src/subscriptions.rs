@@ -219,6 +219,7 @@ pub struct BillingTestEvent {
     pub schema: String,
     pub event_id: String,
     pub event_type: String,
+    pub environment: String,
     #[serde(default)]
     pub provider_session_id: Option<String>,
     #[serde(default)]
@@ -243,8 +244,8 @@ async fn record_billing_event(
 ) -> Result<(Uuid, bool), BillingEventRecordError> {
     let inserted = sqlx::query(
         "INSERT INTO billing_webhook_events
-         (workspace_id,id,provider,provider_event_id,event_type,payload_digest,payload)
-         VALUES ($1,$2,'test-local',$3,$4,$5,$6)
+         (workspace_id,id,provider,provider_event_id,event_type,environment,payload_digest,payload)
+         VALUES ($1,$2,'test-local',$3,$4,$5,$6,$7)
          ON CONFLICT (provider, provider_event_id) DO NOTHING
          RETURNING id",
     )
@@ -252,6 +253,7 @@ async fn record_billing_event(
     .bind(Uuid::new_v4())
     .bind(&payload.event_id)
     .bind(&payload.event_type)
+    .bind(&payload.environment)
     .bind(payload_digest)
     .bind(serde_json::to_value(payload).unwrap_or_else(|_| serde_json::json!({})))
     .fetch_optional(&mut **tx)
@@ -977,6 +979,8 @@ pub async fn billing_test_webhook(
     };
     if payload.event_id.trim().is_empty()
         || payload.event_id.len() > 120
+        || payload.environment.trim().is_empty()
+        || payload.environment.len() > 40
         || !matches!(
             payload.event_type.as_str(),
             "checkout.completed" | "subscription.renewed" | "subscription.payment_failed"
@@ -990,7 +994,7 @@ pub async fn billing_test_webhook(
         let Some(provider_session_id) = payload.provider_session_id.as_deref() else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if payload.schema != "fio-test-checkout-completed-v1"
+        if payload.schema != "fio-test-checkout-completed-v2"
             || provider_session_id.trim().is_empty()
         {
             return StatusCode::BAD_REQUEST.into_response();
@@ -1015,9 +1019,9 @@ pub async fn billing_test_webhook(
             return StatusCode::BAD_REQUEST.into_response();
         };
         let expected_schema = if payload.event_type == "subscription.renewed" {
-            "fio-test-subscription-renewed-v1"
+            "fio-test-subscription-renewed-v2"
         } else {
-            "fio-test-subscription-payment-failed-v1"
+            "fio-test-subscription-payment-failed-v2"
         };
         if payload.schema != expected_schema
             || provider_subscription_id.trim().is_empty()
@@ -1077,6 +1081,21 @@ pub async fn billing_test_webhook(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
+
+    if payload.environment != "test" {
+        fail_billing_event(
+            tx,
+            workspace_id,
+            event_row_id,
+            "billing_environment_mismatch",
+        )
+        .await;
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "billing_environment_mismatch",
+            "evento de cobrança pertence a outro ambiente",
+        );
+    }
 
     if payload.event_type == "checkout.completed" {
         let checkout_id = route_id;

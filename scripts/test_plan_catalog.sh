@@ -273,18 +273,18 @@ def webhook_post(raw,signature=None):
     except json.JSONDecodeError: parsed={'raw':data}
     return response.status,parsed
 
-def checkout_event(event_id,session,amount=2900,currency='USD'):
-    payload={'schema':'fio-test-checkout-completed-v1','event_id':event_id,'event_type':'checkout.completed','provider_session_id':session,'amount_minor':amount,'currency':currency}
+def checkout_event(event_id,session,amount=2900,currency='USD',environment='test'):
+    payload={'schema':'fio-test-checkout-completed-v2','event_id':event_id,'event_type':'checkout.completed','environment':environment,'provider_session_id':session,'amount_minor':amount,'currency':currency}
     raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
     signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
     return raw,signature
 def renewal_event(event_id,subscription,period_start,amount=2900,currency='USD'):
-    payload={'schema':'fio-test-subscription-renewed-v1','event_id':event_id,'event_type':'subscription.renewed','provider_subscription_id':subscription,'amount_minor':amount,'currency':currency,'period_start':period_start}
+    payload={'schema':'fio-test-subscription-renewed-v2','event_id':event_id,'event_type':'subscription.renewed','environment':'test','provider_subscription_id':subscription,'amount_minor':amount,'currency':currency,'period_start':period_start}
     raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
     signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
     return raw,signature
 def payment_failure_event(event_id,subscription,period_start,amount=2900,currency='USD'):
-    payload={'schema':'fio-test-subscription-payment-failed-v1','event_id':event_id,'event_type':'subscription.payment_failed','provider_subscription_id':subscription,'amount_minor':amount,'currency':currency,'period_start':period_start}
+    payload={'schema':'fio-test-subscription-payment-failed-v2','event_id':event_id,'event_type':'subscription.payment_failed','environment':'test','provider_subscription_id':subscription,'amount_minor':amount,'currency':currency,'period_start':period_start}
     raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
     signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
     return raw,signature
@@ -293,6 +293,21 @@ status,unsigned_event=webhook_post(raw_event)
 assert status==401,(status,unsigned_event)
 status,bad_event=webhook_post(raw_event,'0'*64)
 assert status==401,(status,bad_event)
+legacy_payload={'schema':'fio-test-checkout-completed-v1','event_id':'evt-checkout-legado-sem-ambiente','event_type':'checkout.completed','provider_session_id':checkout_created['provider_session_id'],'amount_minor':2900,'currency':'USD'}
+legacy_raw=json.dumps(legacy_payload,separators=(',',':'),sort_keys=True)
+legacy_signature=hmac.new(b'test-billing-webhook-secret',legacy_raw.encode(),hashlib.sha256).hexdigest()
+status,legacy_event=webhook_post(legacy_raw,legacy_signature)
+assert status==400,(status,legacy_event)
+legacy_http_status=status
+raw_wrong_environment,wrong_environment_signature=checkout_event('evt-checkout-ambiente-divergente',checkout_created['provider_session_id'],environment='live')
+status,wrong_environment_event=webhook_post(raw_wrong_environment,wrong_environment_signature)
+assert status==409 and wrong_environment_event.get('error')=='billing_environment_mismatch',(status,wrong_environment_event)
+wrong_environment_audit=sql(f"SELECT set_config('app.workspace_id', '{checkout_workspace}', false), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', false); SELECT processing_error || '|' || coalesce(processed_at::text,'null') FROM billing_webhook_events WHERE provider_event_id='evt-checkout-ambiente-divergente'")
+assert wrong_environment_audit.stdout.strip().splitlines()[-1]=='billing_environment_mismatch|null',wrong_environment_audit.stdout
+wrong_environment_commercial=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert wrong_environment_commercial.returncode==0 and wrong_environment_commercial.stdout.strip()=='0|0',wrong_environment_commercial.stdout
+wrong_environment_checkout_status=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM checkout_sessions WHERE workspace_id='{checkout_workspace}' AND id='{checkout_id}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert wrong_environment_checkout_status.returncode==0 and wrong_environment_checkout_status.stdout.strip()=='returned',wrong_environment_checkout_status.stdout
 status,completed_event=webhook_post(raw_event,event_signature)
 assert status==200 and completed_event['checkout_status']=='completed',(status,completed_event)
 assert completed_event['event_replay'] is False and completed_event['subscription_replay'] is False,completed_event
@@ -594,11 +609,11 @@ assert bounds[2].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='20',webhook_event_count
+assert webhook_event_count=='21',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
-assert unprocessed_event_count=='9',unprocessed_event_count
+assert unprocessed_event_count=='10',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
@@ -1107,6 +1122,10 @@ print(json.dumps({
  'usage_estimate_additional_usage':solo_usage_estimate['additional_usage'],
  'usage_estimate_external_policy':solo_usage_estimate['external_costs']['policy'],
  'usage_estimate_external_coverage':solo_usage_estimate['external_costs']['coverage'],
+ 'webhook_environment_mismatch_error':wrong_environment_event.get('error'),
+ 'webhook_environment_mismatch_audit':wrong_environment_audit.stdout.strip().splitlines()[-1],
+ 'webhook_environment_mismatch_commercial_counts':wrong_environment_commercial.stdout.strip(),
+ 'webhook_environment_legacy_status':legacy_http_status,
  'usage_estimate_missing_price_disclosure':missing_price_estimate['price_disclosure'],
  'commercial_roles_payer_owner':payer_role['billing_customer_created_by_workspace_owner'],
  'commercial_roles_recipient_subscription_required':recipient_role['subscription_required'],

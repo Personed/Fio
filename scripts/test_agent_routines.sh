@@ -148,17 +148,19 @@ PY
   [[ "$status" == "201" ]]
 }
 create_client_goal() {
-  local outfile="$1" idem="$2" title="$3" project="$4" client="$5" recipient="$6"
-  python3 - "$idem" "$title" "$project" "$client" "$recipient" <<'PY' >/tmp/fio-routine-goal-payload.json
+  local outfile="$1" idem="$2" title="$3" project="$4" client="$5" recipient="$6" wait_json="${7:-}"
+  python3 - "$idem" "$title" "$project" "$client" "$recipient" "$wait_json" <<'PY' >/tmp/fio-routine-goal-payload.json
 import json,sys
-print(json.dumps({
+payload={
  'idempotency_key':sys.argv[1], 'title':sys.argv[2], 'action':'comunicar retorno sintético',
  'success_condition':'decisão de envio registrada sem envio externo', 'project_id':sys.argv[3],
  'priority':42, 'budget_amount':5, 'budget_currency':'USD',
  'request_text':'Cliente pediu retorno sobre a rotina sintética.','expected_outcome':'Resposta de teste preparada sem envio externo.','request_origin':'manual_paste',
  'clients':[{'client_id':sys.argv[4],'recipient_id':sys.argv[5],'role':'primary'}],
  'criteria':[{'key':'envio','description':'retorno de teste preparado','required':True,'expected_proof':{'kind':'message'},'review_policy':'standard'}]
-}))
+}
+if sys.argv[6]: payload['wait_condition']=json.loads(sys.argv[6])
+print(json.dumps(payload))
 PY
   local status
   status=$(api POST "/v1/goals" "$(cat /tmp/fio-routine-goal-payload.json)" "$outfile")
@@ -277,7 +279,8 @@ PY
 [[ "$(db_at_workspace "SELECT count(*) FROM jobs j JOIN agent_routines r ON r.workspace_id=j.workspace_id AND r.current_job_id=j.id WHERE r.routine_key='rotina-concorrencia'")" == "1" ]]
 
 force_due() {
-  db_at_workspace "UPDATE job_queue_index SET run_at_unix=1 WHERE id=(SELECT current_job_id FROM agent_routines WHERE id='$routine_id') AND state='pending';" >/dev/null
+  local target_routine="${1:-$routine_id}"
+  db_at_workspace "UPDATE job_queue_index SET run_at_unix=1 WHERE id=(SELECT current_job_id FROM agent_routines WHERE id='$target_routine') AND state='pending';" >/dev/null
 }
 notification_count() { db_at_workspace "SELECT count(*) FROM agent_notifications"; }
 wait_notification_at_least() {
@@ -293,9 +296,43 @@ wait_notification_at_least() {
   return 1
 }
 
+# Rotinas locais específicas para pendência de terceiros e retorno devido.
+create_waiting_goal /tmp/fio-routine-third-party-goal.json rotina-terceiros-local 'Aguardando parecer externo' "$project_b"
+third_party_goal=$(json_field /tmp/fio-routine-third-party-goal.json id)
+[[ "$(db_at_workspace "SELECT state FROM goals WHERE id='$third_party_goal'")" == "waiting_event" ]]
+db_at_workspace "UPDATE goals SET created_at=now()-interval '13 hours' WHERE id='$third_party_goal';" >/dev/null
+follow_client_payload=$(python3 - <<'PY'
+import json
+print(json.dumps({'idempotency_key':'cliente-followup-local','external_ref':'cliente-followup-local','display_name':'Cliente Retorno Local','contact_name':'Contato Retorno','contact_email':'contato.retorno@example.test'}))
+PY
+)
+status=$(api POST /v1/clients "$follow_client_payload" /tmp/fio-routine-follow-client.json)
+[[ "$status" == "201" ]]
+follow_client=$(json_field /tmp/fio-routine-follow-client.json id)
+follow_recipient=$(json_field /tmp/fio-routine-follow-client.json contact.id)
+create_client_goal /tmp/fio-routine-follow-goal.json rotina-follow-local 'Retorno devido ao cliente' "$project_a" "$follow_client" "$follow_recipient" '{"type":"event","event":"client-external-review"}'
+follow_goal=$(json_field /tmp/fio-routine-follow-goal.json id)
+[[ "$(db_at_workspace "SELECT state FROM goals WHERE id='$follow_goal'")" == "waiting_event" ]]
+status=$(api POST /v1/agent-routines '{"routine_key":"terceiros-locais","kind":"pending_third_party","schedule_kind":"local_time","local_time":"09:00","timezone":"UTC"}' /tmp/fio-routine-third-party-created.json)
+[[ "$status" == "201" ]]
+third_party_routine_id=$(json_field /tmp/fio-routine-third-party-created.json id)
+status=$(api POST /v1/agent-routines '{"routine_key":"retornos-locais","kind":"client_followup","schedule_kind":"local_time","local_time":"09:00","timezone":"UTC"}' /tmp/fio-routine-followup-created.json)
+[[ "$status" == "201" ]]
+followup_routine_id=$(json_field /tmp/fio-routine-followup-created.json id)
+
 model_baseline=$(db_at_workspace "SELECT count(*) FROM model_invocations")
 force_due
+force_due "$third_party_routine_id"
+force_due "$followup_routine_id"
 wait_notification_at_least 1
+for attempt in $(seq 1 60); do
+  stale_count=$(db_at_workspace "SELECT count(*) FROM agent_notifications WHERE kind='stale_source' AND payload->>'goal_id'='$third_party_goal'")
+  follow_count=$(db_at_workspace "SELECT count(*) FROM agent_notifications WHERE kind='client_followup' AND payload->>'goal_id'='$follow_goal' AND payload->>'client_id'='$follow_client'")
+  [[ "$stale_count" == "1" && "$follow_count" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$stale_count" == "1" ]]
+[[ "$follow_count" == "1" ]]
 first_count=$(notification_count)
 status=$(api_get /v1/agent-notifications /tmp/fio-routine-notifications.json)
 [[ "$status" == "200" ]]
@@ -304,15 +341,23 @@ import json
 body=json.load(open('/tmp/fio-routine-notifications.json'))
 assert body['notifications'], body
 assert all(row['payload'].get('model_invocations') == 0 for row in body['notifications'])
-assert any(row['kind'] == 'project_summary' for row in body['notifications'])
+summary=next(row for row in body['notifications'] if row['kind']=='project_summary')
+assert summary['payload']['projects'] == 2, summary
+assert summary['payload']['active_goals'] >= 4, summary
 assert any(row['kind'] == 'deadline_risk' for row in body['notifications'])
+assert any(row['kind'] == 'stale_source' for row in body['notifications'])
+assert any(row['kind'] == 'client_followup' for row in body['notifications'])
 PY
 [[ "$(db_at_workspace "SELECT count(*) FROM model_invocations")" == "$model_baseline" ]]
 
 force_due
+force_due "$third_party_routine_id"
+force_due "$followup_routine_id"
 sleep 2
 second_count=$(notification_count)
 [[ "$second_count" == "$first_count" ]]
+[[ "$(db_at_workspace "SELECT count(*) FROM agent_notifications WHERE kind='stale_source' AND payload->>'goal_id'='$third_party_goal'")" == "1" ]]
+[[ "$(db_at_workspace "SELECT count(*) FROM agent_notifications WHERE kind='client_followup' AND payload->>'goal_id'='$follow_goal' AND payload->>'client_id'='$follow_client'")" == "1" ]]
 
 quiet_payload=$(python3 - <<'PY'
 import json
@@ -380,6 +425,7 @@ status=$(api PATCH "/v1/agent-routines/$routine_id" "{\"expected_version\":$vers
 [[ "$status" == "200" ]]
 [[ "$(json_field /tmp/fio-routine-timezone.json timezone)" == "America/Sao_Paulo" ]]
 
+summary_active_before=$(db_at_workspace "SELECT (payload->>'active_goals')::int FROM agent_notifications WHERE kind='project_summary' ORDER BY created_at DESC LIMIT 1")
 create_goal /tmp/fio-routine-goal-change.json rotina-change 'Mudança relevante' "$project_b" 80
 before_change=$(notification_count)
 force_due
@@ -390,6 +436,8 @@ for attempt in $(seq 1 60); do
 done
 count=$(notification_count)
 (( count > before_change ))
+summary_active_after=$(db_at_workspace "SELECT (payload->>'active_goals')::int FROM agent_notifications WHERE kind='project_summary' ORDER BY created_at DESC LIMIT 1")
+[[ "$summary_active_after" == "$((summary_active_before + 1))" ]]
 
 stop_server
 db_at_workspace "UPDATE job_queue_index SET run_at_unix=1 WHERE id=(SELECT current_job_id FROM agent_routines WHERE id='$routine_id') AND state='pending';" >/dev/null
@@ -442,6 +490,10 @@ sleep 1
 status=$(api POST /v1/agent-routines '{"routine_key":"evento-espera","kind":"project_summary","schedule_kind":"event","event_key":"goal_waiting","timezone":"UTC"}' /tmp/fio-routine-wait-event-created.json)
 [[ "$status" == "201" ]]
 wait_event_routine_id=$(json_field /tmp/fio-routine-wait-event-created.json id)
+status=$(api POST /v1/agent-routines '{"routine_key":"evento-terceiros","kind":"pending_third_party","schedule_kind":"event","event_key":"goal_waiting","timezone":"UTC"}' /tmp/fio-routine-third-event-created.json)
+[[ "$status" == "201" ]]
+third_event_routine_id=$(json_field /tmp/fio-routine-third-event-created.json id)
+[[ "$(json_field /tmp/fio-routine-third-event-created.json current_job_id)" == "" ]]
 create_waiting_goal /tmp/fio-routine-goal-waiting-event.json rotina-espera-evento 'Objetivo que entra em espera' "$project_b"
 for attempt in $(seq 1 60); do
   waiting_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$wait_event_routine_id' AND payload->>'event_key'='goal_waiting'")
@@ -455,11 +507,28 @@ for attempt in $(seq 1 60); do
   sleep 0.2
 done
 [[ "$waiting_rest" == "1" ]]
+for attempt in $(seq 1 60); do
+  third_event_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$third_event_routine_id' AND payload->>'event_key'='goal_waiting'")
+  [[ "$third_event_jobs" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$third_event_jobs" == "1" ]]
+for attempt in $(seq 1 60); do
+  third_event_rest=$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$third_event_routine_id' AND current_job_id IS NULL AND next_run_at IS NULL")
+  [[ "$third_event_rest" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$third_event_rest" == "1" ]]
 
 status=$(api POST /v1/agent-routines '{"routine_key":"evento-decisao","kind":"project_summary","schedule_kind":"event","event_key":"decision_requested","timezone":"UTC"}' /tmp/fio-routine-decision-event-created.json)
 [[ "$status" == "201" ]]
 decision_event_routine_id=$(json_field /tmp/fio-routine-decision-event-created.json id)
+status=$(api POST /v1/agent-routines '{"routine_key":"evento-retorno-cliente","kind":"client_followup","schedule_kind":"event","event_key":"decision_requested","timezone":"UTC"}' /tmp/fio-routine-followup-event-created.json)
+[[ "$status" == "201" ]]
+followup_event_routine_id=$(json_field /tmp/fio-routine-followup-event-created.json id)
+[[ "$(json_field /tmp/fio-routine-followup-event-created.json current_job_id)" == "" ]]
 [[ "$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$decision_event_routine_id'")" == "0" ]]
+[[ "$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$followup_event_routine_id'")" == "0" ]]
 client_payload=$(python3 - <<'PY'
 import json
 print(json.dumps({'idempotency_key':'cliente-evento-decisao','external_ref':'cliente-evento-decisao','display_name':'Cliente Evento Decisão','contact_name':'Contato Evento','contact_email':'contato.evento@example.test'}))
@@ -482,6 +551,7 @@ PY
 )
 status=$(api POST "/v1/goals/$send_goal/send-decisions" "$send_payload" /tmp/fio-routine-send-decision.json)
 [[ "$status" == "201" ]]
+send_decision_id=$(json_field /tmp/fio-routine-send-decision.json decision_id)
 for attempt in $(seq 1 60); do
   decision_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$decision_event_routine_id' AND payload->>'event_key'='decision_requested'")
   [[ "$decision_jobs" == "1" ]] && break
@@ -494,6 +564,25 @@ for attempt in $(seq 1 60); do
   sleep 0.2
 done
 [[ "$decision_rest" == "1" ]]
+for attempt in $(seq 1 60); do
+  followup_event_jobs=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='agent_routine' AND payload->>'routine_id'='$followup_event_routine_id' AND payload->>'event_key'='decision_requested'")
+  [[ "$followup_event_jobs" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$followup_event_jobs" == "1" ]]
+for attempt in $(seq 1 60); do
+  followup_event_rest=$(db_at_workspace "SELECT count(*) FROM agent_routines WHERE id='$followup_event_routine_id' AND current_job_id IS NULL AND next_run_at IS NULL")
+  [[ "$followup_event_rest" == "1" ]] && break
+  sleep 0.2
+done
+[[ "$followup_event_rest" == "1" ]]
+status=$(api_get /v1/agent-notifications /tmp/fio-routine-notifications-decision.json)
+[[ "$status" == "200" ]]
+python3 - "$send_decision_id" <<'PY'
+import json,sys
+body=json.load(open('/tmp/fio-routine-notifications-decision.json'))
+assert any(row['kind']=='decision_request' and row['payload'].get('decision_id')==sys.argv[1] for row in body['notifications']), body['notifications'][:3]
+PY
 status=$(api POST "/v1/goals/$send_goal/send-decisions" "$send_payload" /tmp/fio-routine-send-decision-repeat.json)
 [[ "$status" == "200" ]]
 sleep 0.5
@@ -582,4 +671,4 @@ import json
 assert json.load(open('/tmp/fio-routine-other-routines.json'))['routines'] == []
 PY
 
-printf 'rotinas F21 validadas: ordenação por dependência/prioridade/prazo/idade com alternância entre projetos, enforcement do limite simultâneo na ativação, resumo determinístico, criação idempotente sob concorrência, risco de prazo, deduplicação por causa/revisão, zero inferências, quietude, silêncio, pausa individual/total, reagendamento de fuso, mudança relevante, retomada após queda, rotinas por alteração/espera de objetivo, decisão solicitada e dependência liberada com deduplicação/pausa/retomada e isolamento por espaço\n'
+printf 'rotinas F21 validadas: ordenação por dependência/prioridade/prazo/idade com alternância entre projetos, enforcement do limite simultâneo na ativação, resumo multi-projeto determinístico, criação idempotente sob concorrência, risco de prazo, decisão solicitada, pendência externa sem progresso e retorno devido por cliente, deduplicação por causa/revisão, zero inferências, quietude, silêncio, pausa individual/total, reagendamento de fuso, mudança relevante com contagem revisada, retomada após queda, rotinas locais/por evento para resumo, pendência de terceiros e retorno devido, alteração/espera de objetivo, decisão solicitada e dependência liberada com deduplicação/pausa/retomada e isolamento por espaço\n'

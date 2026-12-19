@@ -178,6 +178,7 @@ fn period_json(
     used: i64,
     reserved: i64,
     external_reserved: i64,
+    commercial_today: chrono::NaiveDate,
 ) -> serde_json::Value {
     let limit = row.get::<i64, _>("limit_amount");
     serde_json::json!({
@@ -188,7 +189,7 @@ fn period_json(
         "provider_subscription_id": row.get::<String, _>("provider_subscription_id"),
         "access_state": row.get::<String, _>("access_state"),
         "closure_effective_date": row.try_get::<Option<chrono::NaiveDate>, _>("period_closure_effective_date").ok().flatten().map(|value| value.to_string()),
-        "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > chrono::Utc::now().date_naive(),
+        "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > commercial_today,
         "period_kind": if row.get::<bool, _>("renewal_period") { "renewal" } else { "initial" },
         "limit_amount": limit,
         "currency": row.get::<String, _>("currency"),
@@ -604,7 +605,7 @@ pub async fn accept_trial_invitation(
     let inserted = sqlx::query(
         "INSERT INTO usage_periods
          (workspace_id, period_start, period_end, limit_amount, currency, plan_key, catalog_version, provider_subscription_id)
-         VALUES ($1, CURRENT_DATE, CURRENT_DATE + $2, $3, $4, $5, $6, $7)
+         VALUES ($1, fio_commercial_date(), fio_commercial_date() + $2, $3, $4, $5, $6, $7)
          RETURNING *",
     )
     .bind(auth.workspace_id)
@@ -805,13 +806,14 @@ pub async fn create_billing_reactivation_consent(
             "não há assinatura anterior cancelada ou encerrada exigindo reativação",
         );
     };
-    let commercial_today = match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
-        .fetch_one(&mut *tx)
-        .await
-    {
-        Ok(today) => today,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
+    let commercial_today =
+        match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
+            .fetch_one(&mut *tx)
+            .await
+        {
+            Ok(today) => today,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
     let subscription_status = subscription.get::<String, _>("status");
     let cancel_effective_date =
         subscription.get::<Option<chrono::NaiveDate>, _>("cancel_effective_date");
@@ -1012,7 +1014,7 @@ pub async fn create_checkout_session(
              AND access_state IN ('trialing','active','read_only','suspended')
              AND NOT (plan_key = 'trial' AND access_state = 'trialing')
              AND NOT fio_billing_closure_active(workspace_id, provider_subscription_id)
-             AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+             AND period_start <= fio_commercial_date() AND period_end > fio_commercial_date()
         )",
     )
     .bind(auth.workspace_id)
@@ -1044,7 +1046,7 @@ pub async fn create_checkout_session(
     let mut reactivation_consent_id = None;
     if let Some(prior_subscription) = prior_reactivation_subscription {
         let commercial_today =
-            match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
+            match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
                 .fetch_one(&mut *tx)
                 .await
             {
@@ -1098,7 +1100,7 @@ pub async fn create_checkout_session(
     let current_trial = sqlx::query(
         "SELECT provider_subscription_id, period_end FROM usage_periods
          WHERE workspace_id=$1 AND plan_key='trial' AND access_state='trialing'
-           AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+           AND period_start <= fio_commercial_date() AND period_end > fio_commercial_date()
          ORDER BY period_start DESC LIMIT 1",
     )
     .bind(auth.workspace_id)
@@ -1627,7 +1629,7 @@ pub async fn billing_test_webhook(
                  FROM usage_periods
                  WHERE workspace_id=$1 AND access_state IN ('trialing','active','read_only','suspended')
                    AND NOT fio_billing_closure_active(workspace_id, provider_subscription_id)
-                   AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
+                   AND period_start <= fio_commercial_date() AND period_end > fio_commercial_date()
                  ORDER BY period_start DESC LIMIT 1 FOR UPDATE",
             )
             .bind(workspace_id)
@@ -1637,7 +1639,7 @@ pub async fn billing_test_webhook(
                 Ok(row) => row,
                 Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             };
-            let today = sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
+            let today = sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
                 .fetch_one(&mut *tx)
                 .await;
             let today = match today {
@@ -3106,7 +3108,7 @@ async fn cancel_subscription_row(
     billing_customer_id: Option<Uuid>,
 ) -> Result<(sqlx::postgres::PgRow, bool), CancelSubscriptionError> {
     let subscription = sqlx::query(
-        "SELECT *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available
+        "SELECT *, (cancel_effective_date > fio_commercial_date()) AS cancellation_reversal_available
          FROM billing_subscriptions
          WHERE workspace_id=$1 AND ($2::uuid IS NULL OR billing_customer_id=$2)
          ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
@@ -3160,7 +3162,7 @@ async fn cancel_subscription_row(
          SET status='cancelled', cancel_requested_at=$3, cancel_requested_by_user_id=$4,
              cancellation_reason=$5, cancel_effective_date=$6, updated_at=now()
          WHERE workspace_id=$1 AND id=$2
-         RETURNING *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available",
+         RETURNING *, (cancel_effective_date > fio_commercial_date()) AS cancellation_reversal_available",
     )
     .bind(workspace_id)
     .bind(subscription.get::<Uuid, _>("id"))
@@ -3226,7 +3228,7 @@ async fn reverse_cancellation_row(
     billing_customer_id: Option<Uuid>,
 ) -> Result<(sqlx::postgres::PgRow, bool, chrono::NaiveDate), ReverseCancellationError> {
     let subscription = sqlx::query(
-        "SELECT *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available
+        "SELECT *, (cancel_effective_date > fio_commercial_date()) AS cancellation_reversal_available
          FROM billing_subscriptions
          WHERE workspace_id=$1 AND ($2::uuid IS NULL OR billing_customer_id=$2)
          ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
@@ -3266,10 +3268,11 @@ async fn reverse_cancellation_row(
     let effective_date = subscription
         .get::<Option<chrono::NaiveDate>, _>("cancel_effective_date")
         .ok_or(ReverseCancellationError::Database)?;
-    let commercial_today = sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|_| ReverseCancellationError::Database)?;
+    let commercial_today =
+        sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|_| ReverseCancellationError::Database)?;
     if effective_date <= commercial_today {
         return Err(ReverseCancellationError::Expired);
     }
@@ -3316,7 +3319,7 @@ async fn reverse_cancellation_row(
          SET status=$3, cancel_requested_at=NULL, cancel_requested_by_user_id=NULL,
              cancellation_reason=NULL, cancel_effective_date=NULL, updated_at=now()
          WHERE workspace_id=$1 AND id=$2
-         RETURNING *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available",
+         RETURNING *, (cancel_effective_date > fio_commercial_date()) AS cancellation_reversal_available",
     )
     .bind(workspace_id)
     .bind(subscription.get::<Uuid, _>("id"))
@@ -3526,7 +3529,10 @@ fn billing_adjustment_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
     })
 }
 
-fn billing_portal_periods_json(rows: &[sqlx::postgres::PgRow]) -> Vec<serde_json::Value> {
+fn billing_portal_periods_json(
+    rows: &[sqlx::postgres::PgRow],
+    commercial_today: chrono::NaiveDate,
+) -> Vec<serde_json::Value> {
     rows.iter()
         .enumerate()
         .map(|(index, row)| {
@@ -3534,7 +3540,7 @@ fn billing_portal_periods_json(rows: &[sqlx::postgres::PgRow]) -> Vec<serde_json
                 "period_start": row.get::<chrono::NaiveDate, _>("period_start"),
                 "period_end": row.get::<chrono::NaiveDate, _>("period_end"),
                 "access_state": row.get::<String, _>("access_state"),
-                "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > chrono::Utc::now().date_naive(),
+                "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > commercial_today,
                 "period_kind": if index == 0 { "initial" } else { "renewal" },
             })
         })
@@ -3563,6 +3569,7 @@ fn billing_portal_json(
     closure: Option<&sqlx::postgres::PgRow>,
     adjustments: &[sqlx::postgres::PgRow],
     latest_cancellation: Option<&sqlx::postgres::PgRow>,
+    commercial_today: chrono::NaiveDate,
 ) -> serde_json::Value {
     serde_json::json!({
         "schema": "fio-test-billing-portal-v1",
@@ -3582,7 +3589,7 @@ fn billing_portal_json(
         })),
         "payment_adjustments": adjustments.iter().map(billing_adjustment_json).collect::<Vec<_>>(),
         "latest_cancellation": latest_cancellation.map(cancellation_event_json),
-        "periods": billing_portal_periods_json(periods),
+        "periods": billing_portal_periods_json(periods, commercial_today),
     })
 }
 
@@ -3628,7 +3635,7 @@ async fn billing_portal_snapshot(
             .ok()??;
     let billing_customer_id = session.get::<Uuid, _>("billing_customer_id");
     let subscription = sqlx::query(
-        "SELECT *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available
+        "SELECT *, (cancel_effective_date > fio_commercial_date()) AS cancellation_reversal_available
          FROM billing_subscriptions
          WHERE workspace_id=$1 AND billing_customer_id=$2
          ORDER BY created_at DESC LIMIT 1",
@@ -3699,6 +3706,11 @@ async fn billing_portal_snapshot(
     } else {
         None
     };
+    let commercial_today =
+        sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
+            .fetch_one(&mut **tx)
+            .await
+            .ok()?;
     Some(billing_portal_json(
         &session,
         subscription.as_ref(),
@@ -3706,6 +3718,7 @@ async fn billing_portal_snapshot(
         closure.as_ref(),
         &adjustments,
         latest_cancellation.as_ref(),
+        commercial_today,
     ))
 }
 
@@ -4232,7 +4245,13 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
     };
     let mut history = Vec::new();
     let mut current = None;
-    let today = chrono::Utc::now().date_naive();
+    let today = match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
+        .fetch_one(&mut *tx)
+        .await
+    {
+        Ok(today) => today,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
     for row in rows {
         let period_start = row.get::<chrono::NaiveDate, _>("period_start");
         let (used, reserved, external_reserved) = match totals_for_period(
@@ -4246,7 +4265,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             Ok(totals) => totals,
             Err(status) => return status.into_response(),
         };
-        let item = period_json(&row, used, reserved, external_reserved);
+        let item = period_json(&row, used, reserved, external_reserved, today);
         let period_end = row.get::<chrono::NaiveDate, _>("period_end");
         if current.is_none()
             && period_start <= today
@@ -4313,7 +4332,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let billing_subscription = match sqlx::query(
-        "SELECT *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available
+        "SELECT *, (cancel_effective_date > fio_commercial_date()) AS cancellation_reversal_available
          FROM billing_subscriptions WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 1",
     )
     .bind(auth.workspace_id)
@@ -4384,7 +4403,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
     let mut active_reactivation_consent = None;
     if let Some(subscription) = billing_subscription.as_ref() {
         let commercial_today =
-            match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
+            match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
                 .fetch_one(&mut *tx)
                 .await
             {

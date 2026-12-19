@@ -1,0 +1,40 @@
+{
+  "schema": "f34-commercial-test-clock-backend-v1",
+  "source": "scripts/test_plan_catalog.sh",
+  "database": "postgresql-real",
+  "checks": {
+    "commercial_clock_midcycle_effective_date": "2027-03-05",
+    "commercial_clock_midcycle_current_plan": "pro",
+    "commercial_clock_midcycle_current_period_start": "2027-02-19",
+    "commercial_clock_midcycle_portal_period_unscheduled": true,
+    "commercial_clock_midcycle_requires_selection_error": "plan_change_requires_selection",
+    "commercial_clock_midcycle_requires_selection_counts": [
+      4,
+      3
+    ],
+    "commercial_clock_midcycle_future_cap_error": "project_plan_capacity",
+    "commercial_clock_expired_trial_effective_date": "2026-12-27",
+    "commercial_clock_initial_race_statuses": [
+      200,
+      201
+    ],
+    "commercial_clock_exact_replay": true,
+    "commercial_clock_csrf_status": 403,
+    "commercial_clock_regression_error": "commercial_test_clock_regression",
+    "commercial_clock_idempotency_conflict_error": "commercial_test_clock_idempotency_conflict",
+    "commercial_clock_cross_workspace_hidden": true,
+    "commercial_clock_events_immutable": true,
+    "commercial_clock_override_requires_event": true,
+    "commercial_clock_events_count_before_later_advances": "1",
+    "commercial_clock_trial_period_history_preserved": true,
+    "commercial_clock_paid_end_effective_date": "2027-01-27",
+    "commercial_clock_expired_paid_reserve_error": "plan_not_entitled",
+    "commercial_clock_payment_failure_status": "past_due",
+    "commercial_clock_payment_recovery_status": "active",
+    "commercial_clock_recovery_reservation_state": "reserved",
+    "commercial_clock_recovery_period_count": "2",
+    "commercial_clock_cancellation_available_before_clock": true,
+    "commercial_clock_cancellation_effective_date": "2027-02-26",
+    "commercial_clock_expired_reversal_error": "cancellation_reversal_expired"
+  }
+}

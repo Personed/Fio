@@ -246,7 +246,9 @@ async fn process_billing_reconciliation_job(
     let mut findings = Vec::new();
     let mut attention_count = 0_i32;
     let now = chrono::Utc::now();
-    let today = now.date_naive();
+    let today = sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
+        .fetch_one(&mut *tx)
+        .await?;
     let processed_checkout_sessions: HashSet<Uuid> = events
         .iter()
         .filter(|row| {

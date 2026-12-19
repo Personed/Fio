@@ -51,3 +51,4 @@ jobs:
         working-directory: web
       - run: ./scripts/e2e_smoke.sh
       - run: ./scripts/test_db_isolation.sh
+      - run: ./scripts/test_auth_flow.sh

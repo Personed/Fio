@@ -76,6 +76,36 @@ h1 {
   color: #fca5a5;
 }
 
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1rem;
+  color: #cbd5e1;
+}
+
+.account .login,
+.account button {
+  border: 1px solid rgba(103, 232, 249, 0.38);
+  border-radius: 999px;
+  padding: 0.55rem 0.9rem;
+  color: #ecfeff;
+  background: rgba(103, 232, 249, 0.1);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.account button {
+  background: transparent;
+}
+
+.account .login:focus-visible,
+.account button:focus-visible {
+  outline: 3px solid #67e8f9;
+  outline-offset: 2px;
+}
+
 .tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

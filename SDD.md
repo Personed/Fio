@@ -157,6 +157,8 @@ JSON sobre HTTPS com contratos versionados em `/v1`. Gerar a especificação Ope
 | `POST /v1/installations` e `GET /v1/projects` | Vincular instalação validada, importar projetos autorizados e consultar paginação |
 | `DELETE /v1/projects/{id}/connection` | Bloquear uso do vínculo, interromper fluxos afetados e abrir reconciliação |
 | `POST /v1/messages` e `GET /v1/events?after=…` | Registrar mensagem, devolver operação e acompanhar eventos do espaço por SSE |
+| `POST /v1/projects/{id}/memory/facts` e `GET /v1/projects/{id}/memory/context` | Persistir fatos com fonte, revisão, escopo, validade e evidência; recuperar contexto autorizado por projeto/cliente/objetivo com busca textual, limite e fontes incluídas |
+| `POST /v1/projects/{id}/memory/decisions` | Vincular decisão a trecho aprovado, cliente, objetivo, revisão e vigência; correção, revogação e esquecimento usam rotas dedicadas |
 | `POST /v1/goals` e `GET /v1/goals/{id}` | Criar e ler objetivo, versão, estado, próximo evento e provas |
 | `PATCH /v1/goals/{id}` e `POST /v1/goals/{id}/actions` | Editar contrato, ativar, pausar, retomar ou cancelar |
 | `POST /v1/goals/{id}/dependencies` | Vincular outro objetivo e verificar ciclo, autorização e condição |

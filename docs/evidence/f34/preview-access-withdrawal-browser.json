@@ -1,0 +1,22 @@
+{
+  "schema": "f34-preview-access-withdrawal-browser-v1",
+  "browser": "chromium-real",
+  "account": {
+    "pending_copy_visible": true,
+    "keyboard_cancel_preserves_access": true,
+    "keyboard_withdrawal_confirmed": true,
+    "api_counts_after": [
+      0,
+      3
+    ],
+    "persisted_after_reload_mobile": true,
+    "mobile_no_horizontal_overflow": true
+  },
+  "screenshots": {
+    "account_desktop": "docs/evidence/f34/preview-access-withdrawal-account-desktop.png",
+    "account_mobile": "docs/evidence/f34/preview-access-withdrawal-account-mobile.png"
+  },
+  "console_errors": [],
+  "console_clean": true,
+  "result": "passed"
+}

@@ -13,6 +13,7 @@ use crate::AppState;
 use crate::auth::{authenticate, now_unix, set_context, sha256_hex, valid_csrf};
 use crate::billing_reconciliation::schedule_billing_reconciliation_tx;
 use crate::costs::totals_for_period;
+use crate::preview_access::preview_access_state_tx;
 
 const REACTIVATION_CONSENT_VERSION: &str = "fio-reactivation-consent-v1";
 const REACTIVATION_CONSENT_NOTICE: &str = "Reativar este espaço cria uma nova autorização comercial em modo teste. A assinatura anterior permanece cancelada ou encerrada e não é reaberta; dados preservados, histórico e retenção não são restaurados nem apagados retroativamente.";
@@ -4442,6 +4443,10 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(row) => row,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let preview_access = match preview_access_state_tx(&mut tx, auth.workspace_id).await {
+        Ok(state) => state,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -4485,6 +4490,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
                 "active_consent": active_reactivation_consent.as_ref().map(|row| reactivation_consent_json(row, false)),
             },
             "latest_checkout": latest_checkout.as_ref().map(|row| checkout_session_json(row, false)),
+            "preview_access": preview_access,
             "support": {
                 "read_access_after_cancel": true,
                 "export_included": true,

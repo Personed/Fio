@@ -1,0 +1,32 @@
+{
+  "schema": "f34-preview-access-withdrawal-backend-v1",
+  "source": "scripts/test_plan_catalog.sh",
+  "database": "postgresql-real",
+  "checks": {
+    "preview_withdrawal_initial_state": [
+      1,
+      0
+    ],
+    "preview_withdrawal_counts": {
+      "already_revoked": 0,
+      "revoked_now": 1,
+      "unrevoked_before": 1
+    },
+    "preview_withdrawal_replay": true,
+    "preview_withdrawal_race_statuses": [
+      200,
+      201
+    ],
+    "preview_withdrawal_final_session_counts": "0|2",
+    "preview_withdrawal_audit_counts": "2|2",
+    "preview_withdrawal_links": 2,
+    "preview_withdrawal_immutable": true,
+    "preview_withdrawal_unrevoke_rejected": true,
+    "preview_withdrawal_cross_workspace_hidden": true,
+    "preview_withdrawal_account_state": [
+      0,
+      2,
+      false
+    ]
+  }
+}

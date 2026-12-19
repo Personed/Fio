@@ -145,6 +145,18 @@ button.danger { border-color: rgba(248,113,113,.55); color: #fecaca; }
   background: rgba(103,232,249,.06);
   overflow-wrap: anywhere;
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .mensagem.sistema { border-color: rgba(167,139,250,.25); background: rgba(167,139,250,.08); }
 .mensagem p { margin: .3rem 0 0; color: #e2e8f0; }
 .composer, .objetivo-form {
@@ -218,12 +230,118 @@ dd { margin: 0; color: #e2e8f0; overflow-wrap: anywhere; }
 }
 .onboarding { margin-top: 1.5rem; }
 
+.bloco-entrega { display: grid; gap: .8rem; }
+.bloco-topo {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+}
+.bloco-topo > div { display: grid; gap: .2rem; }
+.bloco-topo span, .cursor-projecao { color: #aab4c8; font-size: .86rem; }
+.visor-projecao {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 999px;
+  padding: .25rem;
+  width: fit-content;
+}
+.visor-projecao button { border: 0; padding: .42rem .7rem; color: #cbd5e1; }
+.visor-projecao button[aria-pressed='true'] { background: rgba(103,232,249,.18); color: #ecfeff; }
+.visao-tecnica, .resposta-privada {
+  border: 1px solid rgba(255,255,255,.1);
+  border-radius: .9rem;
+  padding: .75rem;
+  background: rgba(0,0,0,.16);
+}
+.criterios-projecao {
+  display: grid;
+  gap: .65rem;
+  margin: .75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.criterios-projecao li {
+  border-left: 3px solid rgba(103,232,249,.45);
+  padding-left: .7rem;
+}
+.criterios-projecao small { display: block; margin-top: .15rem; }
+.prova-proven { color: #86efac; }
+.prova-blocked { color: #fca5a5; }
+.prova-outdated { color: #fde68a; }
+.prova-unknown { color: #cbd5e1; }
+.resposta-privada strong { color: #bfdbfe; }
+.fontes-entrega, .alternativa-textual {
+  border-top: 1px solid rgba(255,255,255,.1);
+  padding-top: .55rem;
+}
+.fontes-entrega summary, .alternativa-textual summary { cursor: pointer; font-weight: 700; }
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #e2e8f0;
+  background: rgba(0,0,0,.22);
+  border-radius: .75rem;
+  padding: .7rem;
+}
+
+@media (prefers-color-scheme: light) {
+  :root { color: #182033; background: #f5f7fb; }
+  body {
+    background:
+      radial-gradient(circle at 18% 12%, rgba(14,165,183,.12), transparent 32rem),
+      radial-gradient(circle at 82% 0%, rgba(124,58,237,.10), transparent 28rem),
+      #f5f7fb;
+  }
+  p, small, dt, .bloco-topo span, .cursor-projecao { color: #46516a; }
+  h1, h2, h3, strong, dd, label, pre { color: #111827; }
+  .panel, .conta-menu, .tabs {
+    background: rgba(255,255,255,.88);
+    border-color: rgba(15,23,42,.14);
+    box-shadow: 0 1rem 3rem rgba(15,23,42,.10);
+  }
+  .mensagem, .visao-tecnica, .resposta-privada, pre {
+    background: rgba(255,255,255,.78);
+    border-color: rgba(15,23,42,.14);
+    color: #182033;
+  }
+  .mensagem p { color: #26324a; }
+  input, textarea, select {
+    color: #111827;
+    background: #ffffff;
+    border-color: rgba(15,23,42,.2);
+  }
+  select { color-scheme: light; }
+  select option { color: #111827; background: #ffffff; }
+  button, .login, .primary {
+    color: #075985;
+    background: rgba(14,165,183,.10);
+    border-color: rgba(14,165,183,.35);
+  }
+  button.primary, .primary { color: #ffffff; background: #0e7490; }
+  .tabs button, .visor-projecao button { color: #475569; }
+  .tabs button[aria-pressed='true'], .visor-projecao button[aria-pressed='true'] { color: #0f172a; background: rgba(14,165,183,.15); }
+  .status, .contexto { color: #26324a; background: rgba(255,255,255,.78); border-color: rgba(15,23,42,.14); }
+  .card { background: rgba(255,255,255,.74); }
+  .prova-proven { color: #166534; }
+  .prova-blocked { color: #991b1b; }
+  .prova-outdated { color: #92400e; }
+  .prova-unknown { color: #334155; }
+  .resposta-privada strong { color: #1d4ed8; }
+  button.danger { color: #991b1b; border-color: rgba(153,27,27,.45); }
+  .fontes-entrega, .alternativa-textual { border-color: rgba(15,23,42,.14); }
+}
+
+
 @media (max-width: 760px) {
   .shell { width: min(100% - 1rem, 78rem); padding-top: 1rem; }
   .topbar, .grid-panel, .duo { grid-template-columns: 1fr; display: grid; }
   .conta-menu { width: 100%; }
   .tabs { grid-template-columns: 1fr; }
   dl div { grid-template-columns: 1fr; gap: .1rem; }
+  .bloco-topo { display: grid; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

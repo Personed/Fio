@@ -927,7 +927,7 @@ async fn transition_goal(
     Json(response_value).into_response()
 }
 
-async fn load_goal(
+pub(crate) async fn load_goal(
     state: &AppState,
     workspace_id: Uuid,
     user_id: Uuid,

@@ -1,0 +1,18 @@
+Reteste final Orca F49 — excertos sanitizados
+Fonte: /tmp/orca-f49-final-debug.out; dados sintéticos.
+
+1) Critério na leitura Say All (esperado: "desatualizado. edição" com espaço real)
+03:33:15.506381 - WEB SAY ALL CONTENT: 0. [list item | ] 'c1. desatualizado. edição preservada <script>alert(1)</script> prova pertence a uma revisão ou vínculo anterior. Referências: pull_request:21@abcdef1.' (0-150)
+03:33:16.939300 - WEB SAY ALL: [list item | ] 'c1. desatualizado. edição preservada <script>alert(1)</script> prova pertence a uma revisão ou vínculo anterior. Referências: pull_request:21@abcdef1.' (0-150, current: 0)
+03:33:16.941297 - SPEECH DISPATCHER: Speaking '<speak><mark name="0:3"/>c1. <mark name="4:18"/>desatualizado. <mark name="19:25"/>edição <mark name="26:36"/>preservada <mark name="37:62"/>&lt;script&gt;alert(1)&lt;/script&gt; <mark name="63:68"/>prova <mark name="69:77"/>pertence <mark name="78:79"/>a <mark name="80:83"/>uma <mark name="84:91"/>revisão <mark name="92:94"/>ou <mark name="95:102"/>vínculo <mark name="103:112"/>anterior. <mark name="113:125"/>Referências: <mark name="126:150"/>pull_request:21@abcdef1.</speak>' 
+
+2) Clique/ativação da aba Resposta privada — fala entre 03:34:13 e 03:34:43
+[03:34:13.352971] Resposta privada page tab.
+[03:34:13.355062] Focus mode
+
+3) Navegação manual em browse mode para o painel privado
+[03:34:44.496224] Prévia em linguagem simples, não enviada. Olá! Seu pedido foi registrado. Situação atual: há uma decisão pendente antes da próxima etapa. O que ainda falta: concluir a próxima verificação combinada. Quando houver uma versão para conferir, a resposta poderá ser revisada antes de qualquer envio. Sem envio em M1. Gerador determinístico, sem logs, repositório, nomes internos, custos ou segredos.
+03:34:44.497066 - SPEECH DISPATCHER: Speaking '<speak><mark name="0:6"/>Prévia <mark name="7:9"/>em <mark name="10:19"/>linguagem <mark name="20:28"/>simples, <mark name="29:32"/>não <mark name="33:41"/>enviada. <mark name="42:46"/>Olá! <mark name="47:50"/>Seu <mark name="51:57"/>pedido <mark name="58:61"/>foi <mark name="62:73"/>registrado. <mark name="74:82"/>Situação <mark name="83:89"/>atual: <mark name="90:92"/>há <mark name="93:96"/>uma <mark name="97:104"/>decisão <mark name="105:113"/>pendente <mark name="114:119"/>antes <mark name="120:122"/>da <mark name="123:130"/>próxima <mark name="131:137"/>etapa. <mark name="138:139"/>O <mark name="140:143"/>que <mark name="144:149"/>ainda <mark name="150:156"/>falta: <mark name="157:165"/>concluir <mark name="166:167"/>a <mark name="168:175"/>próxima <mark name="176:187"/>verificação <mark name="188:198"/>combinada. <mark name="199:205"/>Quando <mark name="206:212"/>houver <mark name="213:216"/>uma <mark name="217:223"/>versão <mark name="224:228"/>para <mark name="229:238"/>conferir, <mark name="239:240"/>a <mark name="241:249"/>resposta <mark name="250:256"/>poderá <mark name="257:260"/>ser <mark name="261:269"/>revisada <mark name="270:275"/>antes <mark name="276:278"/>de <mark name="279:287"/>qualquer <mark name="288:294"/>envio. <mark name="295:298"/>Sem <mark name="299:304"/>envio <mark name="305:307"/>em <mark name="308:3
+
+4) Atributos do tabpanel (sem container-live herdado)
+attributes='text-align:left, id:painel-projecao-14a5f4d6-f8b6-4916-9f69-b0742c2de272, explicit-name:true, name-from:related-element, xml-roles:tabpanel, tag:div, display:block'

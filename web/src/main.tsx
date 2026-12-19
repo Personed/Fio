@@ -67,6 +67,40 @@ type Cliente = {
   contacts: ContatoCliente[];
 };
 
+type ProjecaoCriterio = {
+  key: string;
+  description: string;
+  required: boolean;
+  status: string;
+  proof_state: string;
+  proof_summary: string;
+  linked_facts: Array<{ fact_type: string; fact_key: string; role: string; sha?: string | null }>;
+};
+
+type ProjecaoEntrega = {
+  schema_version: number;
+  client_outdated?: boolean;
+  changed: true;
+  goal_id: string;
+  title: string;
+  state: string;
+  situation: string;
+  version: number;
+  revision: number;
+  cursor: string;
+  criteria: ProjecaoCriterio[];
+  cost: { currency: string; budget: number; used: number; reserved: number; available: number };
+  blocker?: string | null;
+  next_action: string;
+  commands: Array<{ id: string; kind: string; transition: string; label: string; expected_version: number }>;
+  technical_summary: string;
+  private_preview: { generator: string; send_allowed: false; text: string };
+  sources: Array<{ key: string; kind: string; version: string; origin: string; digest_present: boolean }>;
+  text_fallback: string;
+};
+
+type ProjecaoResposta = ProjecaoEntrega | { schema_version: number; changed: false; cursor: string };
+
 type ResumoProjeto = {
   evaluation?: {
     check_state: string;
@@ -122,6 +156,134 @@ function mutacao(method: string, payload: unknown) {
   } satisfies RequestInit;
 }
 
+function BlocoEntrega({
+  objetivo,
+  projecao,
+  onTransicao,
+}: {
+  objetivo: Objetivo;
+  projecao?: ProjecaoEntrega;
+  onTransicao: (objetivo: Objetivo, tipo: 'resume' | 'cancel' | 'pause') => void;
+}) {
+  const [visao, setVisao] = useState<'tecnica' | 'privada'>('tecnica');
+  if (!projecao) {
+    return (
+      <article className="mensagem sistema bloco-entrega">
+        <strong>Objetivo registrado</strong>
+        <p>{objetivo.title} · estado {objetivo.state} · projeção tipada ainda indisponível.</p>
+      </article>
+    );
+  }
+  const desatualizado = projecao.client_outdated === true || projecao.schema_version > 1;
+  const comandosValidos = projecao.commands.filter((comando) => (
+    comando.kind === 'goal_transition' && ['pause', 'resume', 'cancel'].includes(comando.transition)
+  ));
+  return (
+    <article className="mensagem sistema bloco-entrega">
+      <div className="sr-only" aria-live="polite">
+        Entrega {projecao.title}: {projecao.situation}. Próxima ação: {projecao.next_action}.
+      </div>
+      <header className="bloco-topo">
+        <div>
+          <strong>{`Entrega · ${projecao.title}. `}</strong>
+          <span>{projecao.situation} · revisão {projecao.revision} · versão {projecao.version}</span>
+        </div>
+        <span className="cursor-projecao">cursor {projecao.cursor.slice(0, 18)}…</span>
+      </header>
+      {desatualizado ? (
+        <div className="aviso" role="status">
+          <p>Cliente web desatualizado para este formato. Exibindo somente a alternativa textual segura.</p>
+          <pre>{projecao.text_fallback}</pre>
+        </div>
+      ) : (
+        <>
+          <div className="visor-projecao" role="tablist" aria-label="Visão da projeção">
+            <button type="button" role="tab" id={`aba-tecnica-${objetivo.id}`} aria-selected={visao === 'tecnica'} aria-controls={`painel-projecao-${objetivo.id}`} onClick={() => setVisao('tecnica')}>Visão técnica</button>
+            <button type="button" role="tab" id={`aba-privada-${objetivo.id}`} aria-selected={visao === 'privada'} aria-controls={`painel-projecao-${objetivo.id}`} onClick={() => setVisao('privada')}>Resposta privada</button>
+          </div>
+          <div
+            role="tabpanel"
+            id={`painel-projecao-${objetivo.id}`}
+            aria-labelledby={visao === 'tecnica' ? `aba-tecnica-${objetivo.id}` : `aba-privada-${objetivo.id}`}
+          >
+          {visao === 'tecnica' ? (
+            <div className="visao-tecnica">
+              <p>{projecao.technical_summary}</p>
+              <dl className="custos">
+                <div><dt>Custo interno</dt><dd>{projecao.cost.used} usado · {projecao.cost.reserved} reservado · {projecao.cost.available} disponível de {projecao.cost.budget} {projecao.cost.currency}</dd></div>
+                <div><dt>Próxima ação</dt><dd>{projecao.next_action}</dd></div>
+                {projecao.blocker ? <div><dt>Bloqueio</dt><dd>{projecao.blocker}</dd></div> : null}
+              </dl>
+              <ul className="criterios-projecao">
+                {projecao.criteria.map((criterio) => {
+                  const referencias = criterio.linked_facts
+                    .map((fato) => `${fato.fact_key}${fato.sha ? `@${fato.sha.slice(0, 7)}` : ''}`)
+                    .join(', ');
+                  const descricaoAcessivel = [
+                    `${criterio.key}.`,
+                    `${criterio.status}.`,
+                    criterio.description,
+                    `${criterio.proof_summary}.`,
+                    referencias ? `Referências: ${referencias}.` : '',
+                  ].filter(Boolean).join(' ');
+                  return (
+                    <li key={criterio.key}>
+                      <span className="sr-only">{descricaoAcessivel}</span>
+                      <div aria-hidden="true">
+                        <strong>{criterio.key}</strong> · <span className={`prova-${criterio.proof_state}`}>{criterio.status}</span>
+                        <p>{criterio.description}</p>
+                        <small>{criterio.proof_summary}</small>
+                        {criterio.linked_facts.length > 0 && (
+                          <small>Referências: {referencias}</small>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : (
+            <div className="resposta-privada">
+              <span className="sr-only">
+                {`Prévia em linguagem simples, não enviada. ${projecao.private_preview.text} Sem envio em M1. Gerador determinístico, sem logs, repositório, nomes internos, custos ou segredos.`}
+              </span>
+              <div aria-hidden="true">
+                <strong>Prévia em linguagem simples — não enviada.</strong>
+                <p>{projecao.private_preview.text}</p>
+                <small>Sem envio em M1 · gerador determinístico · sem logs, repositório, nomes internos, custos ou segredos.</small>
+              </div>
+            </div>
+          )}
+          </div>
+          {comandosValidos.length > 0 && (
+            <div className="card-actions" aria-label="Comandos tipados da entrega">
+              {comandosValidos.map((comando) => (
+                <button key={comando.id} type="button" className={comando.transition === 'cancel' ? 'danger' : ''} onClick={() => onTransicao({ ...objetivo, version: comando.expected_version }, comando.transition as 'resume' | 'cancel' | 'pause')}>
+                  {comando.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <details className="fontes-entrega">
+            <summary>Inspecionar fontes (somente responsável autenticado)</summary>
+            {projecao.sources.length === 0 ? <p>Nenhuma fonte versionada nesta revisão.</p> : (
+              <ul>
+                {projecao.sources.map((fonte) => (
+                  <li key={fonte.key}>{fonte.key} · {fonte.kind} · versão {fonte.version} · origem {fonte.origin}{fonte.digest_present ? ' · digest registrado' : ''}</li>
+                ))}
+              </ul>
+            )}
+          </details>
+          <details className="alternativa-textual">
+            <summary>Alternativa textual</summary>
+            <pre>{projecao.text_fallback}</pre>
+          </details>
+        </>
+      )}
+    </article>
+  );
+}
+
 const areas: Array<{ id: Area; titulo: string; descricao: string }> = [
   { id: 'conversa', titulo: 'Conversa', descricao: 'Defina a entrega, os limites e o nível de autonomia.' },
   { id: 'projetos', titulo: 'Projetos', descricao: 'Acompanhe fontes, revisões e o próximo passo verificável.' },
@@ -138,6 +300,8 @@ function App() {
   const [resumos, setResumos] = useState<Record<string, ResumoProjeto>>({});
   const [objetivos, setObjetivos] = useState<Objetivo[]>([]);
   const [custos, setCustos] = useState<Record<string, CustosObjetivo>>({});
+  const [projecoes, setProjecoes] = useState<Record<string, ProjecaoEntrega>>({});
+  const projecaoCursorRef = useRef<Record<string, string>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const ultimaMensagemSeqRef = useRef(0);
   const clienteIdempotencyRef = useRef(crypto.randomUUID());
@@ -220,6 +384,33 @@ function App() {
         }),
       );
       setCustos(Object.fromEntries(custoEntries.filter((entry): entry is readonly [string, CustosObjetivo] => entry[1] !== null)));
+      const projecaoEntries = await Promise.all(
+        goals.slice(0, 30).map(async (objetivo) => {
+          const cursor = projecaoCursorRef.current[objetivo.id];
+          const suffix = `?client_schema_version=1${cursor ? `&since_cursor=${encodeURIComponent(cursor)}` : ''}`;
+          try {
+            const projecao = await api<ProjecaoResposta>(`/v1/goals/${objetivo.id}/delivery-projection${suffix}`);
+            if (projecao.changed) {
+              projecaoCursorRef.current[objetivo.id] = projecao.cursor;
+              return [objetivo.id, projecao] as const;
+            }
+          } catch {
+            return [objetivo.id, null] as const;
+          }
+          return [objetivo.id, null] as const;
+        }),
+      );
+      setProjecoes((atuais) => {
+        const proximas: Record<string, ProjecaoEntrega> = {};
+        goals.forEach((objetivo) => {
+          const anterior = atuais[objetivo.id];
+          if (anterior) proximas[objetivo.id] = anterior;
+        });
+        projecaoEntries.forEach(([goalId, projecao]) => {
+          if (projecao) proximas[goalId] = projecao;
+        });
+        return proximas;
+      });
       setReconexao((estado) => (estado === 'reconectando' ? 'conectado' : estado));
     } catch {
       setReconexao('erro');
@@ -427,9 +618,9 @@ function App() {
       </header>
 
       <section className="statusline" aria-live="polite">
-        <span className={`status status-${saude}`}>Serviço: {saude === 'pronto' || saude === 'expirado' ? 'pronto' : saude === 'erro' ? 'erro' : 'verificando'}</span>
-        {saude === 'expirado' && <span className="status status-expirado">Sessão: expirada ou revogada</span>}
-        <span className={`status rede-${reconexao}`}>Atualização: {reconexao === 'conectado' ? 'incremental ativa' : reconexao === 'reconectando' ? 'reconectando' : 'falha; nova tentativa automática'}</span>
+        <span className={`status status-${saude}`}>Serviço: {saude === 'pronto' || saude === 'expirado' ? 'pronto' : saude === 'erro' ? 'erro' : 'verificando'}</span>{'\u00A0·\u00A0'}
+        {saude === 'expirado' && <span className="status status-expirado">Sessão: expirada ou revogada.</span>}
+        <span className={`status rede-${reconexao}`}>Atualização: {reconexao === 'conectado' ? 'incremental ativa' : reconexao === 'reconectando' ? 'reconectando' : 'falha; nova tentativa automática'}</span>{'\u00A0·\u00A0'}
         {autenticado && <span className="contexto">Espaço: {sessao.workspace_name} · Cliente: {clientes.length ? `${clientes.length} registrado(s)` : 'interno'} · Projeto: {projetoAtivo?.name ?? 'nenhum'}</span>}
       </section>
 
@@ -446,14 +637,17 @@ function App() {
           </nav>
 
           {area === 'conversa' && (
-            <section className="panel grid-panel" aria-live="polite">
+            <section className="panel grid-panel">
               <div className="conversa-col">
+                <div className="sr-only" aria-live="polite">
+                  {mensagens.length > 0 ? `Nova mensagem no histórico. ${mensagens[mensagens.length - 1].body}` : ''}
+                </div>
                 <h2>Conversa</h2>
                 <p>Uma identidade, uma conversa. Mensagens são persistidas; controles internos do runtime não aparecem aqui.</p>
                 <div className="mensagens" aria-label="Mensagens">
                   {mensagens.length === 0 && objetivos.length === 0 ? <div className="empty"><strong>Nenhuma atividade ainda.</strong><span>Use a criação guiada para registrar o primeiro objetivo real.</span></div> : null}
                   {mensagens.map((mensagem) => <article className="mensagem" key={mensagem.id}><strong>Você</strong><p>{mensagem.body}</p></article>)}
-                  {objetivos.map((objetivo) => <article className="mensagem sistema" key={objetivo.id}><strong>Objetivo registrado</strong><p>{objetivo.title} · estado {objetivo.state}{custos[objetivo.id] ? ` · ${custos[objetivo.id].goal.used} usado, ${custos[objetivo.id].goal.reserved} reservado, ${custos[objetivo.id].goal.available} disponível` : ''}</p></article>)}
+                  {objetivos.map((objetivo) => <BlocoEntrega key={objetivo.id} objetivo={objetivo} projecao={projecoes[objetivo.id]} onTransicao={transicao} />)}
                 </div>
                 <form onSubmit={enviarMensagem} className="composer">
                   <label htmlFor="mensagem">Mensagem para o histórico</label>

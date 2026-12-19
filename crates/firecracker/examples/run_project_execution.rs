@@ -116,7 +116,7 @@ async fn run_probe(
     let rootfs = if runtime_script {
         PathBuf::from(
             std::env::var("FIO_FC_PROJECT_RUNTIME_ROOTFS")
-                .unwrap_or_else(|_| "ops/firecracker/project-runtime.ext4".into()),
+                .unwrap_or_else(|_| "ops/firecracker/project-runtime.squashfs".into()),
         )
     } else {
         default_rootfs

@@ -1,0 +1,11 @@
+{
+  "schema": "fio-project-runtime-reproducibility-v1",
+  "format": "squashfs-zstd",
+  "mksquashfs_version": "4.5",
+  "first_sha256": "a50d5548c553d0912fb3563bfb08b59f2249aeb7e8904b9f11986e55ac9be6c1",
+  "second_sha256": "a50d5548c553d0912fb3563bfb08b59f2249aeb7e8904b9f11986e55ac9be6c1",
+  "byte_identical": true,
+  "size_bytes": 181690368,
+  "guest_binary_sha256": "0afe352fc5d581843922808508175e0a9905d93937a25c979f1678bca3834531",
+  "guest_binary_path_independent": true
+}

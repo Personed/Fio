@@ -10,8 +10,8 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
 fi
 ./scripts/dev_postgres.sh >/dev/null
 mkdir -p ops/firecracker
-if [[ ! -f ops/firecracker/project-runtime.ext4 ]] \
-  || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' ops/firecracker/project-runtime.ext4.runtime-manifest.json 2>/dev/null; then
+if [[ ! -f ops/firecracker/project-runtime.squashfs ]] \
+  || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' ops/firecracker/project-runtime.squashfs.runtime-manifest.json 2>/dev/null; then
   ./scripts/fetch_firecracker_assets.sh >/dev/null
   ./scripts/prepare_project_runtime_rootfs.sh >/dev/null
 fi
@@ -478,13 +478,13 @@ assert status==201 and execution['status']=='queued',(status,execution)
 print(json.dumps({'execution_id':execution['id'],'goal_id':goal_id}))
 PY
 mismatch_execution_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-project-execution-runtime-mismatch.json"))["execution_id"])')
-runtime_sidecar=ops/firecracker/project-runtime.ext4.runtime-manifest.json
+runtime_sidecar=ops/firecracker/project-runtime.squashfs.runtime-manifest.json
 rm -f /tmp/fio-project-runtime-manifest.backup
 cp "$runtime_sidecar" /tmp/fio-project-runtime-manifest.backup
 chmod 0644 "$runtime_sidecar"
 python3 - <<'PY'
 import json
-path='ops/firecracker/project-runtime.ext4.runtime-manifest.json'
+path='ops/firecracker/project-runtime.squashfs.runtime-manifest.json'
 data=json.load(open(path))
 data['node']='0.0.0-divergente'
 with open(path,'w') as output:
@@ -672,4 +672,4 @@ login test-github-user-other
 other_status=$(curl -sS -o /tmp/fio-project-exec-body -w '%{http_code}' -H "Cookie: fio_session=$session_cookie" "$base/v1/tool-executions/$execution_id")
 [[ "$other_status" == "404" ]]
 
-echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva com runtime de sistema por snapshot autorizado, pipeline de três comandos com estado efêmero compartilhado/resultados separados, manifesto de dependências do runtime fixado por fonte autorizada e divergência da rootfs falhando antes do efeito, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"
+echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva com rootfs SquashFS e runtime de sistema por snapshot autorizado, pipeline de três comandos com estado efêmero compartilhado/resultados separados, manifesto de dependências do runtime fixado por fonte autorizada e divergência da rootfs falhando antes do efeito, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"

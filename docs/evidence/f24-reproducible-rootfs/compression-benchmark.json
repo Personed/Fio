@@ -1,0 +1,50 @@
+{
+  "schema": "fio-project-runtime-compression-benchmark-v1",
+  "environment": "mesma VM de desenvolvimento x86_64 com /dev/kvm real; três execuções runtime-browser alternadas por formato, sem concorrência intencional",
+  "content": "mesmo conteúdo lógico do runtime Node/Playwright da rodada; imagens squashfs auxiliares geradas a partir da imagem zstd montada somente leitura",
+  "results": [
+    {
+      "format": "ext4",
+      "size_bytes": 805306368,
+      "allocated_bytes": 522334208,
+      "total_ms": [3300, 3222, 3182],
+      "total_median_ms": 3222,
+      "browser_command_ms": [1868, 1796, 1797],
+      "browser_command_median_ms": 1797
+    },
+    {
+      "format": "squashfs-uncompressed",
+      "size_bytes": 494125056,
+      "allocated_bytes": 494129152,
+      "total_ms": [3672, 3669, 3576],
+      "total_median_ms": 3669,
+      "browser_command_ms": [2246, 2244, 2220],
+      "browser_command_median_ms": 2244
+    },
+    {
+      "format": "squashfs-lz4",
+      "size_bytes": 275681280,
+      "allocated_bytes": 275685376,
+      "total_ms": [3743, 3725, 3656],
+      "total_median_ms": 3725,
+      "browser_command_ms": [2310, 2287, 2249],
+      "browser_command_median_ms": 2287
+    },
+    {
+      "format": "squashfs-zstd",
+      "size_bytes": 181690368,
+      "allocated_bytes": 181694464,
+      "total_ms": [3904, 3865, 3868],
+      "total_median_ms": 3868,
+      "browser_command_ms": [2481, 2451, 2480],
+      "browser_command_median_ms": 2480
+    }
+  ],
+  "decision_inputs": {
+    "zstd_vs_lz4_median_total_delta_ms": 143,
+    "zstd_vs_lz4_size_reduction_bytes": 93990912,
+    "zstd_vs_ext4_allocated_reduction_bytes": 340639744,
+    "zstd_allocated_reduction_vs_ext4_percent": 65.22
+  },
+  "interpretation": "SquashFS adiciona custo de leitura em relação ao ext4 nesta sonda browser. Entre os formatos reproduzíveis, lz4 reduziu a mediana total em apenas 143 ms frente ao zstd, mas ocupou 93.990.912 bytes a mais. O zstd foi escolhido por reduzir 65,22% dos bytes alocados em relação ao ext4 com impacto pequeno de latência neste perfil."
+}

@@ -467,7 +467,7 @@ const fs = require('fs');
 const versionOk = process.version === 'v22.12.0';
 const argOk = process.argv[2] === 'runtime-arg';
 const mounts = fs.readFileSync('/proc/mounts', 'utf8');
-const rootReadOnly = /(?:\/dev\/vda|\/dev\/root)\s+\/\s+ext4\s+ro/.test(mounts);
+const rootReadOnly = /(?:\/dev\/vda|\/dev\/root)\s+\/\s+squashfs\s+ro/.test(mounts);
 const tmpWritable = /\s+\/tmp\s+ext4\s+rw/.test(mounts);
 const hadResidue = fs.existsSync('/work/residue.txt');
 fs.writeFileSync('/work/residue.txt', 'descartavel\n');

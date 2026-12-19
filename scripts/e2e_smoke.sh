@@ -7,7 +7,8 @@ export MIGRATION_DATABASE_URL="${MIGRATION_DATABASE_URL:-postgres://fio_migrator
 export FIO_BIND="${FIO_BIND:-127.0.0.1:4100}"
 
 ./scripts/dev_postgres.sh >/dev/null
-cargo run -p fio-server > /tmp/fio-e2e.log 2>&1 &
+cargo build -q -p fio-server
+target/debug/fio-server > /tmp/fio-e2e.log 2>&1 &
 pid=$!
 cleanup() {
   kill "$pid" >/dev/null 2>&1 || true

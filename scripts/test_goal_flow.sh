@@ -19,8 +19,6 @@ DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_goal_test \
 MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_goal_test \
 FIO_BIND="$bind" \
 FIO_AUTH_TEST_MODE=true \
-GITHUB_CLIENT_ID=test-client \
-GITHUB_CLIENT_SECRET=test-secret \
 target/debug/fio-server >/tmp/fio-goal-flow.log 2>&1 &
 server_pid=$!
 cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; }
@@ -147,6 +145,39 @@ revision_count=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_g
   -c "SELECT set_config('app.workspace_id', '$workspace', false); SELECT count(*) FROM goal_revisions" | tail -1 | tr -d '[:space:]')
 [[ "$revision_count" == "3" ]]
 
+# Conversa persistida: repetição não duplica mensagem e leitura incremental retorna apenas itens novos.
+message_body='Preciso acompanhar a entrega sem reabrir a conversa.'
+message_payload=$(python3 -c 'import json; print(json.dumps({"idempotency_key":"msg-1","body":"Preciso acompanhar a entrega sem reabrir a conversa."}))')
+message_status=$(curl -sS -o /tmp/fio-goal-body -w '%{http_code}' -X POST \
+  -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" \
+  -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data "$message_payload" \
+  "$base/v1/conversation/messages")
+[[ "$message_status" == "201" ]]
+message_status=$(curl -sS -o /tmp/fio-goal-body -w '%{http_code}' -X POST \
+  -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" \
+  -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data "$message_payload" \
+  "$base/v1/conversation/messages")
+[[ "$message_status" == "201" ]]
+curl -sS -o /tmp/fio-goal-body -H "Cookie: fio_session=$owner_session" "$base/v1/conversation/messages"
+[[ "$(python3 -c 'import json,sys; rows=json.load(sys.stdin); print(len(rows))' < /tmp/fio-goal-body)" == "1" ]]
+message_seq=$(python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["seq"])' < /tmp/fio-goal-body)
+second_payload=$(python3 -c 'import json; print(json.dumps({"idempotency_key":"msg-2","body":"Nova atualização incremental."}))')
+curl -sS -o /dev/null -X POST \
+  -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" \
+  -H "x-fio-csrf: $owner_csrf" -H 'content-type: application/json' \
+  --data "$second_payload" \
+  "$base/v1/conversation/messages"
+curl -sS -o /tmp/fio-goal-body -H "Cookie: fio_session=$owner_session" "$base/v1/conversation/messages?since_seq=$message_seq"
+python3 - <<'PYM'
+import json
+rows=json.load(open('/tmp/fio-goal-body'))
+assert len(rows) == 1, rows
+assert rows[0]['body'] == 'Nova atualização incremental.'
+assert rows[0]['role'] == 'user'
+PYM
+
 login test-github-user-other
 other_status=$(curl -sS -o /tmp/fio-goal-body -w '%{http_code}' \
   -H "Cookie: fio_session=$session_cookie" \
@@ -156,6 +187,8 @@ other_list_status=$(curl -sS -o /tmp/fio-goal-body -w '%{http_code}' \
   -H "Cookie: fio_session=$session_cookie" \
   "$base/v1/goals")
 [[ "$other_list_status" == "200" ]]
+[[ "$(python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' < /tmp/fio-goal-body)" == "0" ]]
+curl -sS -o /tmp/fio-goal-body -H "Cookie: fio_session=$session_cookie" "$base/v1/conversation/messages"
 [[ "$(python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' < /tmp/fio-goal-body)" == "0" ]]
 
 echo "fluxo de objetivos validado: criação idempotente, versões, critérios, conflito entre abas, pausa, retomada, cancelamento, histórico e evento tardio"

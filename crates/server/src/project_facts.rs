@@ -422,3 +422,59 @@ pub async fn facts_summary(
     }))
     .into_response()
 }
+
+pub async fn list_projects(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let rows = sqlx::query(
+        "SELECT project.id, project.name, project.default_branch, project.head_sha, project.sync_state,
+                project.status, installation.provider, installation.external_id AS installation_external_id,
+                count(fact.id) FILTER (WHERE NOT fact.obsolete) AS active_facts
+         FROM projects project
+         JOIN installations installation
+           ON installation.workspace_id = project.workspace_id
+          AND installation.id = project.installation_id
+         LEFT JOIN project_facts fact
+           ON fact.workspace_id = project.workspace_id
+          AND fact.project_id = project.id
+         GROUP BY project.workspace_id, project.id, installation.workspace_id, installation.id
+         ORDER BY project.name
+         LIMIT 100",
+    )
+    .fetch_all(&mut *tx)
+    .await;
+    let Ok(rows) = rows else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let _ = tx.commit().await;
+    Json(
+        rows.into_iter()
+            .map(|row| {
+                serde_json::json!({
+                    "id": row.get::<Uuid, _>("id"),
+                    "name": row.get::<String, _>("name"),
+                    "default_branch": row.get::<String, _>("default_branch"),
+                    "head_sha": row.get::<Option<String>, _>("head_sha"),
+                    "sync_state": row.get::<String, _>("sync_state"),
+                    "status": row.get::<String, _>("status"),
+                    "provider": row.get::<String, _>("provider"),
+                    "installation_external_id": row.get::<String, _>("installation_external_id"),
+                    "active_facts": row.get::<i64, _>("active_facts"),
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .into_response()
+}

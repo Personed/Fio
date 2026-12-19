@@ -709,6 +709,8 @@ pub fn microvm_spec_from_work(
             request.limits.inactivity_timeout_ms,
         )),
         network: crate::NetworkPolicy::Disabled,
+        init_path: None,
+        vsock_port: None,
     })
 }
 

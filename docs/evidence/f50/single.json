@@ -1,0 +1,17 @@
+{
+  "operation_id": "7c6ce2da-ede8-48e2-b7d3-344e464642da",
+  "microvm_id": "1bd25915-b623-4f02-b886-0fa63f50573e",
+  "proposal": {
+    "operation_id": "7c6ce2da-ede8-48e2-b7d3-344e464642da",
+    "lease_generation": 1,
+    "proposal_kind": "read_first",
+    "summary": "contexto mínimo recebido; propor leitura autorizada como primeiro passo",
+    "restored_from_digest": false,
+    "output_digest": "9fa5ec82004760521dc014da8b332b287b0489688287bae6bb2a990c2c5d2f6f",
+    "response_auth": "3174b2a363b82b0d048013d697cf0568286047eecac7a5e0d11eb9b02aefef83"
+  },
+  "boot_config_ms": 81,
+  "channel_ms": 1297,
+  "total_ms": 1408,
+  "destroyed_at_epoch_seconds": 1797462870
+}

@@ -156,6 +156,8 @@ async fn measure_vm(
         max_runtime: Duration::from_secs(30),
         inactivity_timeout: None,
         network: NetworkPolicy::Disabled,
+        init_path: None,
+        vsock_port: None,
     };
     let lifetime_started = Instant::now();
     let started = Instant::now();
@@ -219,6 +221,8 @@ async fn measure_cancellation(
         max_runtime,
         inactivity_timeout,
         network: NetworkPolicy::Disabled,
+        init_path: None,
+        vsock_port: None,
     };
     let vm = orchestrator.create_microvm(spec).await?;
     let pid = vm.pid().unwrap_or(0);

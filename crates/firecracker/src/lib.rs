@@ -1,9 +1,11 @@
+pub mod agent;
 pub mod contract;
 
 use serde::Serialize;
 use std::ffi::CString;
 use std::fs::OpenOptions;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -81,6 +83,8 @@ pub struct MicroVmSpec {
     pub max_runtime: Duration,
     pub inactivity_timeout: Option<Duration>,
     pub network: NetworkPolicy,
+    pub init_path: Option<String>,
+    pub vsock_port: Option<u32>,
 }
 
 impl MicroVmSpec {
@@ -116,6 +120,23 @@ impl MicroVmSpec {
         {
             return Err(FirecrackerError::InvalidSpec(
                 "inatividade máxima precisa ser maior que zero".into(),
+            ));
+        }
+        if self
+            .init_path
+            .as_deref()
+            .is_some_and(|path| !path.starts_with('/') || path.len() > 128 || path.contains(".."))
+        {
+            return Err(FirecrackerError::InvalidSpec(
+                "init do convidado precisa ser um caminho absoluto curto e seguro".into(),
+            ));
+        }
+        if self
+            .vsock_port
+            .is_some_and(|port| !(3..=1_073_741_823).contains(&port))
+        {
+            return Err(FirecrackerError::InvalidSpec(
+                "porta vsock fora do intervalo permitido".into(),
             ));
         }
         if !self.kernel_image.is_file() {
@@ -197,7 +218,7 @@ impl FirecrackerOrchestrator {
     }
 
     pub fn preflight(&self) -> Result<()> {
-        OpenOptions::new()
+        let kvm = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&self.config.kvm_path)
@@ -207,6 +228,19 @@ impl FirecrackerOrchestrator {
                     self.config.kvm_path.display()
                 ))
             })?;
+        let metadata = kvm.metadata().map_err(|error| {
+            FirecrackerError::KvmUnavailable(format!(
+                "{} ({error})",
+                self.config.kvm_path.display()
+            ))
+        })?;
+        let device = metadata.rdev();
+        if libc::major(device) != 10 || libc::minor(device) != 232 {
+            return Err(FirecrackerError::KvmUnavailable(format!(
+                "{} não é o dispositivo KVM esperado",
+                self.config.kvm_path.display()
+            )));
+        }
         ensure_executable(&self.config.binary_path, "firecracker")?;
         ensure_executable(&self.config.jailer_path, "jailer")?;
         Ok(())
@@ -235,7 +269,12 @@ impl FirecrackerOrchestrator {
 
         let kernel_copy = jail_root.join("vmlinux");
         let rootfs_copy = jail_root.join("rootfs.ext4");
-        tokio::fs::copy(&spec.kernel_image, &kernel_copy).await?;
+        if tokio::fs::hard_link(&spec.kernel_image, &kernel_copy)
+            .await
+            .is_err()
+        {
+            tokio::fs::copy(&spec.kernel_image, &kernel_copy).await?;
+        }
         tokio::fs::copy(&spec.rootfs_image, &rootfs_copy).await?;
         let disk_bytes = u64::from(spec.disk_mib) * MIB;
         std::fs::File::options()
@@ -372,11 +411,17 @@ impl FirecrackerOrchestrator {
             let Ok(pid) = pid_text.trim().parse::<i32>() else {
                 continue;
             };
-            if process_is_firecracker_for(pid, &jail_root) {
+            let vm_id = entry.file_name().to_string_lossy().to_string();
+            if process_is_firecracker_for(pid, &vm_id, &self.config.cgroup_parent) {
                 // Segurança: o pid só é encerrado depois de confirmar que o cmdline pertence
-                // ao Firecracker e referencia o diretório exclusivo desta microVM.
+                // ao Firecracker com o ID exclusivo e que o cgroup corresponde à mesma microVM.
                 unsafe { libc::kill(pid, libc::SIGKILL) };
-                recovered += 1;
+                for _ in 0..20 {
+                    if !process_exists(pid) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
             }
             if !process_exists(pid) {
                 let cgroup_path = PathBuf::from("/sys/fs/cgroup")
@@ -411,13 +456,84 @@ fn ensure_executable(path: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Conecta no canal vsock host-initiated exposto pela microVM. O canal é por operação e não usa rede.
+pub async fn connect_control_channel(
+    jail_root: &Path,
+    port: u32,
+    timeout: Duration,
+) -> Result<tokio::net::UnixStream> {
+    async fn handshake(stream: &mut tokio::net::UnixStream, port: u32) -> Result<()> {
+        stream
+            .write_all(format!("CONNECT {port}\n").as_bytes())
+            .await?;
+        let mut acknowledgement = Vec::with_capacity(32);
+        let mut byte = [0_u8; 1];
+        loop {
+            let read = stream.read(&mut byte).await?;
+            if read == 0 {
+                return Err(FirecrackerError::InvalidApiResponse(
+                    "canal vsock fechou antes do reconhecimento".into(),
+                ));
+            }
+            if byte[0] == b'\n' {
+                break;
+            }
+            acknowledgement.push(byte[0]);
+            if acknowledgement.len() > 64 {
+                return Err(FirecrackerError::InvalidApiResponse(
+                    "reconhecimento vsock excedeu o limite".into(),
+                ));
+            }
+        }
+        let acknowledgement = String::from_utf8_lossy(&acknowledgement);
+        if acknowledgement.starts_with("OK ") {
+            Ok(())
+        } else {
+            Err(FirecrackerError::InvalidApiResponse(format!(
+                "reconhecimento vsock inesperado: {acknowledgement}"
+            )))
+        }
+    }
+
+    let socket_path = jail_root.join("control.sock");
+    let started = std::time::Instant::now();
+    let mut last_error = FirecrackerError::InvalidApiResponse(
+        "canal vsock não ficou pronto antes do tempo limite".into(),
+    );
+    while started.elapsed() < timeout {
+        match tokio::net::UnixStream::connect(&socket_path).await {
+            Ok(mut stream) => {
+                let remaining = timeout.saturating_sub(started.elapsed());
+                match tokio::time::timeout(remaining, handshake(&mut stream, port)).await {
+                    Ok(Ok(())) => return Ok(stream),
+                    Ok(Err(error)) => last_error = error,
+                    Err(_) => {
+                        last_error = FirecrackerError::InvalidApiResponse(
+                            "tempo esgotado no reconhecimento vsock".into(),
+                        );
+                        break;
+                    }
+                }
+            }
+            Err(error) => {
+                last_error = error.into();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(last_error)
+}
+
 async fn configure_microvm(socket: &Path, spec: &MicroVmSpec) -> Result<()> {
     api_put(
         socket,
         "/boot-source",
         &serde_json::json!({
             "kernel_image_path": "/vmlinux",
-            "boot_args": "console=ttyS0 reboot=k panic=1 pci=off"
+            "boot_args": match &spec.init_path {
+                Some(init) => format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init={init}"),
+                None => "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw".into(),
+            }
         }),
     )
     .await?;
@@ -432,6 +548,23 @@ async fn configure_microvm(socket: &Path, spec: &MicroVmSpec) -> Result<()> {
         }),
     )
     .await?;
+    if spec.vsock_port.is_some() {
+        let guest_cid = 3
+            + (u32::from_le_bytes(
+                spec.operation_id.as_bytes()[..4]
+                    .try_into()
+                    .map_err(|_| FirecrackerError::InvalidSpec("operation_id inválido".into()))?,
+            ) % 1_000_000);
+        api_put(
+            socket,
+            "/vsock",
+            &serde_json::json!({
+                "guest_cid": guest_cid,
+                "uds_path": "/control.sock"
+            }),
+        )
+        .await?;
+    }
     api_put(
         socket,
         "/machine-config",
@@ -536,11 +669,16 @@ fn process_exists(pid: i32) -> bool {
     Path::new("/proc").join(pid.to_string()).exists()
 }
 
-fn process_is_firecracker_for(pid: i32, jail_root: &Path) -> bool {
+fn process_is_firecracker_for(pid: i32, vm_id: &str, cgroup_parent: &str) -> bool {
     let Ok(cmdline) = std::fs::read_to_string(format!("/proc/{pid}/cmdline")) else {
         return false;
     };
-    cmdline.contains("firecracker") && cmdline.contains(&jail_root.display().to_string())
+    let Ok(cgroup) = std::fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
+        return false;
+    };
+    cmdline.contains("firecracker")
+        && cmdline.contains(&format!("--id\0{vm_id}\0"))
+        && cgroup.contains(&format!("/{cgroup_parent}/{vm_id}"))
 }
 
 fn chown_if_possible(path: &Path, uid: u32, gid: u32) -> Result<()> {
@@ -625,6 +763,8 @@ mod tests {
             max_runtime: Duration::ZERO,
             inactivity_timeout: None,
             network: NetworkPolicy::Disabled,
+            init_path: None,
+            vsock_port: None,
         };
         assert!(spec.validate().is_err());
     }

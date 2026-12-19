@@ -35,6 +35,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_runtime: Duration::from_secs(30),
         inactivity_timeout: None,
         network: NetworkPolicy::Disabled,
+        init_path: None,
+        vsock_port: None,
     };
 
     let started = Instant::now();

@@ -1,0 +1,38 @@
+{
+  "distinct_microvms": true,
+  "first": {
+    "boot_config_ms": 85,
+    "channel_ms": 1180,
+    "destroyed_at_epoch_seconds": 1797462876,
+    "microvm_id": "323d2506-17bc-428a-a51c-8f2ad2cd0fc3",
+    "operation_id": "cb57d3a2-4e96-42aa-b69c-8271353808f1",
+    "proposal": {
+      "lease_generation": 1,
+      "operation_id": "cb57d3a2-4e96-42aa-b69c-8271353808f1",
+      "output_digest": "d00483bd714d03d8a0920c727481910c92cc9ee7ec76e382d6a154b4ad08f014",
+      "proposal_kind": "read_first",
+      "response_auth": "14fabc91b0dcc6a131f8755f787d4ae5b16749381940144d8fcee87f317be069",
+      "restored_from_digest": false,
+      "summary": "contexto mínimo recebido; propor leitura autorizada como primeiro passo"
+    },
+    "total_ms": 1290
+  },
+  "second": {
+    "boot_config_ms": 111,
+    "channel_ms": 1185,
+    "destroyed_at_epoch_seconds": 1797462883,
+    "microvm_id": "4aa54a90-7a3b-4569-bfb6-e8ab1f99207b",
+    "operation_id": "f7456de3-a384-464e-8466-05244c3abd77",
+    "proposal": {
+      "lease_generation": 1,
+      "operation_id": "f7456de3-a384-464e-8466-05244c3abd77",
+      "output_digest": "2db01f03ef0e2c42d5e449d4d5ec2510f136f654fe4f4e0583c6235cc8f5c629",
+      "proposal_kind": "read_first",
+      "response_auth": "223bcb8b7ac5aba0a253ffcceaa77fdef5333f0bdce4be669fa37096f60ad247",
+      "restored_from_digest": true,
+      "summary": "contexto lógico restaurado; propor validação antes da próxima ação"
+    },
+    "total_ms": 1328
+  },
+  "second_restored": true
+}

@@ -133,7 +133,10 @@ async function openPlanComparison(page) {
     await page.locator('summary').filter({ hasText: 'Conta' }).first().click();
     await textVisible(page, /Assinatura encerrada pelo provedor de teste/);
     await textVisible(page, 'Revalidar consentimento para reativar');
+    await textVisible(page, /Cancelamento não é pedido de exclusão/);
+    await textVisible(page, /Bytes de evidências/);
     result.account.closed_copy_visible = true;
+    result.account.retention_policy_visible = true;
 
     await openPlanComparison(page);
     assert(await page.getByRole('button', { name: 'Criar checkout de teste' }).count() === 0, 'checkout visível antes do consentimento');

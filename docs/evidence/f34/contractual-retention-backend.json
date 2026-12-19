@@ -1,0 +1,28 @@
+{
+  "schema": "f34-contractual-retention-backend-v1",
+  "source": "scripts/test_plan_catalog.sh",
+  "database": "postgresql-real",
+  "checks": {
+    "contractual_retention_before_closure_counts": {
+      "deleted_after_expiry": 0,
+      "due_for_expiry": 0,
+      "expired_awaiting_delete": 0,
+      "retained_until_object_deadline": 1
+    },
+    "contractual_retention_after_closure_counts": {
+      "deleted_after_expiry": 0,
+      "due_for_expiry": 0,
+      "expired_awaiting_delete": 0,
+      "retained_until_object_deadline": 1
+    },
+    "contractual_retention_link_after_closure_status": 201,
+    "contractual_retention_deleted_after_closure_expiry": true,
+    "contractual_retention_link_after_expiry_status": 410,
+    "contractual_retention_after_expiry_counts": {
+      "deleted_after_expiry": 1,
+      "due_for_expiry": 0,
+      "expired_awaiting_delete": 0,
+      "retained_until_object_deadline": 0
+    }
+  }
+}

@@ -201,6 +201,18 @@ type AcessoPreviaConta = {
   retention_note?: string;
 };
 
+type PoliticaRetencao = {
+  cancellation_is_not_deletion?: boolean;
+  evidence_object_bytes?: {
+    counts?: {
+      retained_until_object_deadline: number;
+      due_for_expiry: number;
+      expired_awaiting_delete: number;
+      deleted_after_expiry: number;
+    };
+  };
+};
+
 type MudancaPlano = {
   id: string;
   billing_subscription_id: string;
@@ -274,6 +286,7 @@ type ContaPlano = {
   latest_cancellation?: EventoCancelamento | null;
   reactivation?: ReativacaoComercial;
   preview_access?: AcessoPreviaConta;
+  retention_policy?: PoliticaRetencao;
   support: {
     read_access_after_cancel: boolean;
     export_included: boolean;
@@ -3172,7 +3185,17 @@ function App() {
                       </>
                     )}
                     {contaPlano.billing_subscription?.status === 'closed' && (
-                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; novas despesas pagas param na data efetiva. Reativar exige consentimento explícito e novo checkout; a assinatura encerrada não reabre. A retirada de prévias pode ser confirmada nesta conta quando houver sessões registradas; a retenção por classe de dado completa ainda depende das próximas fatias.</p>
+                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; novas despesas pagas param na data efetiva. Reativar exige consentimento explícito e novo checkout; a assinatura encerrada não reabre. A retirada de prévias pode ser confirmada nesta conta quando houver sessões registradas; a retenção abaixo separa dados preservados, bytes de evidências e capacidades de acesso.</p>
+                    )}
+                    {contaPlano.retention_policy && (
+                      <section className="retencao-conta" aria-label="Retenção de dados após cancelamento">
+                        <p><strong>Cancelamento não é pedido de exclusão.</strong> Encerrar a renovação interrompe novas despesas pagas, mas preserva leitura, histórico, entregas, evidências e trilha comercial. A exclusão completa exige pedido separado e permanece indisponível neste piloto; nenhum botão de exclusão é apresentado aqui.</p>
+                        <ul>
+                          <li><small><strong>Bytes de evidências:</strong> cada objeto expira na data gravada quando foi criado, sem extensão ou redução retroativa por mudança/cancelamento do plano; depois da expiração os bytes são removidos. Agora: {contaPlano.retention_policy.evidence_object_bytes?.counts?.retained_until_object_deadline ?? 0} retido(s), {contaPlano.retention_policy.evidence_object_bytes?.counts?.expired_awaiting_delete ?? 0} aguardando remoção, {contaPlano.retention_policy.evidence_object_bytes?.counts?.deleted_after_expiry ?? 0} removido(s) após expiração.</small></li>
+                          <li><small><strong>Prévias:</strong> o acesso expira ou pode ser retirado pelo dono; isso não apaga a entrega nem recolhe arquivos já recebidos.</small></li>
+                          <li><small><strong>Histórico operacional e comercial:</strong> projetos, objetivos, clientes, entregas, contratos, períodos e ajustes permanecem preservados e auditáveis após cancelamento ou encerramento.</small></li>
+                        </ul>
+                      </section>
                     )}
                     {contaPlano.preview_access && ((contaPlano.preview_access.unrevoked_sessions ?? 0) > 0 || contaPlano.preview_access.latest_withdrawal) && (
                       <section className="retirada-previas" aria-label="Retirada de acesso a prévias">

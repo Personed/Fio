@@ -104,7 +104,7 @@ export CHECKOUT_SESSION="$checkout_session" CHECKOUT_CSRF="$checkout_csrf" CHECK
 export PORTAL_SESSION="$portal_session" PORTAL_CSRF="$portal_csrf" PORTAL_WORKSPACE="$portal_workspace" PORTAL_USER="$portal_user"
 export RACE_A_SESSION="$race_a_session" RACE_A_CSRF="$race_a_csrf" RACE_B_SESSION="$race_b_session" RACE_B_CSRF="$race_b_csrf"
 python3 - <<'PY' >/tmp/fio-plan-catalog-result.json
-import concurrent.futures,datetime,hashlib,hmac,http.client, json, os, re, subprocess, time, uuid
+import base64,concurrent.futures,datetime,hashlib,hmac,http.client, json, os, pathlib, re, subprocess, time, uuid
 
 conn=http.client.HTTPConnection('127.0.0.1:4116')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
@@ -918,6 +918,29 @@ portal_goal_insert=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_
 assert portal_goal_insert.returncode==0,portal_goal_insert.stderr
 portal_installation_included=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"UPDATE installations SET plan_state='included' WHERE workspace_id='{portal_workspace}' AND id='{hom_install}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert portal_installation_included.returncode==0,portal_installation_included.stderr
+# Objeto de evidência criado sob o contrato vigente: o encerramento não pode apagar antes nem impedir a purga depois do prazo.
+retention_manifest_payload={
+ 'criterion_key':'retencao-encerramento','repositories':['octo-org/portal'],'base_revision':'a'*40,'tree_revision':'b'*40,
+ 'environment':'postgresql-real','environment_details':{'profile':'f34'},'test_name':'retenção contratual de evidência','test_digest':'c'*64,
+ 'test_result':'passed','output_summary':'objeto criado antes do encerramento','origin':'integration','clock_source':'servidor','retention_days':1,
+ 'assertions':[{'criterion_key':'retencao-encerramento','result':'passed','statement':'bytes seguem o prazo contratado'}],
+ 'idempotency_key':'retencao-encerramento-manifesto',
+}
+status,retention_manifest=portal_req('POST',f'/v1/goals/{portal_closure_goal}/evidence-manifests',retention_manifest_payload)
+assert status==201,(status,retention_manifest)
+retention_content='conteúdo sintético preservado até o prazo contratado\n'.encode()
+retention_object_payload={
+ 'object_kind':'client_media','artifact_format':'text','file_name':'retencao.txt','media_type':'text/plain',
+ 'content_base64':base64.b64encode(retention_content).decode(),'idempotency_key':'retencao-encerramento-objeto',
+}
+status,retention_object=portal_req('POST',f"/v1/evidence-manifests/{retention_manifest['id']}/objects",retention_object_payload)
+assert status==201 and retention_object['state']=='active',(status,retention_object)
+retention_object_file=pathlib.Path('ops/evidence-objects')/portal_workspace/retention_object['id']/(retention_object['sha256']+'.bin')
+assert retention_object_file.exists(),retention_object_file
+status,retention_policy_before_closure=portal_req('GET','/v1/account/plan')
+assert status==200 and retention_policy_before_closure['retention_policy']['schema']=='fio-retention-policy-v1',(status,retention_policy_before_closure.get('retention_policy'))
+retention_counts_before_closure=retention_policy_before_closure['retention_policy']['evidence_object_bytes']['counts']
+assert retention_counts_before_closure['retained_until_object_deadline']==1 and retention_counts_before_closure['deleted_after_expiry']==0,retention_counts_before_closure
 raw_portal_closure,portal_closure_signature=closure_event('evt-closure-homonimo-hoje',portal_provider_subscription_id,portal_closure_today,'encerramento_imediato_teste')
 status,portal_closure_result=webhook_post(raw_portal_closure,portal_closure_signature)
 assert status==200 and portal_closure_result['subscription_status']=='closed' and portal_closure_result['effective_date']==portal_closure_today,(status,portal_closure_result)
@@ -931,6 +954,30 @@ status,portal_closure_reserve=portal_req('POST',f'/v1/goals/{portal_closure_goal
 assert status==403 and portal_closure_reserve.get('error')=='plan_not_entitled',(status,portal_closure_reserve)
 portal_data_preserved=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM installations WHERE workspace_id='{portal_workspace}' AND id='{hom_install}') || '|' || (SELECT count(*) FROM projects WHERE workspace_id='{portal_workspace}' AND id='{hom_project}') || '|' || (SELECT plan_state FROM projects WHERE workspace_id='{portal_workspace}' AND id='{hom_project}') || '|' || (SELECT count(*) FROM goals WHERE workspace_id='{portal_workspace}' AND id='{portal_closure_goal}') || '|' || (SELECT count(*) FROM cost_reservations WHERE workspace_id='{portal_workspace}' AND operation_key='portal-closure-microvm')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert portal_data_preserved.returncode==0 and portal_data_preserved.stdout.strip()=='1|1|plan_limited|1|0',portal_data_preserved.stdout
+status,retention_policy_after_closure=portal_req('GET','/v1/account/plan')
+assert status==200 and retention_policy_after_closure['retention_policy']['cancellation_is_not_deletion'] is True,(status,retention_policy_after_closure.get('retention_policy'))
+retention_counts_after_closure=retention_policy_after_closure['retention_policy']['evidence_object_bytes']['counts']
+assert retention_counts_after_closure['retained_until_object_deadline']==1 and retention_counts_after_closure['deleted_after_expiry']==0,retention_counts_after_closure
+assert retention_object_file.exists(),'encerramento removeu bytes antes do prazo contratado'
+status,retention_link_after_closure=portal_req('POST',f"/v1/evidence-objects/{retention_object['id']}/links",{'ttl_seconds':60})
+assert status==201,(status,retention_link_after_closure)
+retention_expire_sql=f"BEGIN; SELECT set_config('app.workspace_id', '{portal_workspace}', true), set_config('app.user_id', '{os.environ['PORTAL_USER']}', true); UPDATE evidence_objects SET expires_at_unix=1 WHERE workspace_id='{portal_workspace}' AND id='{retention_object['id']}'; UPDATE job_queue_index q SET run_at_unix=0 FROM jobs j WHERE q.workspace_id=j.workspace_id AND q.id=j.id AND j.kind='evidence_retention' AND j.payload->>'object_id'='{retention_object['id']}'; COMMIT;"
+retention_expire=sql(retention_expire_sql)
+assert retention_expire.returncode==0,retention_expire.stderr
+retention_deleted=False
+for _ in range(60):
+    state_result=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false); SELECT state || '|' || COALESCE(deleted_at_unix::text,'null') FROM evidence_objects WHERE workspace_id='{portal_workspace}' AND id='{retention_object['id']}'")
+    retention_state=state_result.stdout.strip().splitlines()[-1] if state_result.returncode==0 and state_result.stdout.strip() else ''
+    if retention_state.startswith('expired|') and not retention_state.endswith('|null') and not retention_object_file.exists():
+        retention_deleted=True
+        break
+    time.sleep(0.25)
+assert retention_deleted,'worker durável não removeu bytes expirados após encerramento'
+status,retention_link_after_expiry=portal_req('POST',f"/v1/evidence-objects/{retention_object['id']}/links",{'ttl_seconds':60})
+assert status==410,(status,retention_link_after_expiry)
+status,retention_policy_after_expiry=portal_req('GET','/v1/account/plan')
+retention_counts_after_expiry=retention_policy_after_expiry['retention_policy']['evidence_object_bytes']['counts'] if status==200 else {}
+assert retention_counts_after_expiry['retained_until_object_deadline']==0 and retention_counts_after_expiry['deleted_after_expiry']==1,(status,retention_counts_after_expiry)
 closure_fn_same=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false); SELECT fio_billing_closure_active('{portal_workspace}','{portal_provider_subscription_id}')")
 closure_fn_cross=sql(f"SELECT set_config('app.workspace_id', '{checkout_workspace}', false); SELECT fio_billing_closure_active('{portal_workspace}','{portal_provider_subscription_id}')")
 assert closure_fn_same.returncode==0 and closure_fn_same.stdout.strip().splitlines()[-1]=='t',closure_fn_same.stdout
@@ -1729,6 +1776,12 @@ print(json.dumps({
  'closure_include_project_error':portal_closure_include.get('error'),
  'closure_paid_execution_error':portal_closure_reserve.get('error'),
  'closure_data_preserved':portal_data_preserved.stdout.strip(),
+ 'contractual_retention_before_closure_counts':retention_counts_before_closure,
+ 'contractual_retention_after_closure_counts':retention_counts_after_closure,
+ 'contractual_retention_link_after_closure_status':201,
+ 'contractual_retention_deleted_after_closure_expiry':retention_deleted,
+ 'contractual_retention_link_after_expiry_status':410,
+ 'contractual_retention_after_expiry_counts':retention_counts_after_expiry,
  'closure_predicate_same_workspace':closure_fn_same.stdout.strip().splitlines()[-1],
  'closure_predicate_cross_workspace':closure_fn_cross.stdout.strip().splitlines()[-1],
  'period_end_blocks_paid_execution_error':expired_trial_reserve.get('error'),
@@ -1809,6 +1862,21 @@ out={
   'checks':{key:src[key] for key in keys},
 }
 with open('docs/evidence/f34/preview-access-withdrawal-backend.json','w') as target:
+    json.dump(out,target,indent=2,ensure_ascii=False)
+    target.write('\n')
+PYEXTRACT
+
+python3 - <<'PYEXTRACT'
+import json
+src=json.load(open('/tmp/fio-plan-catalog-result.json'))
+keys=[key for key in src if key.startswith('contractual_retention_')]
+out={
+  'schema':'f34-contractual-retention-backend-v1',
+  'source':'scripts/test_plan_catalog.sh',
+  'database':'postgresql-real',
+  'checks':{key:src[key] for key in keys},
+}
+with open('docs/evidence/f34/contractual-retention-backend.json','w') as target:
     json.dump(out,target,indent=2,ensure_ascii=False)
     target.write('\n')
 PYEXTRACT

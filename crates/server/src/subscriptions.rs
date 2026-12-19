@@ -3533,7 +3533,8 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let rows = match sqlx::query(
-        "SELECT *, (period_start > min(period_start) OVER (PARTITION BY provider_subscription_id)) AS renewal_period
+        "SELECT *, (period_start > min(period_start) OVER (PARTITION BY provider_subscription_id)) AS renewal_period,
+                fio_billing_closure_active(workspace_id, provider_subscription_id) AS closure_effective
          FROM usage_periods WHERE workspace_id = $1 ORDER BY period_start DESC LIMIT 24",
     )
     .bind(auth.workspace_id)
@@ -3559,6 +3560,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             && period_start <= today
             && period_end > today
             && row.get::<String, _>("access_state") != "cancelled"
+            && !row.get::<bool, _>("closure_effective")
         {
             current = Some(item.clone());
         }

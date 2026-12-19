@@ -713,6 +713,7 @@ assert sum(item['amount_minor'] for item in checkout_portal_closed['payment_adju
 status,account_closed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_closed['billing_subscription']['status']=='closed',(status,account_closed.get('billing_subscription'))
 assert account_closed['billing_subscription']['closure_effective_date']==closure_effective,account_closed['billing_subscription']
+assert account_closed.get('current') is not None,account_closed.get('current')
 assert sum(item['amount_minor'] for item in account_closed['payment_adjustments'])==9900 and len(account_closed['payment_adjustments'])==2,account_closed.get('payment_adjustments')
 
 # Dois espaços atendem contatos homônimos com os mesmos UUIDs locais; a titularidade comercial continua vindo apenas do vínculo verificado.
@@ -765,6 +766,34 @@ assert status==200 and portal_exact_invoice_redelivery['event_replay'] is True a
 raw_portal_effect_redelivery,portal_effect_redelivery_signature=renewal_event('evt-renewal-homonimo-mesmo-efeito',portal_provider_subscription_id,downgrade_renewal['period_start'],amount=2900)
 status,portal_effect_redelivery=webhook_post(raw_portal_effect_redelivery,portal_effect_redelivery_signature)
 assert status==200 and portal_effect_redelivery['event_replay'] is False and portal_effect_redelivery['subscription_replay'] is True and portal_effect_redelivery['subscription_status']=='cancelled',(status,portal_effect_redelivery)
+# Cancelamento normal preserva o período pago; encerramento com data efetiva atinge o enforcement sem reescrever esse histórico.
+status,portal_plan_before_closure=portal_req('GET','/v1/account/plan')
+assert status==200 and portal_plan_before_closure.get('current') is not None,(status,portal_plan_before_closure.get('current'))
+portal_today_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c','SELECT CURRENT_DATE'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_today_result.returncode==0,portal_today_result.stderr
+portal_closure_today=portal_today_result.stdout.strip()
+portal_closure_goal='56565656-5656-4656-8656-565656565656'
+portal_goal_insert=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"INSERT INTO goals (workspace_id,id,title,state,version,priority,budget_amount,budget_currency) VALUES ('{portal_workspace}','{portal_closure_goal}','trabalho existente antes do encerramento','ready',1,10,10,'USD'); INSERT INTO goal_revisions (workspace_id,goal_id,revision,title) VALUES ('{portal_workspace}','{portal_closure_goal}',1,'trabalho existente antes do encerramento'); INSERT INTO goal_projects (workspace_id,goal_id,revision,project_id,role) VALUES ('{portal_workspace}','{portal_closure_goal}',1,'{hom_project}','target')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_goal_insert.returncode==0,portal_goal_insert.stderr
+portal_installation_included=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"UPDATE installations SET plan_state='included' WHERE workspace_id='{portal_workspace}' AND id='{hom_install}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_installation_included.returncode==0,portal_installation_included.stderr
+raw_portal_closure,portal_closure_signature=closure_event('evt-closure-homonimo-hoje',portal_provider_subscription_id,portal_closure_today,'encerramento_imediato_teste')
+status,portal_closure_result=webhook_post(raw_portal_closure,portal_closure_signature)
+assert status==200 and portal_closure_result['subscription_status']=='closed' and portal_closure_result['effective_date']==portal_closure_today,(status,portal_closure_result)
+status,portal_plan_after_closure=portal_req('GET','/v1/account/plan')
+assert status==200 and portal_plan_after_closure.get('current') is None,(status,portal_plan_after_closure.get('current'))
+status,portal_closure_exclude=portal_req('POST',f'/v1/projects/{hom_project}/plan-selection',{'idempotency_key':'portal-closure-exclude','include':False,'reason':'retirada após encerramento'})
+assert status==200 and portal_closure_exclude['plan_state']=='plan_limited' and portal_closure_exclude['active_project_limit']==0,(status,portal_closure_exclude)
+status,portal_closure_include=portal_req('POST',f'/v1/projects/{hom_project}/plan-selection',{'idempotency_key':'portal-closure-include','include':True,'reason':'tentativa após encerramento'})
+assert status==409 and portal_closure_include.get('error')=='project_plan_capacity' and portal_closure_include.get('active_project_limit')==0,(status,portal_closure_include)
+status,portal_closure_reserve=portal_req('POST',f'/v1/goals/{portal_closure_goal}/cost-reservations',{'operation_kind':'microvm','operation_key':'portal-closure-microvm','worst_case_amount':1,'currency':'USD','reason':'tentativa de execução após encerramento'})
+assert status==403 and portal_closure_reserve.get('error')=='plan_not_entitled',(status,portal_closure_reserve)
+portal_data_preserved=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM installations WHERE workspace_id='{portal_workspace}' AND id='{hom_install}') || '|' || (SELECT count(*) FROM projects WHERE workspace_id='{portal_workspace}' AND id='{hom_project}') || '|' || (SELECT plan_state FROM projects WHERE workspace_id='{portal_workspace}' AND id='{hom_project}') || '|' || (SELECT count(*) FROM goals WHERE workspace_id='{portal_workspace}' AND id='{portal_closure_goal}') || '|' || (SELECT count(*) FROM cost_reservations WHERE workspace_id='{portal_workspace}' AND operation_key='portal-closure-microvm')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_data_preserved.returncode==0 and portal_data_preserved.stdout.strip()=='1|1|plan_limited|1|0',portal_data_preserved.stdout
+closure_fn_same=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false); SELECT fio_billing_closure_active('{portal_workspace}','{portal_provider_subscription_id}')")
+closure_fn_cross=sql(f"SELECT set_config('app.workspace_id', '{checkout_workspace}', false); SELECT fio_billing_closure_active('{portal_workspace}','{portal_provider_subscription_id}')")
+assert closure_fn_same.returncode==0 and closure_fn_same.stdout.strip().splitlines()[-1]=='t',closure_fn_same.stdout
+assert closure_fn_cross.returncode==0 and closure_fn_cross.stdout.strip().splitlines()[-1]=='f',closure_fn_cross.stdout
 portal_commercial_after_homonym=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM usage_periods WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM outbox_messages WHERE workspace_id='{portal_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 checkout_commercial_after_homonym=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM outbox_messages WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert portal_commercial_after_homonym.returncode==0 and checkout_commercial_after_homonym.returncode==0,(portal_commercial_after_homonym.stderr,checkout_commercial_after_homonym.stderr)
@@ -784,7 +813,7 @@ assert bounds[2].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='39',webhook_event_count
+assert webhook_event_count=='40',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
@@ -1000,8 +1029,16 @@ status,expired_conversion_billing=request_as(loser_session,loser_csrf,'/v1/accou
 assert status in (200,201),(status,expired_conversion_billing)
 status,expired_conversion_checkout=request_as(loser_session,loser_csrf,'/v1/account/checkout-sessions',{'idempotency_key':'trial-conversion-apos-expirar','plan_key':'pro'})
 assert status==201 and expired_conversion_checkout['trial_conversion']['trial_period_end']==expired_trial_original_end,(status,expired_conversion_checkout)
+expired_access_goal='cbcbcbcb-cbcb-cbcb-cbcb-cbcbcbcbcb03'
+expired_goal_insert=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"INSERT INTO goals (workspace_id,id,title,state,version,priority,budget_amount,budget_currency) VALUES ('{expired_conversion_workspace}','{expired_access_goal}','trabalho existente ao fim da avaliação','ready',1,100,10,'USD'); INSERT INTO goal_revisions (workspace_id,goal_id,revision,title) VALUES ('{expired_conversion_workspace}','{expired_access_goal}',1,'trabalho existente ao fim da avaliação')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expired_goal_insert.returncode==0,expired_goal_insert.stderr
 expire_trial_time=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE usage_periods SET period_start=CURRENT_DATE - 7, period_end=CURRENT_DATE WHERE workspace_id='{expired_conversion_workspace}' AND provider_subscription_id='{expired_trial_provider_id}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert expire_trial_time.returncode==0,expire_trial_time.stderr
+expired_reserve_payload={'operation_kind':'microvm','operation_key':'expired-trial-microvm','worst_case_amount':1,'currency':'USD','reason':'tentativa após fim da vigência'}
+status,expired_trial_reserve=request_as(loser_session,loser_csrf,f'/v1/goals/{expired_access_goal}/cost-reservations',expired_reserve_payload)
+assert status==403 and expired_trial_reserve.get('error')=='plan_not_entitled',(status,expired_trial_reserve)
+expired_reserve_count=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM cost_reservations WHERE workspace_id='{expired_conversion_workspace}' AND operation_key='expired-trial-microvm'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expired_reserve_count.returncode==0 and expired_reserve_count.stdout.strip()=='0',expired_reserve_count.stdout
 raw_expired_conversion,expired_conversion_signature=checkout_event('evt-trial-conversion-expirada',expired_conversion_checkout['provider_session_id'],amount=9900)
 status,expired_conversion_completed=webhook_post(raw_expired_conversion,expired_conversion_signature)
 assert status==200 and expired_conversion_completed['trial_conversion'] is True,(status,expired_conversion_completed)
@@ -1014,6 +1051,8 @@ assert expired_conversion_rows.returncode==0,expired_conversion_rows.stderr
 expired_conversion_lines=expired_conversion_rows.stdout.strip().splitlines()
 assert len(expired_conversion_lines)==2 and expired_conversion_lines[0].startswith('trial:trialing:') and expired_conversion_lines[1].startswith('pro:active:'+current_date+':'),expired_conversion_rows.stdout
 assert expired_conversion_lines[0].rsplit(':',1)[1]==current_date,expired_conversion_rows.stdout
+status,expired_trial_reserve_after_payment=request_as(loser_session,loser_csrf,f'/v1/goals/{expired_access_goal}/cost-reservations',expired_reserve_payload)
+assert status==201 and expired_trial_reserve_after_payment['state']=='reserved',(status,expired_trial_reserve_after_payment)
 
 # Parâmetros do cliente tentando escolher Pro são ignorados; o contrato trial aplicado permanece.
 status,first=req('POST',path,first_payload); need(status,201,'primeira inferência trial')
@@ -1399,6 +1438,16 @@ print(json.dumps({
  'invoice_effect_after_upgrade_replay':effect_after_upgrade['subscription_replay'] is True and effect_after_upgrade['event_replay'] is False,
  'invoice_effect_amount_mismatch_error':effect_wrong_after_upgrade.get('error'),
  'invoice_effect_after_cancel_replay':portal_effect_redelivery['subscription_replay'] is True and portal_effect_redelivery['subscription_status']=='cancelled',
+ 'closure_cancelled_period_preserved_before_effective':portal_plan_before_closure.get('current') is not None,
+ 'closure_effective_blocks_current_access':portal_plan_after_closure.get('current') is None,
+ 'closure_exclude_project_allowed':portal_closure_exclude['plan_state']=='plan_limited' and portal_closure_exclude['active_project_limit']==0,
+ 'closure_include_project_error':portal_closure_include.get('error'),
+ 'closure_paid_execution_error':portal_closure_reserve.get('error'),
+ 'closure_data_preserved':portal_data_preserved.stdout.strip(),
+ 'closure_predicate_same_workspace':closure_fn_same.stdout.strip().splitlines()[-1],
+ 'closure_predicate_cross_workspace':closure_fn_cross.stdout.strip().splitlines()[-1],
+ 'period_end_blocks_paid_execution_error':expired_trial_reserve.get('error'),
+ 'paid_execution_after_confirmed_new_period':expired_trial_reserve_after_payment['state'],
  'homonym_no_commercial_effect':portal_commercial_after_homonym.stdout.strip(),
  'homonym_checkout_unaffected':checkout_commercial_after_homonym.stdout.strip(),
  'closure_status':closed_status.stdout.strip(),
@@ -1414,6 +1463,7 @@ print(json.dumps({
  'closure_cross_workspace_hidden':closure_cross.stdout.strip().splitlines()[-1]=='0',
  'closure_portal_matches':checkout_portal_closed['subscription']['status']=='closed' and checkout_portal_closed['subscription']['closure_effective_date']==closure_effective and sum(item['amount_minor'] for item in checkout_portal_closed['payment_adjustments'])==9900,
  'closure_account_matches':account_closed['billing_subscription']['status']=='closed' and account_closed['billing_subscription']['closure_effective_date']==closure_effective and sum(item['amount_minor'] for item in account_closed['payment_adjustments'])==9900,
+ 'closure_future_effective_preserves_current_access':account_closed.get('current') is not None,
  'reconciliation_initial_scheduled':initial_reconciliation_schedule.stdout.strip()=='1',
  'reconciliation_first_status':first_reconciliation.stdout.strip(),
  'reconciliation_attention_count':latest_reconciliation['attention_count'],

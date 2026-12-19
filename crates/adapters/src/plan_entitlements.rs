@@ -51,6 +51,7 @@ pub async fn current_plan_access(
            AND up.period_start <= CURRENT_DATE
            AND up.period_end > CURRENT_DATE
            AND up.access_state <> 'cancelled'
+           AND NOT fio_billing_closure_active(up.workspace_id, up.provider_subscription_id)
          ORDER BY up.period_start DESC
          LIMIT 1
          FOR UPDATE OF up",

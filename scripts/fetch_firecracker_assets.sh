@@ -45,7 +45,12 @@ download "$s3/$artifact_prefix/$kernel_file" "$kernel_file" "$kernel_sha"
 download "$s3/$artifact_prefix/$rootfs_src" "$rootfs_src" "$rootfs_sha"
 
 if [[ ! -f ubuntu-24.04.ext4 ]]; then
-  rm -rf squashfs-root ubuntu-24.04.ext4
+  if [[ -d squashfs-root ]] && [[ "$(id -u)" -ne 0 ]] && sudo -n true 2>/dev/null; then
+    sudo rm -rf squashfs-root
+  else
+    rm -rf squashfs-root
+  fi
+  rm -f ubuntu-24.04.ext4
   unsquashfs -q -d squashfs-root "$rootfs_src"
   if [[ "$(id -u)" -eq 0 ]]; then
     chown -R root:root squashfs-root
@@ -55,9 +60,13 @@ if [[ ! -f ubuntu-24.04.ext4 ]]; then
     echo "aviso: sem sudo não interativo; arquivos da rootfs podem não pertencer a root" >&2
   fi
   truncate -s 768M ubuntu-24.04.ext4
-  mkfs.ext4 -q -d squashfs-root -F ubuntu-24.04.ext4
-  if [[ "$(id -u)" -ne 0 ]] && sudo -n true 2>/dev/null; then
+  if [[ "$(id -u)" -eq 0 ]]; then
+    mkfs.ext4 -q -d squashfs-root -F ubuntu-24.04.ext4
+  elif sudo -n true 2>/dev/null; then
+    sudo mkfs.ext4 -q -d squashfs-root -F ubuntu-24.04.ext4
     sudo chown "$(id -u):$(id -g)" ubuntu-24.04.ext4
+  else
+    mkfs.ext4 -q -d squashfs-root -F ubuntu-24.04.ext4
   fi
 fi
 

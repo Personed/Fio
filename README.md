@@ -2,7 +2,7 @@
 
 Um agente na nuvem para acompanhar vários projetos de software, do pedido do cliente à demonstração da entrega.
 
-**Fase atual · Base inicial em construção.** O repositório contém o planejamento, um monólito Rust inicial, autenticação com sessões revogáveis, fila durável com caixa de saída transacional, agendadores de trabalho/envio e a base da interface web e um ambiente local reproduzível. Integrações reais de repositório, agente completo e cobrança ainda serão implementados nas próximas issues.
+**Fase atual · Base inicial em construção.** O repositório contém o planejamento, um monólito Rust inicial, autenticação com sessões revogáveis, fila durável com caixa de saída transacional, agendadores de trabalho/envio, automação inicial de benchmarks de capacidade e a base da interface web em um ambiente local reproduzível. Integrações reais de repositório, agente completo e cobrança ainda serão implementados nas próximas issues.
 
 [Começar por F01](https://github.com/Personed/Fio/issues/2) · [Acompanhar o plano](https://github.com/Personed/Fio/issues/1) · [Consultar os sete marcos](https://github.com/Personed/Fio/milestones)
 
@@ -24,6 +24,8 @@ just test        # testes Rust, PostgreSQL/RLS, autenticação, fila durável e 
 just e2e         # PostgreSQL real e readiness do serviço
 just bench-small # coleta preliminar do ambiente
 just test-kvm    # benchmark inicial Firecracker/Jailer/KVM
+just bench-capacity-smoke # validação curta da automação de capacidade
+just bench-capacity       # campanha completa de controle/PostgreSQL em 1 e 2 GiB
 ```
 
 A API local usa `127.0.0.1:4100`; a interface Vite usa `127.0.0.1:4300` e faz proxy para a API. Nenhuma credencial externa é necessária para a suíte determinística. Para exercitar o fluxo OAuth real, configure `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` e mantenha `FIO_AUTH_TEST_MODE=false`; o modo de teste é exclusivo de desenvolvimento e nunca é evidência de homologação.

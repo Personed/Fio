@@ -77,6 +77,7 @@ pub struct MicroVmSpec {
     pub disk_mib: u32,
     pub process_limit: u32,
     pub max_runtime: Duration,
+    pub inactivity_timeout: Option<Duration>,
     pub network: NetworkPolicy,
 }
 
@@ -105,6 +106,14 @@ impl MicroVmSpec {
         if self.max_runtime.is_zero() || self.max_runtime > Duration::from_secs(24 * 60 * 60) {
             return Err(FirecrackerError::InvalidSpec(
                 "tempo máximo precisa ficar entre zero e 24 horas".into(),
+            ));
+        }
+        if self
+            .inactivity_timeout
+            .is_some_and(|timeout| timeout.is_zero())
+        {
+            return Err(FirecrackerError::InvalidSpec(
+                "inatividade máxima precisa ser maior que zero".into(),
             ));
         }
         if !self.kernel_image.is_file() {
@@ -136,6 +145,7 @@ pub struct MicroVm {
     cgroup_path: PathBuf,
     pid: Option<u32>,
     child: Arc<tokio::sync::Mutex<Child>>,
+    last_activity: Arc<tokio::sync::Mutex<std::time::Instant>>,
 }
 
 impl MicroVm {
@@ -153,6 +163,14 @@ impl MicroVm {
 
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    pub fn cgroup_path(&self) -> &Path {
+        &self.cgroup_path
+    }
+
+    pub async fn touch_activity(&self) {
+        *self.last_activity.lock().await = std::time::Instant::now();
     }
 
     pub async fn destroy(self) -> Result<DestroyReceipt> {
@@ -304,10 +322,13 @@ impl FirecrackerOrchestrator {
             .join(id.to_string());
         let pid = child.id();
         let child = Arc::new(tokio::sync::Mutex::new(child));
-        tokio::spawn(enforce_max_runtime(
+        let last_activity = Arc::new(tokio::sync::Mutex::new(std::time::Instant::now()));
+        tokio::spawn(enforce_lifecycle(
             id,
             spec.max_runtime,
+            spec.inactivity_timeout,
             child.clone(),
+            last_activity.clone(),
             instancedir.clone(),
             cgroup_path.clone(),
         ));
@@ -318,6 +339,7 @@ impl FirecrackerOrchestrator {
             cgroup_path,
             pid,
             child,
+            last_activity,
         })
     }
 
@@ -531,18 +553,31 @@ fn chown_if_possible(path: &Path, uid: u32, gid: u32) -> Result<()> {
     Err(std::io::Error::last_os_error().into())
 }
 
-async fn enforce_max_runtime(
+async fn enforce_lifecycle(
     id: Uuid,
     max_runtime: Duration,
+    inactivity_timeout: Option<Duration>,
     child: Arc<tokio::sync::Mutex<Child>>,
+    last_activity: Arc<tokio::sync::Mutex<std::time::Instant>>,
     instancedir: PathBuf,
     cgroup_path: PathBuf,
 ) {
-    tokio::time::sleep(max_runtime).await;
+    let started = std::time::Instant::now();
+    loop {
+        let inactive_for = last_activity.lock().await.elapsed();
+        if started.elapsed() >= max_runtime {
+            tracing::warn!(%id, "microVM encerrada por tempo máximo de execução");
+            break;
+        }
+        if inactivity_timeout.is_some_and(|timeout| inactive_for >= timeout) {
+            tracing::info!(%id, "microVM encerrada por inatividade");
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let _ = child.lock().await.kill().await;
     remove_cgroup_dir(&cgroup_path).await;
     let _ = tokio::fs::remove_dir_all(&instancedir).await;
-    tracing::warn!(%id, "microVM encerrada por tempo máximo de execução");
 }
 
 async fn remove_cgroup_dir(path: &Path) {
@@ -586,6 +621,7 @@ mod tests {
             disk_mib: 8,
             process_limit: 0,
             max_runtime: Duration::ZERO,
+            inactivity_timeout: None,
             network: NetworkPolicy::Disabled,
         };
         assert!(spec.validate().is_err());

@@ -225,7 +225,7 @@ async fn openapi() -> Json<serde_json::Value> {
                 "get": { "summary": "Consulta estado e resultado da execução autorizada", "responses": { "200": { "description": "Execução" }, "404": { "description": "Execução ausente" } } }
             },
             "/v1/tool-executions/{execution_id}/cancel": {
-                "post": { "summary": "Cancela execução ainda pendente antes da microVM e libera a reserva", "responses": { "200": { "description": "Cancelada ou já cancelada" }, "409": { "description": "Já reivindicada ou terminal" } } }
+                "post": { "summary": "Cancela execução pendente ou solicita interrupção de microVM em execução", "responses": { "200": { "description": "Cancelada ou solicitação registrada" }, "409": { "description": "Terminal" } } }
             },
             "/v1/tool-policy-audit": {
                 "get": { "summary": "Lista decisões de política sem segredos, com revisão, motivo e resultado", "responses": { "200": { "description": "Auditoria" } } }

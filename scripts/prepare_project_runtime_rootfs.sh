@@ -141,6 +141,28 @@ rm -rf "$assets"
 trap - EXIT
 mv "$tmp_output" "$output_rootfs"
 chmod 0444 "$output_rootfs"
+python3 - "$output_rootfs" <<'PYDIGEST'
+import hashlib,json,os,sys
+path=sys.argv[1]
+st=os.stat(path)
+hasher=hashlib.sha256()
+with open(path,'rb') as source:
+    for chunk in iter(lambda: source.read(1024*1024), b''):
+        hasher.update(chunk)
+digest=hasher.hexdigest()
+meta={
+ 'schema':'fio-image-digest-cache-v1','sha256':digest,
+ 'device':st.st_dev,'inode':st.st_ino,'len':st.st_size,
+ 'mtime':int(st.st_mtime),'mtime_nsec':st.st_mtime_ns%1_000_000_000,
+ }
+tmp_path=path+'.sha256.tmp'
+with open(tmp_path,'w') as out:
+    json.dump(meta,out,separators=(',',':'))
+    out.write('\n')
+os.chmod(tmp_path,0o444)
+os.replace(tmp_path,path+'.sha256')
+print(digest,path)
+PYDIGEST
 sha256sum "$output_rootfs" "$project_binary"
 printf 'node=%s\nplaywright-core=%s\nchrome-headless-shell=%s\nffmpeg-revision=%s\ndejavu-fonts=%s\n' \
   "$node_version" "$playwright_version" "$browser_version" "$ffmpeg_revision" "$dejavu_version"

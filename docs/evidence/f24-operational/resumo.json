@@ -1,20 +1,21 @@
 {
   "executions": [
     {
-      "id": "e5a5af07-10c4-40bd-884b-53fbf2707fb3",
+      "id": "0d0d7fa5-0cd9-434d-a76f-b8cfdb44347a",
       "status": "completed",
       "terminal_reason": "",
+      "cancel_requested": false,
       "result": {
         "schema": "fio-project-test-result-v1",
         "network": "default_deny",
         "outcome": "passed",
-        "total_ms": 2751,
+        "total_ms": 2776,
         "exit_code": 0,
         "isolation": "firecracker_kvm_exclusive_disposable_microvm",
         "timed_out": false,
-        "channel_ms": 2672,
-        "microvm_id": "e5a5af07-10c4-40bd-884b-53fbf2707fb3",
-        "receipt_key": "project-test-run:e5a5af07-10c4-40bd-884b-53fbf2707fb3",
+        "channel_ms": 2693,
+        "microvm_id": "0d0d7fa5-0cd9-434d-a76f-b8cfdb44347a",
+        "receipt_key": "project-test-run:0d0d7fa5-0cd9-434d-a76f-b8cfdb44347a",
         "charge_amount": 1,
         "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout_digest": "f4a0e95117d53a658678b319558ab6af5a9bfbcfdcdbf0ccb8ac926b6b2dde53",
@@ -26,29 +27,30 @@
             "size_bytes": 40
           }
         ],
-        "boot_config_ms": 53,
+        "boot_config_ms": 49,
         "stderr_excerpt": "",
         "stdout_excerpt": "artefato escrito\nnetwork_error\n",
         "artifact_digest": "0419cd4812b4353356cce1fff9f205aa61586fd2b7930db2261b1558ec195f86",
         "output_truncated": false,
-        "destroyed_at_epoch_seconds": 1797664847
+        "destroyed_at_epoch_seconds": 1797666439
       }
     },
     {
-      "id": "0f8d146a-938c-46dd-904f-e50234b3415e",
+      "id": "76c70bda-0895-4896-aaef-1798eb6c477c",
       "status": "completed",
       "terminal_reason": "",
+      "cancel_requested": false,
       "result": {
         "schema": "fio-project-test-result-v1",
         "network": "default_deny",
         "outcome": "passed",
-        "total_ms": 2881,
+        "total_ms": 2732,
         "exit_code": 0,
         "isolation": "firecracker_kvm_exclusive_disposable_microvm",
         "timed_out": false,
-        "channel_ms": 2634,
-        "microvm_id": "0f8d146a-938c-46dd-904f-e50234b3415e",
-        "receipt_key": "project-test-run:0f8d146a-938c-46dd-904f-e50234b3415e",
+        "channel_ms": 2650,
+        "microvm_id": "76c70bda-0895-4896-aaef-1798eb6c477c",
+        "receipt_key": "project-test-run:76c70bda-0895-4896-aaef-1798eb6c477c",
         "charge_amount": 1,
         "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout_digest": "f4a0e95117d53a658678b319558ab6af5a9bfbcfdcdbf0ccb8ac926b6b2dde53",
@@ -60,18 +62,19 @@
             "size_bytes": 40
           }
         ],
-        "boot_config_ms": 219,
+        "boot_config_ms": 52,
         "stderr_excerpt": "",
         "stdout_excerpt": "artefato escrito\nnetwork_error\n",
         "artifact_digest": "0419cd4812b4353356cce1fff9f205aa61586fd2b7930db2261b1558ec195f86",
         "output_truncated": false,
-        "destroyed_at_epoch_seconds": 1797664819
+        "destroyed_at_epoch_seconds": 1797666446
       }
     },
     {
-      "id": "eb231830-93e8-4b0a-b63e-b03ab4604b46",
+      "id": "52ddadd9-08ab-4390-802e-e6d081f8b3a7",
       "status": "cancelled",
       "terminal_reason": "cancelled_before_execution",
+      "cancel_requested": false,
       "result": {
         "schema": "fio-tool-execution-cancelled-v1",
         "outcome": "cancelled_before_effect",
@@ -79,13 +82,27 @@
       }
     },
     {
-      "id": "86431745-186a-4822-83ff-84cc29c8102a",
+      "id": "ca3b5c59-33b5-4fcb-bbd2-ce1c18275d3a",
       "status": "uncertain",
       "terminal_reason": "worker_interrupted_execution_uncertain",
+      "cancel_requested": false,
       "result": {
         "schema": "fio-project-test-result-v1",
         "outcome": "uncertain",
         "error_kind": "worker_interrupted",
+        "charge_amount": 0,
+        "reservation_state": "uncertain"
+      }
+    },
+    {
+      "id": "cf9f33f8-dc17-4518-8724-8598324d9aec",
+      "status": "uncertain",
+      "terminal_reason": "cancelled_during_execution",
+      "cancel_requested": true,
+      "result": {
+        "schema": "fio-project-test-result-v1",
+        "outcome": "uncertain",
+        "error_kind": "cancelled_during_execution",
         "charge_amount": 0,
         "reservation_state": "uncertain"
       }
@@ -112,6 +129,12 @@
     },
     {
       "operation_key": "project-test-crash",
+      "state": "uncertain",
+      "worst_case_amount": 1,
+      "currency": "USD"
+    },
+    {
+      "operation_key": "project-test-running-cancel",
       "state": "uncertain",
       "worst_case_amount": 1,
       "currency": "USD"
@@ -169,6 +192,18 @@
       "decision": "allowed",
       "deny_reason": "",
       "result": "worker interrompido; resultado preservado como incerto sem repetição automática"
+    },
+    {
+      "phase": "admission",
+      "decision": "allowed",
+      "deny_reason": "",
+      "result": "autorizado e enfileirado"
+    },
+    {
+      "phase": "execution",
+      "decision": "allowed",
+      "deny_reason": "",
+      "result": "política válida; resultado operacional incerto preservado para reconciliação"
     }
   ]
 }

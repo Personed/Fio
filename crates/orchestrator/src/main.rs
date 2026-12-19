@@ -2533,6 +2533,26 @@ async fn finish_project_execution_success(
     Ok(true)
 }
 
+async fn project_cancellation_requested(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    execution_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    set_workspace_context(&mut tx, workspace_id).await?;
+    let requested = sqlx::query_scalar::<_, bool>(
+        "SELECT cancel_requested_at IS NOT NULL FROM tool_executions
+         WHERE workspace_id = $1 AND id = $2 AND status = 'running'",
+    )
+    .bind(workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(false);
+    tx.rollback().await?;
+    Ok(requested)
+}
+
 async fn finish_project_execution_failure(
     pool: &PgPool,
     worker_id: &str,
@@ -2563,10 +2583,17 @@ async fn finish_project_execution_failure(
         tx.rollback().await?;
         return Ok(false);
     }
-    let execution_status = if before_effect { "failed" } else { "uncertain" };
+    let cancelled_before_effect = before_effect && error_kind == "cancelled_before_effect";
+    let execution_status = if cancelled_before_effect {
+        "cancelled"
+    } else if before_effect {
+        "failed"
+    } else {
+        "uncertain"
+    };
     let result = serde_json::json!({
         "schema": "fio-project-test-result-v1",
-        "outcome": if before_effect { "failed_before_effect" } else { "uncertain" },
+        "outcome": if cancelled_before_effect { "cancelled_before_effect" } else if before_effect { "failed_before_effect" } else { "uncertain" },
         "error_kind": error_kind,
         "charge_amount": 0,
         "reservation_state": reservation_status,
@@ -3012,34 +3039,81 @@ async fn process_project_test_claim(
             };
         }
     };
-    let output = run_project_once(
-        orchestrator,
-        ProjectRunInput {
-            workspace_id: claim.workspace_id,
-            work,
-            control_secret,
-            payload: start.package.clone(),
-            entry_name: start.entry_name.clone(),
-            package_format,
-            wall_timeout: Duration::from_secs(30),
-            cpu_seconds: 20,
-            max_processes: if package_format == ProjectPackageFormat::Node22Script {
-                96
-            } else {
-                24
-            },
-            memory_bytes: if package_format == ProjectPackageFormat::Node22Script {
-                384 * 1024 * 1024
-            } else {
-                64 * 1024 * 1024
-            },
-            output_bytes: 16 * 1024,
-            read_only_rootfs: true,
-            kernel_image: config.kernel.clone(),
-            rootfs_image: config.project_rootfs.clone(),
+    if project_cancellation_requested(pool, claim.workspace_id, start.execution_id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        admission.release().await;
+        return match finish_project_execution_failure(
+            pool,
+            worker_id,
+            claim,
+            &start,
+            "cancelled_before_effect",
+            true,
+        )
+        .await
+        {
+            Ok(true) => Ok(serde_json::json!({
+                "processed": true,
+                "outcome": "cancelled_before_effect",
+                "execution_id": start.execution_id,
+                "error_kind": "cancelled_before_effect",
+            })),
+            Ok(false) => {
+                Ok(serde_json::json!({"processed": true, "outcome": "stale_result_discarded"}))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    let input = ProjectRunInput {
+        workspace_id: claim.workspace_id,
+        work,
+        control_secret,
+        payload: start.package.clone(),
+        entry_name: start.entry_name.clone(),
+        package_format,
+        wall_timeout: Duration::from_secs(30),
+        cpu_seconds: 20,
+        max_processes: if package_format == ProjectPackageFormat::Node22Script {
+            96
+        } else {
+            24
         },
-    )
-    .await;
+        memory_bytes: if package_format == ProjectPackageFormat::Node22Script {
+            384 * 1024 * 1024
+        } else {
+            64 * 1024 * 1024
+        },
+        output_bytes: 16 * 1024,
+        read_only_rootfs: true,
+        kernel_image: config.kernel.clone(),
+        rootfs_image: config.project_rootfs.clone(),
+    };
+    let run = run_project_once(orchestrator, input);
+    tokio::pin!(run);
+    let mut cancellation_requested = false;
+    let mut cancellation_cleanup_pending = false;
+    let output = loop {
+        tokio::select! {
+            output = &mut run => break output,
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                if !cancellation_requested || cancellation_cleanup_pending {
+                    match project_cancellation_requested(pool, claim.workspace_id, start.execution_id).await {
+                        Ok(true) => {
+                            cancellation_requested = true;
+                            cancellation_cleanup_pending = !orchestrator
+                                .cleanup_instance(start.execution_id)
+                                .await
+                                .unwrap_or(false);
+                        }
+                        Ok(false) => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+            }
+        }
+    };
     admission.release().await;
     match output {
         Ok(output) => {
@@ -3060,18 +3134,25 @@ async fn process_project_test_claim(
             }
         }
         Err(error) => {
-            let error_kind = match error {
-                fio_firecracker::FirecrackerError::InvalidSpec(_) => "invalid_execution_contract",
-                fio_firecracker::FirecrackerError::KvmUnavailable(_)
-                | fio_firecracker::FirecrackerError::FirecrackerUnavailable(_) => {
-                    "executor_unavailable"
+            let error_kind = if cancellation_requested {
+                "cancelled_during_execution"
+            } else {
+                match error {
+                    fio_firecracker::FirecrackerError::InvalidSpec(_) => {
+                        "invalid_execution_contract"
+                    }
+                    fio_firecracker::FirecrackerError::KvmUnavailable(_)
+                    | fio_firecracker::FirecrackerError::FirecrackerUnavailable(_) => {
+                        "executor_unavailable"
+                    }
+                    _ => "execution_uncertain",
                 }
-                _ => "execution_uncertain",
             };
-            let before_effect = matches!(
-                error_kind,
-                "invalid_execution_contract" | "executor_unavailable"
-            );
+            let before_effect = !cancellation_requested
+                && matches!(
+                    error_kind,
+                    "invalid_execution_contract" | "executor_unavailable"
+                );
             match finish_project_execution_failure(
                 pool,
                 worker_id,

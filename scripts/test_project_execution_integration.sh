@@ -335,6 +335,75 @@ crash_audit=$(db_at_workspace "SELECT count(*) FROM tool_policy_audit WHERE exec
 [[ "$crash_usage" == "2:2" ]]
 [[ "$crash_audit" == "1" ]]
 
+# Cancelamento de execução já reivindicada é melhor-esforço: a microVM homônima é destruída e, sem certeza de efeito, a reserva fica incerta sem débito.
+python3 - <<'PY' >/tmp/fio-project-execution-running-cancel.json
+import base64,http.client,io,json,os,tarfile
+created=json.load(open('/tmp/fio-project-execution-created.json'))
+cookies=f"fio_session={os.environ['EXEC_SESSION']}; fio_csrf={os.environ['EXEC_CSRF']}"
+def req(method,path,payload=None):
+    conn=http.client.HTTPConnection('127.0.0.1:4118',timeout=10)
+    conn.request(method,path,body=None if payload is None else json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['EXEC_CSRF']})
+    r=conn.getresponse(); data=r.read().decode(); conn.close()
+    return r.status,json.loads(data) if data else {}
+def package_for(script):
+    stream=io.BytesIO()
+    with tarfile.open(fileobj=stream,mode='w',format=tarfile.USTAR_FORMAT) as tar:
+        content=script.encode(); info=tarfile.TarInfo('long.js'); info.size=len(content); info.mode=0o644
+        tar.addfile(info,io.BytesIO(content))
+    return base64.b64encode(stream.getvalue()).decode()
+script="""
+console.log('execucao longa iniciada');
+setTimeout(() => { console.log('execucao longa concluida indevidamente'); process.exit(0); }, 10000);
+"""
+package={'format':'node22_script','entry_name':'long.js','command_args':[],'content_base64':package_for(script)}
+goal_id=created['goal_id']; project=os.environ['EXEC_PROJECT']
+status,reservation=req('POST',f'/v1/goals/{goal_id}/cost-reservations',{'operation_kind':'microvm','operation_key':'project-test-running-cancel','worst_case_amount':1,'currency':'USD','reason':'cancelamento em execução'})
+assert status==201,(status,reservation)
+status,grant=req('POST','/v1/tool-grants',{'capability':'test','project_id':project,'goal_id':goal_id,'max_cost_amount':1,'currency':'USD','uses_allowed':1,'valid_until_unix':4102444800})
+assert status==201,(status,grant)
+payload={'idempotency_key':'project-test-running-cancel','tool_key':'project.test_run','project_id':project,'goal_id':goal_id,
+ 'reservation_key':'project-test-running-cancel','reason':'cancelar microVM em execução','arguments':{'kind':'node_test'},'package':package}
+status,execution=req('POST','/v1/tool-executions',payload)
+assert status==201 and execution['status']=='queued',(status,execution)
+print(json.dumps({'execution_id':execution['id'],'goal_id':goal_id}))
+PY
+running_cancel_execution_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-project-execution-running-cancel.json"))["execution_id"])')
+sudo rm -rf ops/jailer-project-test 2>/dev/null || rm -rf ops/jailer-project-test
+run_project_worker >/tmp/fio-project-worker-running-cancel.json & running_worker=$!
+for attempt in $(seq 1 100); do
+  current_status=$(db_at_workspace "SELECT status FROM tool_executions WHERE id='$running_cancel_execution_id'")
+  [[ "$current_status" == "running" ]] && break
+  sleep 0.1
+  if [[ "$attempt" == 100 ]]; then echo "execução longa não entrou em running" >&2; exit 1; fi
+done
+for attempt in $(seq 1 1200); do
+  sudo -n test -S "ops/jailer-project-test/firecracker/$running_cancel_execution_id/root/control.sock" && break
+  sleep 0.05
+  if [[ "$attempt" == 1200 ]]; then kill "$running_worker" >/dev/null 2>&1 || true; echo "microVM da execução longa não expôs canal" >&2; exit 1; fi
+done
+sleep 1
+curl -sS -o /tmp/fio-project-exec-body -X POST   -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf"   "$base/v1/tool-executions/$running_cancel_execution_id/cancel"
+python3 - <<'PY'
+import json
+body=json.load(open('/tmp/fio-project-exec-body'))
+assert body['status']=='running' and body['cancel_requested'] is True,body
+PY
+wait "$running_worker"
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-project-worker-running-cancel.json'))
+assert run['processed'] is True and run['outcome'] in ('uncertain','cancelled_before_effect'),run
+if run['outcome']=='uncertain':
+    assert run.get('error_kind')=='cancelled_during_execution',run
+PY
+running_cancel_status=$(db_at_workspace "SELECT status || ':' || terminal_reason FROM tool_executions WHERE id='$running_cancel_execution_id'")
+running_cancel_reservation=$(db_at_workspace "SELECT state FROM cost_reservations WHERE operation_kind='microvm' AND operation_key='project-test-running-cancel'")
+running_cancel_usage=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$running_cancel_status" =~ ^(uncertain:cancelled_during_execution|cancelled:cancelled_before_effect)$ ]]
+[[ "$running_cancel_reservation" =~ ^(uncertain|released)$ ]]
+[[ "$running_cancel_usage" == "2:2" ]]
+[[ ! -e "ops/jailer-project-test/firecracker/$running_cancel_execution_id" ]]
+
 completed_cancel_status=$(curl -sS -o /tmp/fio-project-exec-body -w '%{http_code}' -X POST   -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf"   "$base/v1/tool-executions/$execution_id/cancel")
 [[ "$completed_cancel_status" == "409" ]]
 
@@ -342,4 +411,4 @@ login test-github-user-other
 other_status=$(curl -sS -o /tmp/fio-project-exec-body -w '%{http_code}' -H "Cookie: fio_session=$session_cookie" "$base/v1/tool-executions/$execution_id")
 [[ "$other_status" == "404" ]]
 
-echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, cancelamento pendente sem microVM/custo com reserva liberada, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"
+echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"

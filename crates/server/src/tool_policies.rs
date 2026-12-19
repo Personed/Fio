@@ -617,6 +617,9 @@ fn execution_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "status": row.get::<String, _>("status"),
         "terminal_reason": row.get::<String, _>("terminal_reason"),
         "result": row.get::<serde_json::Value, _>("result"),
+        "cancel_requested": row
+            .get::<Option<chrono::DateTime<chrono::Utc>>, _>("cancel_requested_at")
+            .is_some(),
     })
 }
 
@@ -1263,11 +1266,32 @@ pub async fn cancel_execution(
         let _ = tx.commit().await;
         return (StatusCode::OK, Json(response)).into_response();
     }
+    if status == "running" {
+        let updated = sqlx::query(
+            "UPDATE tool_executions
+             SET cancel_requested_at = COALESCE(cancel_requested_at, now()),
+                  updated_at = CASE WHEN cancel_requested_at IS NULL THEN now() ELSE updated_at END
+             WHERE workspace_id = $1 AND id = $2 AND status = 'running'
+             RETURNING *",
+        )
+        .bind(auth.workspace_id)
+        .bind(execution_id)
+        .fetch_optional(&mut *tx)
+        .await;
+        let Ok(Some(updated)) = updated else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let response = execution_json(&updated);
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (StatusCode::OK, Json(response)).into_response();
+    }
     if status != "queued" {
         return error(
             StatusCode::CONFLICT,
             "execution_not_cancellable",
-            "somente execuções ainda pendentes na fila podem ser canceladas antes do efeito",
+            "somente execuções pendentes ou em execução podem receber cancelamento",
         );
     }
     let job = sqlx::query(

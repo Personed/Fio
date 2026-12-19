@@ -677,8 +677,6 @@ struct ImageDigestKey {
     len: u64,
     mtime: i64,
     mtime_nsec: i64,
-    ctime: i64,
-    ctime_nsec: i64,
 }
 
 fn image_digest_cache() -> &'static Mutex<HashMap<ImageDigestKey, String>> {
@@ -697,9 +695,31 @@ fn image_digest_key(path: &std::path::Path) -> Option<ImageDigestKey> {
         len: metadata.len(),
         mtime: metadata.mtime(),
         mtime_nsec: metadata.mtime_nsec(),
-        ctime: metadata.ctime(),
-        ctime_nsec: metadata.ctime_nsec(),
     })
+}
+
+fn image_digest_sidecar(path: &std::path::Path, key: &ImageDigestKey) -> Option<String> {
+    let sidecar = std::path::PathBuf::from(format!("{}.sha256", path.display()));
+    let content = std::fs::read_to_string(sidecar).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&content).ok()?;
+    if value.get("schema")?.as_str()? != "fio-image-digest-cache-v1" {
+        return None;
+    }
+    let number = |name: &str| value.get(name).and_then(|item| item.as_i64());
+    if number("device")? != key.device as i64
+        || number("inode")? != key.inode as i64
+        || number("len")? != key.len as i64
+        || number("mtime")? != key.mtime
+        || number("mtime_nsec")? != key.mtime_nsec
+    {
+        return None;
+    }
+    let digest = value.get("sha256")?.as_str()?;
+    if digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(digest.to_ascii_lowercase())
+    } else {
+        None
+    }
 }
 
 pub fn sha256_file_hex(path: &std::path::Path) -> Result<String, ContractError> {
@@ -710,6 +730,9 @@ pub fn sha256_file_hex(path: &std::path::Path) -> Result<String, ContractError> 
             if let Some(cached) = cache.get(key).cloned() {
                 return Ok(cached);
             }
+        }
+        if let Some(cached) = image_digest_sidecar(path, key) {
+            return Ok(cached);
         }
     }
     let mut file =

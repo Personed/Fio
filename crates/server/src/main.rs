@@ -31,6 +31,7 @@ mod integrations;
 mod memory;
 mod model_invocations;
 mod plans;
+mod preview_access;
 mod project_facts;
 mod send_decisions;
 mod subscriptions;
@@ -345,6 +346,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/account/billing-reactivation-consent": {
                 "post": { "summary": "Registra consentimento explícito, temporário e de uso único para reativação por novo checkout de teste", "responses": { "201": { "description": "Consentimento registrado" }, "200": { "description": "Consentimento vigente repetido" }, "400": { "description": "Confirmação ausente" }, "403": { "description": "Somente dono" }, "409": { "description": "Reativação não exigida ou reversão ainda disponível" } } }
             },
+            "/v1/account/preview-access/withdraw": {
+                "post": { "summary": "Revoga sessões de prévia do espaço com confirmação, idempotência e trilha imutável, sem apagar dados", "responses": { "201": { "description": "Retirada registrada" }, "200": { "description": "Resposta idempotente repetida" }, "400": { "description": "Confirmação ou chave inválida" }, "403": { "description": "Somente dono" } } }
+            },
             "/v1/account/billing-subscription/plan-change": {
                 "post": { "summary": "Agenda upgrade/downgrade de teste para o próximo ciclo sem prorrateio", "responses": { "201": { "description": "Mudança agendada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Mudança, seleção ou assinatura indisponível" } } }
             },
@@ -617,6 +621,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/account/billing-reactivation-consent",
             post(subscriptions::create_billing_reactivation_consent),
+        )
+        .route(
+            "/v1/account/preview-access/withdraw",
+            post(preview_access::withdraw_preview_access),
         )
         .route(
             "/v1/account/billing-subscription/plan-change",

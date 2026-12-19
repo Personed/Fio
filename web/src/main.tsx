@@ -185,6 +185,22 @@ type ReativacaoComercial = {
   active_consent?: ConsentimentoReativacao | null;
 };
 
+type AcessoPreviaConta = {
+  unrevoked_sessions: number;
+  access_active_sessions?: number;
+  expired_unrevoked_sessions?: number;
+  revoked_sessions: number;
+  withdrawal_available: boolean;
+  latest_withdrawal?: {
+    id: string;
+    created_at: string;
+    unrevoked_before: number;
+    already_revoked: number;
+    revoked_now: number;
+  } | null;
+  retention_note?: string;
+};
+
 type MudancaPlano = {
   id: string;
   billing_subscription_id: string;
@@ -257,6 +273,7 @@ type ContaPlano = {
   latest_plan_change: MudancaPlano | null;
   latest_cancellation?: EventoCancelamento | null;
   reactivation?: ReativacaoComercial;
+  preview_access?: AcessoPreviaConta;
   support: {
     read_access_after_cancel: boolean;
     export_included: boolean;
@@ -1987,6 +2004,8 @@ function App() {
   const [confirmarReversaoCancelamento, setConfirmarReversaoCancelamento] = useState(false);
   const [confirmarReativacao, setConfirmarReativacao] = useState(false);
   const [consentimentoReativacaoMarcado, setConsentimentoReativacaoMarcado] = useState(false);
+  const [confirmarRetiradaPrevias, setConfirmarRetiradaPrevias] = useState(false);
+  const [erroRetiradaPrevias, setErroRetiradaPrevias] = useState('');
   const [confirmarMudancaPlano, setConfirmarMudancaPlano] = useState<'solo' | 'pro' | ''>('');
   const [mudancaPlanoOcupada, setMudancaPlanoOcupada] = useState('');
   const [portalCobrancaUrl, setPortalCobrancaUrl] = useState('');
@@ -2021,6 +2040,7 @@ function App() {
   const [erroEscolhaIntegracao, setErroEscolhaIntegracao] = useState<{ installationId: string; message: string } | null>(null);
   const integracaoIdempotencyRef = useRef<Record<string, string>>({});
   const planoIdempotencyRef = useRef<Record<string, string>>({});
+  const retiradaPreviasIdempotencyRef = useRef(crypto.randomUUID());
   const projecaoCursorRef = useRef<Record<string, string>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const ultimaMensagemSeqRef = useRef(0);
@@ -2244,6 +2264,11 @@ function App() {
   }, [confirmarReativacao]);
 
   useEffect(() => {
+    if (!confirmarRetiradaPrevias) return;
+    document.getElementById('confirmar-retirada-previas')?.focus();
+  }, [confirmarRetiradaPrevias]);
+
+  useEffect(() => {
     if (!confirmarMudancaPlano) return;
     document.getElementById(`confirmar-mudanca-plano-${confirmarMudancaPlano}`)?.focus();
   }, [confirmarMudancaPlano]);
@@ -2397,6 +2422,24 @@ function App() {
       setConsentimentoReativacaoMarcado(false);
     } catch {
       setErroCheckout('Não foi possível registrar o consentimento de reativação; nenhum checkout foi criado.');
+    } finally {
+      setCheckoutOcupado('');
+    }
+  }
+
+  async function retirarAcessoPrevias() {
+    setErroRetiradaPrevias('');
+    setCheckoutOcupado('retirada-previas');
+    try {
+      await api('/v1/account/preview-access/withdraw', mutacao('POST', {
+        idempotency_key: `retirada-previas-${retiradaPreviasIdempotencyRef.current}`,
+        confirmed: true,
+      }));
+      await atualizarContaPlano();
+      setConfirmarRetiradaPrevias(false);
+      retiradaPreviasIdempotencyRef.current = crypto.randomUUID();
+    } catch {
+      setErroRetiradaPrevias('Não foi possível retirar o acesso às prévias; as sessões anteriores foram preservadas.');
     } finally {
       setCheckoutOcupado('');
     }
@@ -3129,7 +3172,30 @@ function App() {
                       </>
                     )}
                     {contaPlano.billing_subscription?.status === 'closed' && (
-                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; novas despesas pagas param na data efetiva. Reativar exige consentimento explícito e novo checkout; a assinatura encerrada não reabre. Prévias e retenção ainda dependem das próximas fatias.</p>
+                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; novas despesas pagas param na data efetiva. Reativar exige consentimento explícito e novo checkout; a assinatura encerrada não reabre. A retirada de prévias pode ser confirmada nesta conta quando houver sessões registradas; a retenção por classe de dado completa ainda depende das próximas fatias.</p>
+                    )}
+                    {contaPlano.preview_access && ((contaPlano.preview_access.unrevoked_sessions ?? 0) > 0 || contaPlano.preview_access.latest_withdrawal) && (
+                      <section className="retirada-previas" aria-label="Retirada de acesso a prévias">
+                        {(contaPlano.preview_access.unrevoked_sessions ?? 0) > 0 ? (
+                          <>
+                            <p><strong>{contaPlano.preview_access.unrevoked_sessions} sessão(ões) de prévia sem revogação.</strong> A retirada interrompe novos acessos autorizados pelo servidor, sem apagar entregas, evidências ou histórico e sem prometer recolher arquivos já recebidos.</p>
+                            {confirmarRetiradaPrevias ? (
+                              <div className="card-actions">
+                                <span>A retirada é auditada, imediata e não pode ser desfeita; dados contratuais permanecem preservados pela retenção vigente.</span>
+                                <button id="confirmar-retirada-previas" type="button" disabled={checkoutOcupado !== ''} onClick={retirarAcessoPrevias}>{checkoutOcupado === 'retirada-previas' ? 'Retirando…' : 'Confirmar retirada de acesso'}</button>
+                                <button type="button" disabled={checkoutOcupado !== ''} onClick={() => setConfirmarRetiradaPrevias(false)}>Manter acesso atual</button>
+                              </div>
+                            ) : (
+                              <div className="card-actions">
+                                <button type="button" disabled={checkoutOcupado !== ''} onClick={() => setConfirmarRetiradaPrevias(true)}>Retirar acesso às prévias</button>
+                              </div>
+                            )}
+                          </>
+                        ) : contaPlano.preview_access.latest_withdrawal ? (
+                          <p role="status"><small>Acesso às prévias retirado em {new Date(contaPlano.preview_access.latest_withdrawal.created_at).toLocaleString('pt-BR')}; {contaPlano.preview_access.latest_withdrawal.revoked_now} sessão(ões) revogada(s), sem exclusão de dados.</small></p>
+                        ) : null}
+                        {erroRetiradaPrevias && <p className="erro" role="alert">{erroRetiradaPrevias}</p>}
+                      </section>
                     )}
                     {contaPlano.reactivation?.required === true && (
                       <section className="reativacao-conta" aria-label="Consentimento de reativação">

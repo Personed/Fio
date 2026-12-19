@@ -108,7 +108,7 @@ import concurrent.futures,datetime,hashlib,hmac,http.client, json, os, re, subpr
 
 conn=http.client.HTTPConnection('127.0.0.1:4116')
 cookies=f"fio_session={os.environ['OWNER_SESSION']}; fio_csrf={os.environ['OWNER_CSRF']}"
-csrf=os.environ['OWNER_CSRF']; project=os.environ['PROJECT']; workspace=os.environ['WORKSPACE']; user=os.environ['USER_ID']
+csrf=os.environ['OWNER_CSRF']; project=os.environ['PROJECT']; workspace=os.environ['WORKSPACE']; user=os.environ['USER_ID']; expired_workspace=os.environ['EXPIRED_WORKSPACE']; expired_user=os.environ['EXPIRED_USER']
 
 def req(method,path,payload=None,csrf_token=True):
     body=None if payload is None else json.dumps(payload)
@@ -128,6 +128,9 @@ def sql(command,user_name='fio_app',password='fio_app',check=True):
 
 def workspace_sql(command,**kwargs):
     return sql(f"BEGIN; SELECT set_config('app.workspace_id', '{workspace}', true), set_config('app.user_id', '{user}', true); {command}; COMMIT;",**kwargs)
+
+def workspace_query(command,**kwargs):
+    return sql(f"SELECT set_config('app.workspace_id', '{workspace}', false), set_config('app.user_id', '{user}', false); {command}",**kwargs)
 
 # Catálogo é legível antes de qualquer cobrança; não há rota para o cliente conceder plano a si mesmo.
 status,initial=req('GET','/v1/account/plan',csrf_token=False); need(status,200,'catálogo inicial')
@@ -201,6 +204,75 @@ assert recipient_linkage.stdout.strip().splitlines()[-1]=='0',recipient_linkage.
 conn.request('GET','/v1/auth/session',headers={'cookie':f'fio_session={preview_token}'})
 preview_auth_response=conn.getresponse(); preview_auth_response.read()
 assert preview_auth_response.status==401,preview_auth_response.status
+
+# Retirada explícita de acesso a prévias: revoga sessões existentes, sem apagar dados nem criar credencial compartilhada.
+status,account_before_withdrawal=req('GET','/v1/account/plan',csrf_token=False)
+assert status==200,(status,account_before_withdrawal)
+preview_state_before=account_before_withdrawal['preview_access']
+assert preview_state_before['schema']=='fio-preview-access-state-v1',preview_state_before
+assert preview_state_before['unrevoked_sessions']==1 and preview_state_before['revoked_sessions']==0,preview_state_before
+assert preview_state_before['withdrawal_available'] is True,preview_state_before
+status,withdraw_no_csrf=req('POST','/v1/account/preview-access/withdraw',{'idempotency_key':'preview-withdrawal-teste','confirmed':True},csrf_token=False)
+assert status in (401,403),(status,withdraw_no_csrf)
+status,withdraw_unconfirmed=req('POST','/v1/account/preview-access/withdraw',{'idempotency_key':'preview-withdrawal-invalido','confirmed':False})
+assert status==400 and withdraw_unconfirmed.get('error')=='invalid_preview_access_withdrawal',(status,withdraw_unconfirmed)
+status,withdraw_bad_key=req('POST','/v1/account/preview-access/withdraw',{'idempotency_key':'chave com espaço','confirmed':True})
+assert status==400 and withdraw_bad_key.get('error')=='invalid_idempotency_key',(status,withdraw_bad_key)
+status,withdraw_created=req('POST','/v1/account/preview-access/withdraw',{'idempotency_key':'preview-withdrawal-teste','confirmed':True})
+assert status==201,(status,withdraw_created)
+assert withdraw_created['schema']=='fio-preview-access-withdrawal-v1',withdraw_created
+assert withdraw_created['replay'] is False,withdraw_created
+assert withdraw_created['counts']=={'unrevoked_before':1,'already_revoked':0,'revoked_now':1},withdraw_created
+assert 'token' not in json.dumps(withdraw_created).lower(),withdraw_created
+withdraw_session_state=workspace_query(f"SELECT count(*) FROM preview_sessions WHERE workspace_id='{workspace}' AND id='{recipient_preview}' AND revoked_at_unix IS NOT NULL")
+assert withdraw_session_state.returncode==0 and withdraw_session_state.stdout.strip().splitlines()[-1]=='1',withdraw_session_state.stdout
+withdraw_audit_counts=workspace_query(f"SELECT count(*), coalesce(sum(revoked_now),0) FROM preview_access_withdrawals WHERE workspace_id='{workspace}'")
+assert withdraw_audit_counts.returncode==0 and withdraw_audit_counts.stdout.strip().splitlines()[-1]=='1|1',withdraw_audit_counts.stdout
+withdraw_link_count=workspace_query(f"SELECT count(*) FROM preview_access_withdrawal_sessions WHERE workspace_id='{workspace}' AND preview_session_id='{recipient_preview}' AND expired_before_withdrawal=false")
+assert withdraw_link_count.returncode==0 and withdraw_link_count.stdout.strip().splitlines()[-1]=='1',withdraw_link_count.stdout
+status,withdraw_replay=req('POST','/v1/account/preview-access/withdraw',{'idempotency_key':'preview-withdrawal-teste','confirmed':True})
+assert status==200 and withdraw_replay['replay'] is True and withdraw_replay['id']==withdraw_created['id'],(status,withdraw_replay)
+withdraw_audit_after_replay=workspace_query(f"SELECT count(*) FROM preview_access_withdrawals WHERE workspace_id='{workspace}'")
+assert withdraw_audit_after_replay.stdout.strip().splitlines()[-1]=='1',withdraw_audit_after_replay.stdout
+withdraw_update=workspace_sql(f"UPDATE preview_access_withdrawals SET revoked_now=99 WHERE workspace_id='{workspace}'",check=False)
+withdraw_delete=workspace_sql(f"DELETE FROM preview_access_withdrawals WHERE workspace_id='{workspace}'",check=False)
+withdraw_unrevoke=workspace_sql(f"UPDATE preview_sessions SET revoked_at_unix=NULL WHERE workspace_id='{workspace}' AND id='{recipient_preview}'",check=False)
+assert withdraw_update.returncode!=0 and withdraw_delete.returncode!=0 and withdraw_unrevoke.returncode!=0,(withdraw_update.stderr,withdraw_delete.stderr,withdraw_unrevoke.stderr)
+withdraw_cross=sql(f"SELECT set_config('app.workspace_id', '{expired_workspace}', false), set_config('app.user_id', '{expired_user}', false); SELECT count(*) FROM preview_access_withdrawals WHERE workspace_id='{workspace}'")
+assert withdraw_cross.returncode==0 and withdraw_cross.stdout.strip().splitlines()[-1]=='0',withdraw_cross.stdout
+preview_race_session='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2'
+preview_race_token='52'*32
+preview_race_hash=hashlib.sha256(preview_race_token.encode()).hexdigest()
+race_fixture=workspace_sql(f"INSERT INTO preview_sessions (workspace_id,id,delivery_id,token_hash,expires_at_unix) VALUES ('{workspace}','{preview_race_session}','{recipient_delivery}',decode('{preview_race_hash}','hex'),4102444800)")
+assert race_fixture.returncode==0,race_fixture.stderr
+def preview_withdrawal_request(payload):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('POST','/v1/account/preview-access/withdraw',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':csrf})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+withdraw_race_payload={'idempotency_key':'preview-withdrawal-race','confirmed':True}
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    withdraw_race=list(pool.map(preview_withdrawal_request,[withdraw_race_payload,withdraw_race_payload]))
+withdraw_race_statuses=sorted(status for status,_ in withdraw_race)
+assert withdraw_race_statuses==[200,201],withdraw_race
+withdraw_race_created=next(body for status,body in withdraw_race if status==201)
+withdraw_race_repeat=next(body for status,body in withdraw_race if status==200)
+assert withdraw_race_repeat['id']==withdraw_race_created['id'] and withdraw_race_repeat['replay'] is True,withdraw_race
+assert withdraw_race_created['counts']['unrevoked_before']==1 and withdraw_race_created['counts']['revoked_now']==1,withdraw_race_created
+withdraw_final_counts=workspace_query(f"SELECT count(*) FILTER (WHERE revoked_at_unix IS NULL), count(*) FILTER (WHERE revoked_at_unix IS NOT NULL) FROM preview_sessions WHERE workspace_id='{workspace}'")
+assert withdraw_final_counts.returncode==0 and withdraw_final_counts.stdout.strip().splitlines()[-1]=='0|2',withdraw_final_counts.stdout
+withdraw_audit_final=workspace_query(f"SELECT count(*), coalesce(sum(revoked_now),0) FROM preview_access_withdrawals WHERE workspace_id='{workspace}'")
+assert withdraw_audit_final.returncode==0 and withdraw_audit_final.stdout.strip().splitlines()[-1]=='2|2',withdraw_audit_final.stdout
+withdraw_links_final=workspace_query(f"SELECT count(DISTINCT preview_session_id) FROM preview_access_withdrawal_sessions WHERE workspace_id='{workspace}'")
+assert withdraw_links_final.returncode==0 and withdraw_links_final.stdout.strip().splitlines()[-1]=='2',withdraw_links_final.stdout
+status,account_after_withdrawal=req('GET','/v1/account/plan',csrf_token=False)
+assert status==200,(status,account_after_withdrawal)
+preview_state_after=account_after_withdrawal['preview_access']
+assert preview_state_after['unrevoked_sessions']==0 and preview_state_after['revoked_sessions']==2,preview_state_after
+assert preview_state_after['withdrawal_available'] is False,preview_state_after
+assert preview_state_after['latest_withdrawal']['id']==withdraw_race_created['id'],preview_state_after
 
 # Checkout em modo teste: preço escolhido no servidor, idempotência concorrente, uma sessão aberta e nenhuma concessão antes do processamento.
 checkout_payload={'idempotency_key':'checkout-solo-teste','plan_key':'solo'}
@@ -1697,6 +1769,17 @@ print(json.dumps({
  'commercial_roles_recipient_member_count':int(recipient_membership.stdout.strip().splitlines()[-1]),
  'commercial_roles_linkage_column_count':int(recipient_linkage.stdout.strip().splitlines()[-1]),
  'commercial_roles_preview_auth_status':preview_auth_response.status,
+ 'preview_withdrawal_initial_state':[preview_state_before['unrevoked_sessions'],preview_state_before['revoked_sessions']],
+ 'preview_withdrawal_counts':withdraw_created['counts'],
+ 'preview_withdrawal_replay':withdraw_replay['replay'] is True and withdraw_replay['id']==withdraw_created['id'],
+ 'preview_withdrawal_race_statuses':withdraw_race_statuses,
+ 'preview_withdrawal_final_session_counts':withdraw_final_counts.stdout.strip().splitlines()[-1],
+ 'preview_withdrawal_audit_counts':withdraw_audit_final.stdout.strip().splitlines()[-1],
+ 'preview_withdrawal_links':int(withdraw_links_final.stdout.strip().splitlines()[-1]),
+ 'preview_withdrawal_immutable':withdraw_update.returncode!=0 and withdraw_delete.returncode!=0,
+ 'preview_withdrawal_unrevoke_rejected':withdraw_unrevoke.returncode!=0,
+ 'preview_withdrawal_cross_workspace_hidden':withdraw_cross.stdout.strip().splitlines()[-1]=='0',
+ 'preview_withdrawal_account_state':[preview_state_after['unrevoked_sessions'],preview_state_after['revoked_sessions'],preview_state_after['withdrawal_available']],
  'commercial_roles_checkout_wrong_payer_error':payer_denied.get('error'),
  'commercial_roles_portal_wrong_payer_error':portal_wrong_payer.get('error'),
  'usage_estimate_external_double_debit':solo_usage_estimate['external_costs']['double_debit'],
@@ -1715,8 +1798,23 @@ print(json.dumps({
 PY
 
 cp /tmp/fio-plan-catalog-result.json docs/evidence/f34/reactivation-consent-backend.json
+python3 - <<'PYEXTRACT'
+import json
+src=json.load(open('/tmp/fio-plan-catalog-result.json'))
+keys=[key for key in src if key.startswith('preview_withdrawal_')]
+out={
+  'schema':'f34-preview-access-withdrawal-backend-v1',
+  'source':'scripts/test_plan_catalog.sh',
+  'database':'postgresql-real',
+  'checks':{key:src[key] for key in keys},
+}
+with open('docs/evidence/f34/preview-access-withdrawal-backend.json','w') as target:
+    json.dump(out,target,indent=2,ensure_ascii=False)
+    target.write('\n')
+PYEXTRACT
 
 node scripts/test_cancellation_reversal_browser.js
 node scripts/test_reactivation_consent_browser.js
+node scripts/test_preview_withdrawal_browser.js
 
 echo "catálogo e contrato de planos validados"

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C
+umask 022
 
 cd "$(dirname "$0")/.."
-output_rootfs="${1:-ops/firecracker/project-runtime.ext4}"
+output_rootfs="${1:-ops/firecracker/project-runtime.squashfs}"
 cache="$(pwd)/ops/firecracker/project-runtime-cache"
 mkdir -p "$cache" "$(dirname "$output_rootfs")"
 
@@ -137,12 +139,13 @@ file "$project_binary" | grep -q 'static-pie linked\|statically linked' || {
 
 assets="$(mktemp -d /tmp/fio-project-runtime-assets.XXXXXX)"
 mount_dir="$(mktemp -d /tmp/fio-project-runtime-rootfs.XXXXXX)"
+tmp_ext4="${output_rootfs}.ext4.tmp"
 tmp_output="${output_rootfs}.tmp"
 cleanup() {
   sudo -n umount "$mount_dir" >/dev/null 2>&1 || true
   rmdir "$mount_dir" >/dev/null 2>&1 || true
   rm -rf "$assets"
-  rm -f "${tmp_output}.runtime-manifest.json"
+  rm -f "$tmp_ext4" "$tmp_output" "${tmp_output}.runtime-manifest.json"
 }
 trap cleanup EXIT
 
@@ -157,10 +160,10 @@ while IFS=$'\t' read -r _package _version file _sha _bytes; do
   dpkg-deb -x "$deb_cache/$file" "$assets/system"
 done < <(system_package_rows)
 
-rm -f "$tmp_output"
-truncate -s 768M "$tmp_output"
-mkfs.ext4 -q -F "$tmp_output"
-sudo -n mount -o loop "$tmp_output" "$mount_dir"
+rm -f "$tmp_ext4" "$tmp_output"
+truncate -s 768M "$tmp_ext4"
+mkfs.ext4 -q -F "$tmp_ext4"
+sudo -n mount -o loop "$tmp_ext4" "$mount_dir"
 
 sudo -n cp "$project_binary" "$mount_dir/fio-project"
 sudo -n mkdir -p \
@@ -294,9 +297,18 @@ sudo -n chmod 0755 \
 sudo -n chown 65534:65534 "$mount_dir/work" "$mount_dir/tmp"
 sudo -n chmod 0700 "$mount_dir/work"
 sudo -n chmod 1777 "$mount_dir/tmp"
+sudo -n rm -rf "$mount_dir/lost+found"
 sync
+sudo -n mksquashfs "$mount_dir" "$tmp_output" \
+  -noappend -comp zstd -all-time 0 -mkfs-time 0 -no-xattrs -no-progress >/dev/null
+sudo -n chown "$(id -u):$(id -g)" "$tmp_output"
+[ "$(dd if="$tmp_output" bs=4 count=1 2>/dev/null)" == "hsqs" ] || {
+  echo "imagem de runtime não é squashfs válida" >&2
+  exit 1
+}
 sudo -n umount "$mount_dir"
 rmdir "$mount_dir"
+rm -f "$tmp_ext4"
 cp "$assets/runtime-manifest.json" "${tmp_output}.runtime-manifest.json"
 rm -rf "$assets"
 trap - EXIT

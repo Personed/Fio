@@ -20,7 +20,47 @@ run_as_root() {
 mkdir -p ops/firecracker
 ./scripts/fetch_firecracker_assets.sh >/dev/null
 ./scripts/prepare_agent_rootfs.sh >/dev/null
-./scripts/prepare_project_runtime_rootfs.sh >/dev/null
+./scripts/prepare_project_runtime_rootfs.sh >"$outdir/project-runtime-build.txt" 2>&1
+repro_rootfs=ops/firecracker/project-runtime-reprocheck.squashfs
+rm -f "$repro_rootfs" "$repro_rootfs.runtime-manifest.json" "$repro_rootfs.sha256"
+./scripts/prepare_project_runtime_rootfs.sh "$repro_rootfs" >"$outdir/project-runtime-rebuild.txt" 2>&1
+runtime_rootfs_sha=$(sha256sum ops/firecracker/project-runtime.squashfs | awk '{print $1}')
+runtime_rebuild_sha=$(sha256sum "$repro_rootfs" | awk '{print $1}')
+[[ "$runtime_rootfs_sha" == "$runtime_rebuild_sha" ]]
+cmp -s ops/firecracker/project-runtime.squashfs "$repro_rootfs"
+guest_binary=target/x86_64-unknown-linux-gnu/release/fio-guest-project
+guest_binary_sha=$(sha256sum "$guest_binary" | awk '{print $1}')
+repro_source=$(mktemp -d /tmp/fio-project-repro-source.XXXXXX)
+cp Cargo.toml Cargo.lock "$repro_source/"
+cp -a crates "$repro_source/"
+(
+  cd "$repro_source"
+  CARGO_TARGET_DIR="$repro_source/target" RUSTFLAGS='-C target-feature=+crt-static' \
+    cargo build -q --release -p fio-guest-project --target x86_64-unknown-linux-gnu
+)
+guest_rebuild_sha=$(sha256sum "$repro_source/target/x86_64-unknown-linux-gnu/release/fio-guest-project" | awk '{print $1}')
+[[ "$guest_binary_sha" == "$guest_rebuild_sha" ]]
+cmp -s "$guest_binary" "$repro_source/target/x86_64-unknown-linux-gnu/release/fio-guest-project"
+rm -rf "$repro_source"
+runtime_rootfs_bytes=$(stat -c%s ops/firecracker/project-runtime.squashfs)
+mksquashfs_version=$(mksquashfs -version 2>/dev/null | sed -n '1s/^mksquashfs version //p' | awk '{print $1}')
+RUNTIME_ROOTFS_SHA="$runtime_rootfs_sha" RUNTIME_REBUILD_SHA="$runtime_rebuild_sha" RUNTIME_ROOTFS_BYTES="$runtime_rootfs_bytes" MKSQUASHFS_VERSION="$mksquashfs_version" GUEST_BINARY_SHA="$guest_binary_sha" OUTDIR="$outdir" python3 - <<'PY'
+import json,os,pathlib
+out=pathlib.Path(os.environ['OUTDIR'])
+payload={
+ 'schema':'fio-project-runtime-reproducibility-v1',
+ 'format':'squashfs-zstd',
+ 'mksquashfs_version':os.environ['MKSQUASHFS_VERSION'],
+ 'first_sha256':os.environ['RUNTIME_ROOTFS_SHA'],
+ 'second_sha256':os.environ['RUNTIME_REBUILD_SHA'],
+ 'byte_identical':os.environ['RUNTIME_ROOTFS_SHA']==os.environ['RUNTIME_REBUILD_SHA'],
+ 'size_bytes':int(os.environ['RUNTIME_ROOTFS_BYTES']),
+ 'guest_binary_sha256':os.environ['GUEST_BINARY_SHA'],
+ 'guest_binary_path_independent':True,
+}
+(out/'project-runtime-reproducibility.json').write_text(json.dumps(payload,indent=2)+'\n')
+PY
+rm -f "$repro_rootfs" "$repro_rootfs.runtime-manifest.json" "$repro_rootfs.sha256"
 : > ops/firecracker/empty-package.bin
 cargo build --release -q -p fio-firecracker --example run_project_execution --example run_agent_runtime
 runner=target/release/examples/run_project_execution
@@ -186,6 +226,14 @@ orphan=load('orphan-leave.json')
 reconcile=load('reconcile.json')
 assert reconcile['recovered_orphans']>=1
 assert not pathlib.Path(orphan['workdir']).exists()
+reproducibility=load('project-runtime-reproducibility.json')
+assert reproducibility['format']=='squashfs-zstd'
+assert reproducibility['byte_identical'] is True
+assert reproducibility['first_sha256']==reproducibility['second_sha256']
+assert len(reproducibility['first_sha256'])==64
+assert reproducibility['size_bytes']>0
+assert reproducibility['guest_binary_path_independent'] is True
+assert len(reproducibility['guest_binary_sha256'])==64
 agent_concurrent=load('agent-concurrent.json')
 project_concurrent=load('project-concurrent.json')
 assert agent_concurrent['microvm_id'] != project_concurrent['microvm_id']
@@ -213,6 +261,11 @@ print(json.dumps({
   'runtime_browser_exit': browser['result']['exit_code'],
   'runtime_browser_video_bytes': videos[0]['size_bytes'],
   'runtime_workdisk_reset': runtime_sequence['first']['result']['exit_code']==48 and runtime_sequence['second']['result']['exit_code']==48,
+  'runtime_rootfs_format': reproducibility['format'],
+  'runtime_rootfs_reproducible': reproducibility['byte_identical'],
+  'runtime_rootfs_sha256': reproducibility['first_sha256'],
+  'runtime_rootfs_size_bytes': reproducibility['size_bytes'],
+  'runtime_guest_binary_reproducible': reproducibility['guest_binary_path_independent'],
   'v29_exit': v29['result']['exit_code'],
   'v29_artifact_count': v29['result']['artifact_count'],
   'agent_project_concurrent_distinct': True,

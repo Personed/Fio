@@ -96,7 +96,7 @@ impl WorkerConfig {
             ),
             project_rootfs: PathBuf::from(
                 std::env::var("FIO_FC_PROJECT_RUNTIME_ROOTFS")
-                    .unwrap_or_else(|_| "ops/firecracker/project-runtime.ext4".into()),
+                    .unwrap_or_else(|_| "ops/firecracker/project-runtime.squashfs".into()),
             ),
             package: PathBuf::from(
                 std::env::var("FIO_FC_EMPTY_PACKAGE")

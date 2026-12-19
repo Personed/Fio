@@ -1,6 +1,6 @@
 # ADR 0002 · Execução sob demanda em Firecracker/KVM
 
-**Decisão de arquitetura do Fio · 18 de dezembro de 2026 · Contrato v2, runtime do agente, transporte em chunks, pacotes tar estáticos, artefatos confinados e runtime inicial Node/Playwright e demonstração sintética V29 de projeto implementados; integração durável e medições completas pendentes**
+**Decisão de arquitetura do Fio · 18 de dezembro de 2026 · Contrato v3/v5, runtime do agente, transporte em chunks, pacotes tar estáticos, artefatos confinados, runtime Node/Playwright, pipeline e importação autorizada de repositório implementados; separação física do executor e homologação externa continuam pendentes**
 
 [SDD](../../SDD.md) · [Capacidade](0001-dados-e-capacidade.md) · [Roteiro](../../ROADMAP.md) · [Validação](../VALIDACAO.md)
 

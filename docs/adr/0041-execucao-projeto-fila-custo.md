@@ -10,7 +10,7 @@ A execução Firecracker de projeto já provava isolamento, runtime fixado, arte
 
 ## Decisão
 
-1. Manter `project.test_run` como ferramenta tipada do registro existente. A admissão continua exigindo escopo, concessão delimitada e reserva `microvm`; o corpo da requisição passa a exigir um pacote de código em base64, formato contratado, entrada confinada e argumentos tipados. O servidor calcula o digest, persiste a intenção e o pacote sob RLS e não executa o conteúdo.
+1. Manter `project.test_run` como ferramenta tipada do registro existente. A admissão continua exigindo escopo, concessão delimitada e reserva `microvm`; o corpo da requisição passa a exigir formato contratado, entrada confinada, argumentos tipados e exatamente uma fonte de pacote. A fonte inicial foi conteúdo em base64; o ADR 0047 acrescenta tarball de repositório GitHub autorizado. O servidor calcula ou normaliza o digest, persiste intenção/pacote sob RLS e não executa o conteúdo.
 2. Usar um tipo de fila separado, `project.test_run`, reivindicado somente pelo `fio-orchestrator`. O consumidor genérico do servidor continua limitado a ferramentas de controle e não disputa código de cliente.
 3. Revalidar antes do efeito, no orquestrador: revisão da política, concessão, projeto/instalação, estado do objetivo, reserva, assinatura vigente, simultaneidade do plano considerando inferências e execuções de projeto sob lock transacional por espaço, conversão comercial de minutos e capacidade global de microVMs. Nesta etapa `project.test_run` é capacidade operacional central de qualquer plano com execução ativa; os limites comerciais vêm de simultaneidade, reserva e minutos, não de um complemento opcional. Mudança ou indisponibilidade recusa antes do efeito; ocupação temporária reenfileira sem custo.
 4. Executar somente em microVM Firecracker/KVM exclusiva, com rootfs de runtime somente leitura, disco efêmero, rede negada por padrão, credencial curta, digest de pacote/kernel/rootfs e destruição obrigatória. Não há fallback para host em nenhum ambiente.
@@ -42,7 +42,7 @@ A execução Firecracker de projeto já provava isolamento, runtime fixado, arte
 
 ## Limite desta fatia
 
-A importação real de repositório, manifesto de dependências autorizadas do projeto, pipelines com vários comandos e separação física/capacidade medida do nó executor continuam pendentes. Bibliotecas dinâmicas do Ubuntu copiadas para a rootfs ainda precisam de fonte/versionamento independente para homologação reproduzível final. A transferência de artefatos para F26 é complementada pelo ADR 0042.
+A importação de repositório foi complementada pelo ADR 0047 com limites explícitos de tarball pequeno. Dependências arbitrárias/`package-lock` do projeto e separação física/capacidade medida do nó executor continuam pendentes. A transferência de artefatos para F26 é complementada pelo ADR 0042.
 
 ## Reversão
 

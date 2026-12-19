@@ -25,6 +25,7 @@ use uuid::Uuid;
 const JOB_KIND: &str = "agent.model_inference";
 const PLAN_JOB_KIND: &str = "agent.plan_step";
 const PROJECT_TEST_JOB_KIND: &str = "project.test_run";
+const PROJECT_ARTIFACT_IMPORT_JOB_KIND: &str = "project_artifact_import";
 
 #[derive(Clone)]
 struct WorkerConfig {
@@ -2355,6 +2356,89 @@ fn project_work_request(
     })
 }
 
+async fn stage_project_artifacts_and_enqueue_import(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+    start: &ProjectExecutionStart,
+    output: &fio_firecracker::project::ProjectRunOutput,
+    created_by_user_id: Uuid,
+) -> Result<usize, sqlx::Error> {
+    let now = unix_seconds();
+    let mut staged = 0_usize;
+    for file in &output.artifact_files {
+        let size_bytes = i32::try_from(file.size_bytes).unwrap_or(i32::MAX);
+        let inserted = sqlx::query(
+            "INSERT INTO project_execution_artifact_staging (
+               workspace_id, execution_id, artifact_path, size_bytes, sha256, content,
+               state, created_at_unix, updated_at_unix
+             ) VALUES ($1,$2,$3,$4,$5,$6,'pending_import',$7,$7)
+             ON CONFLICT (workspace_id, execution_id, artifact_path) DO NOTHING",
+        )
+        .bind(workspace_id)
+        .bind(start.execution_id)
+        .bind(&file.path)
+        .bind(size_bytes)
+        .bind(&file.sha256)
+        .bind(&file.bytes)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        staged += usize::try_from(inserted).unwrap_or(0);
+    }
+    if staged == 0 {
+        return Ok(0);
+    }
+    let dedupe_key = format!("project-artifact-import:{}", start.execution_id);
+    let job_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
+         VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (workspace_id, kind, dedupe_key) DO NOTHING",
+    )
+    .bind(workspace_id)
+    .bind(job_id)
+    .bind(PROJECT_ARTIFACT_IMPORT_JOB_KIND)
+    .bind(&dedupe_key)
+    .bind(serde_json::json!({
+        "execution_id": start.execution_id,
+        "created_by_user_id": created_by_user_id,
+        "period_start": start.period_start.to_string(),
+        "provider_subscription_id": start.provider_subscription_id,
+    }))
+    .execute(&mut **tx)
+    .await?;
+    let job_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM jobs WHERE workspace_id = $1 AND kind = $2 AND dedupe_key = $3",
+    )
+    .bind(workspace_id)
+    .bind(PROJECT_ARTIFACT_IMPORT_JOB_KIND)
+    .bind(&dedupe_key)
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+         VALUES ($1,$2,$3,'pending',85,$4,4)
+         ON CONFLICT (workspace_id, id) DO NOTHING",
+    )
+    .bind(workspace_id)
+    .bind(job_id)
+    .bind(PROJECT_ARTIFACT_IMPORT_JOB_KIND)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO work_transitions (workspace_id, id, job_id, to_state, reason)
+         VALUES ($1,$2,$3,'pending','importação sanitizada de artefatos de execução agendada')",
+    )
+    .bind(workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(job_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(staged)
+}
+
 async fn finish_project_execution_success(
     pool: &PgPool,
     worker_id: &str,
@@ -2437,6 +2521,14 @@ async fn finish_project_execution_success(
             })
         })
         .collect::<Vec<_>>();
+    let staged_artifacts = stage_project_artifacts_and_enqueue_import(
+        &mut tx,
+        claim.workspace_id,
+        start,
+        output,
+        execution_context.get::<Uuid, _>("created_by_user_id"),
+    )
+    .await?;
     let result = serde_json::json!({
         "schema": "fio-project-test-result-v1",
         "outcome": if output.result.timed_out { "timed_out" } else if output.result.exit_code == Some(0) { "passed" } else { "failed" },
@@ -2450,6 +2542,11 @@ async fn finish_project_execution_success(
         "artifact_digest": output.result.artifact_digest,
         "artifact_count": output.result.artifact_count,
         "artifact_files": artifact_files,
+        "artifact_import": {
+            "schema": "fio-project-artifact-import-v1",
+            "state": if staged_artifacts == 0 { "no_files" } else { "queued" },
+            "staged_count": staged_artifacts,
+        },
         "microvm_id": output.microvm_id,
         "boot_config_ms": output.boot_config_ms,
         "channel_ms": output.channel_ms,

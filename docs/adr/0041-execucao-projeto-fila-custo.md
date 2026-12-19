@@ -14,7 +14,7 @@ A execução Firecracker de projeto já provava isolamento, runtime fixado, arte
 2. Usar um tipo de fila separado, `project.test_run`, reivindicado somente pelo `fio-orchestrator`. O consumidor genérico do servidor continua limitado a ferramentas de controle e não disputa código de cliente.
 3. Revalidar antes do efeito, no orquestrador: revisão da política, concessão, projeto/instalação, estado do objetivo, reserva, assinatura vigente, simultaneidade do plano considerando inferências e execuções de projeto sob lock transacional por espaço, conversão comercial de minutos e capacidade global de microVMs. Nesta etapa `project.test_run` é capacidade operacional central de qualquer plano com execução ativa; os limites comerciais vêm de simultaneidade, reserva e minutos, não de um complemento opcional. Mudança ou indisponibilidade recusa antes do efeito; ocupação temporária reenfileira sem custo.
 4. Executar somente em microVM Firecracker/KVM exclusiva, com rootfs de runtime somente leitura, disco efêmero, rede negada por padrão, credencial curta, digest de pacote/kernel/rootfs e destruição obrigatória. Não há fallback para host em nenhum ambiente.
-5. Persistir no resultado somente dados operacionais limitados: saída truncada, digests, artefatos por caminho/tamanho/hash, microVM, tempos, recibo de destruição, isolamento e cobrança. Bytes de artefatos não são gravados no PostgreSQL nesta fatia.
+5. Persistir no resultado dados operacionais limitados: saída truncada, digests, artefatos por caminho/tamanho/hash, microVM, tempos, recibo de destruição, isolamento e cobrança. Os bytes dos artefatos seguem a transferência durável e a sanitização F26 descritas no ADR 0042; o PostgreSQL não é o armazenamento final de evidências.
 6. Liquidar o débito uma única vez a partir da medição real da microVM e da conversão imutável do contrato comercial, limitado ao teto reservado. Falha comprovada antes do efeito libera a reserva; resultado incerto preserva a reserva para reconciliação e não é repetido automaticamente.
 7. Permitir cancelamento idempotente enquanto o trabalho está pendente ou em execução. Pendente marca fila/execução como canceladas, grava auditoria e libera a reserva sem custo. Em execução grava somente uma intenção de cancelamento; o orquestrador a observa, destrói a instância homônima e reconcilia conservadoramente: se ainda não houve possibilidade de efeito, cancela e libera; se o código pôde executar ou a resposta se perdeu, marca incerto, preserva reserva e não cobra/repete automaticamente. Sucesso comprovado antes da interrupção continua sucesso, sem fingir cancelamento retroativo.
 8. Vincular o ID da microVM à operação não nula. Quando uma execução `running` reaparece com lease vencida após queda do worker, não repetir o efeito: limpar somente a instância homônima validada pelo pid/cgroup, marcar execução e reserva como incertas, auditar e encerrar o job. Nenhum resíduo é reutilizado por outro trabalho.
@@ -23,7 +23,7 @@ A execução Firecracker de projeto já provava isolamento, runtime fixado, arte
 
 - **Executar no worker genérico do servidor.** Rejeitado porque aproxima código de cliente do controle e impede separação operacional do executor.
 - **Criar uma API paralela de execução.** Rejeitado porque duplicaria concessão, auditoria, reserva e idempotência já tipados na política de ferramentas.
-- **Guardar artefatos no PostgreSQL.** Rejeitado porque artefatos podem ser volumosos e pertencem ao armazenamento F26; nesta fatia apenas metadados/digests ficam no resultado.
+- **Guardar os bytes finais dos artefatos no PostgreSQL.** Rejeitado porque artefatos podem ser volumosos e pertencem ao armazenamento F26; o ADR 0042 permite apenas uma fila interna temporária de transferência, limpa após importação ou rejeição.
 - **Cobrar valor fixo sem medir a microVM.** Rejeitado porque ignora a conversão de minutos e a reconciliação exigida.
 - **Cancelar retroativamente uma execução já reivindicada.** Rejeitado porque esconderia incerteza; a interrupção em execução é melhor-esforço e conservadora, nunca uma reescrita de um sucesso ou efeito já comprovado.
 
@@ -42,7 +42,7 @@ A execução Firecracker de projeto já provava isolamento, runtime fixado, arte
 
 ## Limite desta fatia
 
-A importação real de repositório, manifesto de dependências autorizadas do projeto, persistência automática dos artefatos em F26, pipelines com vários comandos e separação física/capacidade medida do nó executor continuam pendentes. Bibliotecas dinâmicas do Ubuntu copiadas para a rootfs ainda precisam de fonte/versionamento independente para homologação reproduzível final.
+A importação real de repositório, manifesto de dependências autorizadas do projeto, pipelines com vários comandos e separação física/capacidade medida do nó executor continuam pendentes. Bibliotecas dinâmicas do Ubuntu copiadas para a rootfs ainda precisam de fonte/versionamento independente para homologação reproduzível final. A transferência de artefatos para F26 é complementada pelo ADR 0042.
 
 ## Reversão
 

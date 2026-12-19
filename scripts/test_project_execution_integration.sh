@@ -106,6 +106,7 @@ const fs = require('fs');
 const net = require('net');
 fs.mkdirSync('/work/out', { recursive: true });
 fs.writeFileSync('/work/out/result.json', JSON.stringify({ ok: true, args: process.argv.slice(2) }));
+fs.writeFileSync('/work/out/secret.txt', 'token=abc123456789');
 console.log('artefato escrito');
 let network_blocked = false;
 const socket = net.connect({ host: '1.1.1.1', port: 80 });
@@ -136,12 +137,22 @@ grant={'capability':'test','project_id':project,'goal_id':goal_id,'max_cost_amou
 status,grant_body=req('POST','/v1/tool-grants',grant)
 assert status==201,(status,grant_body)
 execute_payload={'idempotency_key':'project-test-1','tool_key':'project.test_run','project_id':project,'goal_id':goal_id,
- 'reservation_key':'project-test-1','reason':'validar pacote sintético autorizado','arguments':{'kind':'node_test'},'package':package}
+ 'reservation_key':'project-test-1','reason':'validar pacote sintético autorizado','arguments':{'kind':'node_test','criterion_key':'c1'},'package':package}
 status,execution=req('POST','/v1/tool-executions',execute_payload)
 assert status==201,(status,execution)
 assert execution['status']=='queued',execution
 status,repeat=req('POST','/v1/tool-executions',execute_payload)
 assert status==200 and repeat['id']==execution['id'],(status,repeat)
+invalid_criterion_payload=dict(execute_payload)
+invalid_criterion_payload['idempotency_key']='project-test-invalid-criterion'
+invalid_criterion_payload['arguments']={'kind':'node_test','criterion_key':'criterio-inexistente'}
+status,invalid_criterion=req('POST','/v1/tool-executions',invalid_criterion_payload)
+assert status==422 and invalid_criterion.get('error')=='invalid_execution_criterion',(status,invalid_criterion)
+nonstring_criterion_payload=dict(invalid_criterion_payload)
+nonstring_criterion_payload['idempotency_key']='project-test-nonstring-criterion'
+nonstring_criterion_payload['arguments']={'kind':'node_test','criterion_key':1}
+status,nonstring_criterion=req('POST','/v1/tool-executions',nonstring_criterion_payload)
+assert status==422 and nonstring_criterion.get('error')=='invalid_execution_criterion',(status,nonstring_criterion)
 reserve2={'operation_kind':'microvm','operation_key':'project-test-2','worst_case_amount':1,'currency':'USD','reason':'segunda execução para simultaneidade do plano'}
 status,reservation2=req('POST',f'/v1/goals/{goal_id}/cost-reservations',reserve2)
 assert status==201,(status,reservation2)
@@ -164,10 +175,21 @@ db_at_workspace() {
 }
 queued_state=$(db_at_workspace "SELECT queue.state || ':' || execution.status FROM job_queue_index queue JOIN jobs job ON job.workspace_id=queue.workspace_id AND job.id=queue.id JOIN tool_executions execution ON execution.workspace_id=queue.workspace_id AND execution.id=(job.payload->>'execution_id')::uuid WHERE execution.id='$execution_id'")
 usage_before=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+invalid_criterion_rows=$(db_at_workspace "SELECT count(*) FROM tool_executions WHERE idempotency_key IN ('project-test-invalid-criterion','project-test-nonstring-criterion')")
 [[ "$queued_state" == "pending:queued" ]]
 [[ "$usage_before" == "0:0" ]]
+[[ "$invalid_criterion_rows" == "0" ]]
 
 sudo rm -rf ops/jailer-project-test 2>/dev/null || rm -rf ops/jailer-project-test
+for attempt in $(seq 1 40); do
+  max_project_run_at=$(db_at_workspace "SELECT COALESCE(max(run_at_unix),0) FROM job_queue_index WHERE kind='project.test_run' AND state='pending'")
+  [[ "$(date +%s)" -ge "$max_project_run_at" ]] && break
+  sleep 0.1
+  if [[ "$attempt" == 40 ]]; then
+    echo "jobs de projeto não ficaram elegíveis" >&2
+    exit 1
+  fi
+done
 run_project_worker() {
   sudo env \
     DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_project_execution_test \
@@ -177,6 +199,15 @@ run_project_worker() {
     target/debug/fio-orchestrator --once
 }
 run_project_worker >/tmp/fio-project-worker-success-a.json & worker_a=$!
+for attempt in $(seq 1 100); do
+  running_before_race=$(db_at_workspace "SELECT count(*) FROM tool_executions WHERE id IN ('$execution_id','$execution2_id') AND status='running'")
+  [[ "$running_before_race" == "1" ]] && break
+  sleep 0.05
+  if [[ "$attempt" == 100 ]]; then
+    echo "primeira execução não entrou em running para a disputa de simultaneidade" >&2
+    exit 1
+  fi
+done
 run_project_worker >/tmp/fio-project-worker-success-b.json & worker_b=$!
 wait "$worker_a"
 wait "$worker_b"
@@ -200,6 +231,16 @@ assert run['processed'] is True and run['outcome']=='completed',run
 assert run['exit_code']==0 and run['timed_out'] is False and run['destroyed_at']>0,run
 PY
 
+for attempt in $(seq 1 40); do
+  artifact_wait=$(db_at_workspace "SELECT (SELECT count(*) FROM project_execution_artifact_staging WHERE execution_id IN ('$execution_id','$execution2_id') AND state='pending_import') || ':' || (SELECT count(*) FROM job_queue_index WHERE kind='project_artifact_import' AND state='done')")
+  [[ "$artifact_wait" == "0:2" ]] && break
+  sleep 0.25
+  if [[ "$attempt" == 40 ]]; then
+    echo "importação de artefatos não concluiu: $artifact_wait" >&2
+    exit 1
+  fi
+done
+
 curl -sS -o /tmp/fio-project-exec-body -H "Cookie: fio_session=$owner_session" "$base/v1/tool-executions/$execution_id"
 python3 - <<'PY'
 import json
@@ -212,9 +253,17 @@ assert result['microvm_id'] and result['destroyed_at_epoch_seconds']>0,result
 assert result['network']=='default_deny',result
 assert 'network_error' in result['stdout_excerpt'],result
 assert 'network_open' not in result['stdout_excerpt'] + result['stderr_excerpt'],result
-assert result['artifact_count']>=1,result
+assert result['artifact_count']>=2,result
 assert any(file['path']=='result.json' and len(file['sha256'])==64 for file in result['artifact_files']),result
+assert any(file['path']=='secret.txt' for file in result['artifact_files']),result
 assert result['charge_amount']==1,result
+artifact_import=result['artifact_import']
+assert artifact_import['state']=='completed_with_rejections',artifact_import
+assert artifact_import['imported_count']==1 and artifact_import['rejected_count']==1 and artifact_import['pending_count']==0,artifact_import
+assert artifact_import['manifest_id'],artifact_import
+objects={item['path']:item for item in artifact_import['objects']}
+assert objects['result.json']['state']=='imported' and objects['result.json']['evidence_object_id'],objects
+assert objects['secret.txt']['state']=='rejected' and 'segredo' in objects['secret.txt']['error'],objects
 PY
 curl -sS -o /tmp/fio-project-exec-body-2 -H "Cookie: fio_session=$owner_session" "$base/v1/tool-executions/$execution2_id"
 python3 - <<'PY'
@@ -234,6 +283,40 @@ job2_after=$(db_at_workspace "SELECT state FROM job_queue_index queue JOIN jobs 
 [[ "$reservation2_after" == "settled" ]]
 [[ "$job2_after" == "done" ]]
 
+artifact_db=$(db_at_workspace "SELECT count(*) FILTER (WHERE state='imported') || ':' || count(*) FILTER (WHERE state='rejected') || ':' || count(*) FILTER (WHERE state='pending_import') || ':' || COALESCE(sum(octet_length(content)),0) FROM project_execution_artifact_staging WHERE execution_id IN ('$execution_id','$execution2_id')")
+evidence_db=$(db_at_workspace "SELECT (SELECT count(*) FROM evidence_manifests) || ':' || (SELECT count(*) FROM evidence_objects WHERE state='active') || ':' || (SELECT count(*) FROM evidence_objects WHERE file_name='secret.txt')")
+[[ "$artifact_db" == "2:2:0:0" ]]
+[[ "$evidence_db" == "2:2:0" ]]
+artifact_storage_key=$(db_at_workspace "SELECT object_row.storage_key FROM evidence_objects object_row JOIN project_execution_artifact_staging staging ON staging.workspace_id=object_row.workspace_id AND staging.evidence_object_id=object_row.id WHERE staging.execution_id='$execution_id' AND staging.artifact_path='result.json'")
+[[ -n "$artifact_storage_key" ]]
+[[ -f "ops/evidence-objects/$artifact_storage_key" ]]
+python3 - "$artifact_storage_key" <<'PY'
+import hashlib,json,pathlib,sys
+path=pathlib.Path('ops/evidence-objects')/sys.argv[1]
+content=path.read_bytes()
+assert hashlib.sha256(content).hexdigest()+'.bin' == path.name, (path,hashlib.sha256(content).hexdigest())
+parsed=json.loads(content.decode())
+assert parsed['ok'] is True and '--teste-sintetico' in parsed['args'],parsed
+assert b'abc123456789' not in content
+PY
+
+curl -sS -o /tmp/fio-project-evidence.json -H "Cookie: fio_session=$owner_session" "$base/v1/goals/$goal_id/evidence-manifests"
+python3 - <<'PY'
+import json
+body=json.load(open('/tmp/fio-project-evidence.json'))
+manifests=body['manifests']
+assert len(manifests)==2,body
+for manifest in manifests:
+    assert manifest['origin']=='kvm' and manifest['environment']=='firecracker-kvm',manifest
+    assert manifest['criterion_key']=='c1',manifest
+    assert manifest['test_result']=='passed' and manifest['retention_days']>=1,manifest
+    assert len(manifest['objects'])==1,manifest
+    object_row=manifest['objects'][0]
+    assert object_row['file_name']=='result.json' and object_row['state']=='active',object_row
+    assert object_row['artifact_format']=='json' and object_row['sanitization_status']=='restricted_original',object_row
+assert all('secret' not in object_row['file_name'] for manifest in manifests for object_row in manifest['objects']),manifests
+PY
+
 # Repetir a intenção depois da conclusão não cria nova microVM, novo job ou segundo débito.
 python3 - <<'PY'
 import http.client,json,os
@@ -241,15 +324,17 @@ created=json.load(open('/tmp/fio-project-execution-created.json'))
 conn=http.client.HTTPConnection('127.0.0.1:4118',timeout=10)
 cookies=f"fio_session={os.environ['EXEC_SESSION']}; fio_csrf={os.environ['EXEC_CSRF']}"
 payload={'idempotency_key':'project-test-1','tool_key':'project.test_run','project_id':os.environ['EXEC_PROJECT'],'goal_id':created['goal_id'],
- 'reservation_key':'project-test-1','reason':'validar pacote sintético autorizado','arguments':{'kind':'node_test'},'package':created['package']}
+ 'reservation_key':'project-test-1','reason':'validar pacote sintético autorizado','arguments':{'kind':'node_test','criterion_key':'c1'},'package':created['package']}
 conn.request('POST','/v1/tool-executions',body=json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['EXEC_CSRF']})
 r=conn.getresponse(); body=json.loads(r.read().decode())
 assert r.status==200 and body['id']==created['execution_id'] and body['status']=='completed',(r.status,body)
 PY
 usage_final=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
-job_count=$(db_at_workspace "SELECT count(*) FROM jobs WHERE payload->>'execution_id'='$execution_id'")
+job_count=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='project.test_run' AND payload->>'execution_id'='$execution_id'")
+import_job_count=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='project_artifact_import' AND payload->>'execution_id'='$execution_id'")
 [[ "$usage_final" == "2:2" ]]
 [[ "$job_count" == "1" ]]
+[[ "$import_job_count" == "1" ]]
 
 # Cancelamento antes da reivindicação é terminal, idempotente, não cria microVM e libera a reserva sem custo.
 python3 - <<'PY' >/tmp/fio-project-execution-cancelled.json
@@ -411,4 +496,4 @@ login test-github-user-other
 other_status=$(curl -sS -o /tmp/fio-project-exec-body -w '%{http_code}' -H "Cookie: fio_session=$session_cookie" "$base/v1/tool-executions/$execution_id")
 [[ "$other_status" == "404" ]]
 
-echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"
+echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"

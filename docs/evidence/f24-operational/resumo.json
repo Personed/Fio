@@ -1,143 +1,202 @@
 {
   "executions": [
     {
-      "id": "0d0d7fa5-0cd9-434d-a76f-b8cfdb44347a",
-      "status": "completed",
-      "terminal_reason": "",
-      "cancel_requested": false,
+      "id": "2c488a80-e5ee-4da2-82c1-b867510402ca",
       "result": {
         "schema": "fio-project-test-result-v1",
         "network": "default_deny",
         "outcome": "passed",
-        "total_ms": 2776,
+        "total_ms": 2777,
         "exit_code": 0,
         "isolation": "firecracker_kvm_exclusive_disposable_microvm",
         "timed_out": false,
         "channel_ms": 2693,
-        "microvm_id": "0d0d7fa5-0cd9-434d-a76f-b8cfdb44347a",
-        "receipt_key": "project-test-run:0d0d7fa5-0cd9-434d-a76f-b8cfdb44347a",
+        "microvm_id": "2c488a80-e5ee-4da2-82c1-b867510402ca",
+        "receipt_key": "project-test-run:2c488a80-e5ee-4da2-82c1-b867510402ca",
         "charge_amount": 1,
         "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout_digest": "f4a0e95117d53a658678b319558ab6af5a9bfbcfdcdbf0ccb8ac926b6b2dde53",
-        "artifact_count": 1,
+        "artifact_count": 2,
         "artifact_files": [
           {
             "path": "result.json",
             "sha256": "13ea09bcd6915909fa7caf6411b966ea698b07a631b6d98c545803144e9f441b",
             "size_bytes": 40
+          },
+          {
+            "path": "secret.txt",
+            "sha256": "e9c1546638e28e985b88f8bce7aabf2341c9e50c72f1e76ca2cd6315cb2f1c8f",
+            "size_bytes": 18
           }
         ],
-        "boot_config_ms": 49,
+        "boot_config_ms": 50,
         "stderr_excerpt": "",
         "stdout_excerpt": "artefato escrito\nnetwork_error\n",
-        "artifact_digest": "0419cd4812b4353356cce1fff9f205aa61586fd2b7930db2261b1558ec195f86",
+        "artifact_digest": "5addf83498fef7396daee0baa5983a9fd2e992a2e7f005c71c36462a481f9be9",
+        "artifact_import": {
+          "state": "completed_with_rejections",
+          "schema": "fio-project-artifact-import-v1",
+          "objects": [
+            {
+              "path": "result.json",
+              "error": "",
+              "state": "imported",
+              "evidence_object_id": "2460271b-7cdb-4a8d-8c0b-7bb58fd0e5ad"
+            },
+            {
+              "path": "secret.txt",
+              "error": "segredo detectado; artefato bloqueado antes do armazenamento",
+              "state": "rejected",
+              "evidence_object_id": null
+            }
+          ],
+          "manifest_id": "74e40907-86b2-46b6-bed6-67a885c2cc0a",
+          "pending_count": 0,
+          "imported_count": 1,
+          "rejected_count": 1
+        },
         "output_truncated": false,
-        "destroyed_at_epoch_seconds": 1797666439
-      }
-    },
-    {
-      "id": "76c70bda-0895-4896-aaef-1798eb6c477c",
+        "destroyed_at_epoch_seconds": 1797670560
+      },
       "status": "completed",
       "terminal_reason": "",
       "cancel_requested": false,
+      "project_criterion_key": "c1"
+    },
+    {
+      "id": "1e29ee2b-9964-4793-865c-7a022fdbe404",
       "result": {
         "schema": "fio-project-test-result-v1",
         "network": "default_deny",
         "outcome": "passed",
-        "total_ms": 2732,
+        "total_ms": 2676,
         "exit_code": 0,
         "isolation": "firecracker_kvm_exclusive_disposable_microvm",
         "timed_out": false,
-        "channel_ms": 2650,
-        "microvm_id": "76c70bda-0895-4896-aaef-1798eb6c477c",
-        "receipt_key": "project-test-run:76c70bda-0895-4896-aaef-1798eb6c477c",
+        "channel_ms": 2598,
+        "microvm_id": "1e29ee2b-9964-4793-865c-7a022fdbe404",
+        "receipt_key": "project-test-run:1e29ee2b-9964-4793-865c-7a022fdbe404",
         "charge_amount": 1,
         "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout_digest": "f4a0e95117d53a658678b319558ab6af5a9bfbcfdcdbf0ccb8ac926b6b2dde53",
-        "artifact_count": 1,
+        "artifact_count": 2,
         "artifact_files": [
           {
             "path": "result.json",
             "sha256": "13ea09bcd6915909fa7caf6411b966ea698b07a631b6d98c545803144e9f441b",
             "size_bytes": 40
+          },
+          {
+            "path": "secret.txt",
+            "sha256": "e9c1546638e28e985b88f8bce7aabf2341c9e50c72f1e76ca2cd6315cb2f1c8f",
+            "size_bytes": 18
           }
         ],
-        "boot_config_ms": 52,
+        "boot_config_ms": 51,
         "stderr_excerpt": "",
         "stdout_excerpt": "artefato escrito\nnetwork_error\n",
-        "artifact_digest": "0419cd4812b4353356cce1fff9f205aa61586fd2b7930db2261b1558ec195f86",
+        "artifact_digest": "5addf83498fef7396daee0baa5983a9fd2e992a2e7f005c71c36462a481f9be9",
+        "artifact_import": {
+          "state": "completed_with_rejections",
+          "schema": "fio-project-artifact-import-v1",
+          "objects": [
+            {
+              "path": "result.json",
+              "error": "",
+              "state": "imported",
+              "evidence_object_id": "c317dd84-3541-4836-aa3a-88ba8ee287fe"
+            },
+            {
+              "path": "secret.txt",
+              "error": "segredo detectado; artefato bloqueado antes do armazenamento",
+              "state": "rejected",
+              "evidence_object_id": null
+            }
+          ],
+          "manifest_id": "f6ce72b5-0835-453a-ab3b-3bc0e5023603",
+          "pending_count": 0,
+          "imported_count": 1,
+          "rejected_count": 1
+        },
         "output_truncated": false,
-        "destroyed_at_epoch_seconds": 1797666446
-      }
+        "destroyed_at_epoch_seconds": 1797670567
+      },
+      "status": "completed",
+      "terminal_reason": "",
+      "cancel_requested": false,
+      "project_criterion_key": null
     },
     {
-      "id": "52ddadd9-08ab-4390-802e-e6d081f8b3a7",
-      "status": "cancelled",
-      "terminal_reason": "cancelled_before_execution",
-      "cancel_requested": false,
+      "id": "b9e7481e-2a20-44e9-a511-e6862281f0ba",
       "result": {
         "schema": "fio-tool-execution-cancelled-v1",
         "outcome": "cancelled_before_effect",
         "charge_amount": 0
-      }
+      },
+      "status": "cancelled",
+      "terminal_reason": "cancelled_before_execution",
+      "cancel_requested": false,
+      "project_criterion_key": null
     },
     {
-      "id": "ca3b5c59-33b5-4fcb-bbd2-ce1c18275d3a",
-      "status": "uncertain",
-      "terminal_reason": "worker_interrupted_execution_uncertain",
-      "cancel_requested": false,
+      "id": "9ca0a2a4-6f52-45b3-aa50-50d65cb2da88",
       "result": {
         "schema": "fio-project-test-result-v1",
         "outcome": "uncertain",
         "error_kind": "worker_interrupted",
         "charge_amount": 0,
         "reservation_state": "uncertain"
-      }
+      },
+      "status": "uncertain",
+      "terminal_reason": "worker_interrupted_execution_uncertain",
+      "cancel_requested": false,
+      "project_criterion_key": null
     },
     {
-      "id": "cf9f33f8-dc17-4518-8724-8598324d9aec",
-      "status": "uncertain",
-      "terminal_reason": "cancelled_during_execution",
-      "cancel_requested": true,
+      "id": "c9dd3b0b-e54f-4ea7-946f-ca9d43f66a96",
       "result": {
         "schema": "fio-project-test-result-v1",
         "outcome": "uncertain",
         "error_kind": "cancelled_during_execution",
         "charge_amount": 0,
         "reservation_state": "uncertain"
-      }
+      },
+      "status": "uncertain",
+      "terminal_reason": "cancelled_during_execution",
+      "cancel_requested": true,
+      "project_criterion_key": null
     }
   ],
   "reservations": [
     {
+      "state": "settled",
+      "currency": "USD",
       "operation_key": "project-test-1",
-      "state": "settled",
-      "worst_case_amount": 1,
-      "currency": "USD"
+      "worst_case_amount": 1
     },
     {
+      "state": "settled",
+      "currency": "USD",
       "operation_key": "project-test-2",
-      "state": "settled",
-      "worst_case_amount": 1,
-      "currency": "USD"
+      "worst_case_amount": 1
     },
     {
-      "operation_key": "project-test-cancel",
       "state": "released",
-      "worst_case_amount": 1,
-      "currency": "USD"
+      "currency": "USD",
+      "operation_key": "project-test-cancel",
+      "worst_case_amount": 1
     },
     {
+      "state": "uncertain",
+      "currency": "USD",
       "operation_key": "project-test-crash",
-      "state": "uncertain",
-      "worst_case_amount": 1,
-      "currency": "USD"
+      "worst_case_amount": 1
     },
     {
-      "operation_key": "project-test-running-cancel",
       "state": "uncertain",
-      "worst_case_amount": 1,
-      "currency": "USD"
+      "currency": "USD",
+      "operation_key": "project-test-running-cancel",
+      "worst_case_amount": 1
     }
   ],
   "usage": {
@@ -147,63 +206,169 @@
   "audit": [
     {
       "phase": "admission",
+      "result": "autorizado e enfileirado",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "autorizado e enfileirado"
+      "deny_reason": ""
     },
     {
       "phase": "admission",
+      "result": "autorizado e enfileirado",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "autorizado e enfileirado"
+      "deny_reason": ""
     },
     {
       "phase": "execution",
+      "result": "execução isolada concluída e custo reconciliado",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "execução isolada concluída e custo reconciliado"
+      "deny_reason": ""
     },
     {
       "phase": "execution",
+      "result": "execução isolada concluída e custo reconciliado",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "execução isolada concluída e custo reconciliado"
+      "deny_reason": ""
     },
     {
       "phase": "admission",
+      "result": "autorizado e enfileirado",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "autorizado e enfileirado"
+      "deny_reason": ""
     },
     {
       "phase": "execution",
+      "result": "cancelado pelo espaço antes da microVM; reserva liberada sem custo",
       "decision": "denied",
-      "deny_reason": "cancelled_before_execution",
-      "result": "cancelado pelo espaço antes da microVM; reserva liberada sem custo"
+      "deny_reason": "cancelled_before_execution"
     },
     {
       "phase": "admission",
+      "result": "autorizado e enfileirado",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "autorizado e enfileirado"
+      "deny_reason": ""
     },
     {
       "phase": "execution",
+      "result": "worker interrompido; resultado preservado como incerto sem repetição automática",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "worker interrompido; resultado preservado como incerto sem repetição automática"
+      "deny_reason": ""
     },
     {
       "phase": "admission",
+      "result": "autorizado e enfileirado",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "autorizado e enfileirado"
+      "deny_reason": ""
     },
     {
       "phase": "execution",
+      "result": "política válida; resultado operacional incerto preservado para reconciliação",
       "decision": "allowed",
-      "deny_reason": "",
-      "result": "política válida; resultado operacional incerto preservado para reconciliação"
+      "deny_reason": ""
+    }
+  ],
+  "artifact_staging": [
+    {
+      "state": "imported",
+      "sha256": "13ea09bcd6915909fa7caf6411b966ea698b07a631b6d98c545803144e9f441b",
+      "size_bytes": 40,
+      "execution_id": "1e29ee2b-9964-4793-865c-7a022fdbe404",
+      "import_error": "",
+      "artifact_path": "result.json",
+      "remaining_bytes": 0,
+      "evidence_object_id": "c317dd84-3541-4836-aa3a-88ba8ee287fe"
+    },
+    {
+      "state": "rejected",
+      "sha256": "e9c1546638e28e985b88f8bce7aabf2341c9e50c72f1e76ca2cd6315cb2f1c8f",
+      "size_bytes": 18,
+      "execution_id": "1e29ee2b-9964-4793-865c-7a022fdbe404",
+      "import_error": "segredo detectado; artefato bloqueado antes do armazenamento",
+      "artifact_path": "secret.txt",
+      "remaining_bytes": 0,
+      "evidence_object_id": null
+    },
+    {
+      "state": "imported",
+      "sha256": "13ea09bcd6915909fa7caf6411b966ea698b07a631b6d98c545803144e9f441b",
+      "size_bytes": 40,
+      "execution_id": "2c488a80-e5ee-4da2-82c1-b867510402ca",
+      "import_error": "",
+      "artifact_path": "result.json",
+      "remaining_bytes": 0,
+      "evidence_object_id": "2460271b-7cdb-4a8d-8c0b-7bb58fd0e5ad"
+    },
+    {
+      "state": "rejected",
+      "sha256": "e9c1546638e28e985b88f8bce7aabf2341c9e50c72f1e76ca2cd6315cb2f1c8f",
+      "size_bytes": 18,
+      "execution_id": "2c488a80-e5ee-4da2-82c1-b867510402ca",
+      "import_error": "segredo detectado; artefato bloqueado antes do armazenamento",
+      "artifact_path": "secret.txt",
+      "remaining_bytes": 0,
+      "evidence_object_id": null
+    }
+  ],
+  "evidence_manifests": [
+    {
+      "id": "74e40907-86b2-46b6-bed6-67a885c2cc0a",
+      "origin": "kvm",
+      "goal_id": "0bdfea4c-d754-4ae0-b446-4d74799a4fd8",
+      "test_name": "project.test_run 2c488a80-e5ee-4da2-82c1-b867510402ca",
+      "assertions": [
+        {
+          "result": "passed",
+          "statement": "artefatos da execução isolada 2c488a80-e5ee-4da2-82c1-b867510402ca importados pelo controle com sanitização",
+          "criterion_key": "c1"
+        }
+      ],
+      "environment": "firecracker-kvm",
+      "test_result": "passed",
+      "criterion_key": "c1",
+      "retention_days": 3
+    },
+    {
+      "id": "f6ce72b5-0835-453a-ab3b-3bc0e5023603",
+      "origin": "kvm",
+      "goal_id": "0bdfea4c-d754-4ae0-b446-4d74799a4fd8",
+      "test_name": "project.test_run 1e29ee2b-9964-4793-865c-7a022fdbe404",
+      "assertions": [
+        {
+          "result": "passed",
+          "statement": "artefatos da execução isolada 1e29ee2b-9964-4793-865c-7a022fdbe404 importados pelo controle com sanitização",
+          "criterion_key": "c1"
+        }
+      ],
+      "environment": "firecracker-kvm",
+      "test_result": "passed",
+      "criterion_key": "c1",
+      "retention_days": 3
+    }
+  ],
+  "evidence_objects": [
+    {
+      "id": "2460271b-7cdb-4a8d-8c0b-7bb58fd0e5ad",
+      "state": "active",
+      "sha256": "13ea09bcd6915909fa7caf6411b966ea698b07a631b6d98c545803144e9f441b",
+      "file_name": "result.json",
+      "media_type": "application/json",
+      "size_bytes": 40,
+      "manifest_id": "74e40907-86b2-46b6-bed6-67a885c2cc0a",
+      "object_kind": "technical_original",
+      "artifact_format": "json",
+      "expires_at_unix": 1797929761,
+      "sanitization_status": "restricted_original"
+    },
+    {
+      "id": "c317dd84-3541-4836-aa3a-88ba8ee287fe",
+      "state": "active",
+      "sha256": "13ea09bcd6915909fa7caf6411b966ea698b07a631b6d98c545803144e9f441b",
+      "file_name": "result.json",
+      "media_type": "application/json",
+      "size_bytes": 40,
+      "manifest_id": "f6ce72b5-0835-453a-ab3b-3bc0e5023603",
+      "object_kind": "technical_original",
+      "artifact_format": "json",
+      "expires_at_unix": 1797929768,
+      "sanitization_status": "restricted_original"
     }
   ]
 }

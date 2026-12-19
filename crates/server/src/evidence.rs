@@ -727,7 +727,7 @@ async fn write_object_bytes(
             }
         }
     }
-    let temporary = path.with_extension("tmp");
+    let temporary = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
     tokio::fs::write(&temporary, bytes).await?;
     #[cfg(unix)]
     {
@@ -1369,4 +1369,738 @@ pub async fn get_content(
         HeaderValue::from_static("private, no-store"),
     );
     response
+}
+
+fn internal_evidence_auth(workspace_id: Uuid, user_id: Uuid) -> AuthenticatedSession {
+    let now = now_unix();
+    AuthenticatedSession {
+        workspace_id,
+        session_id: Uuid::nil(),
+        user_id,
+        csrf_hash: Vec::new(),
+        authenticated_at_unix: now,
+        expires_at_unix: now + 300,
+    }
+}
+
+fn hex_digest_or_fallback(value: Option<&str>, fallback_input: &str) -> String {
+    if let Some(value) = value {
+        if valid_revision(value) {
+            return value.to_string();
+        }
+    }
+    sha256_hex(fallback_input.as_bytes())
+}
+
+fn project_artifact_file_name(path: &str) -> String {
+    if valid_file_name(path) && !path.contains('_') {
+        return path.to_string();
+    }
+    let digest = sha256_hex(path.as_bytes());
+    let mut encoded = String::new();
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("_{byte:02X}"));
+        }
+    }
+    if encoded.len() > 150 {
+        encoded.truncate(120);
+        encoded.push_str("__");
+        encoded.push_str(&digest[..12]);
+    }
+    encoded
+}
+
+fn project_artifact_type(path: &str, bytes: &[u8]) -> Result<(&'static str, &'static str), String> {
+    if bytes.is_empty() {
+        return Err("artefato vazio não é evidência persistível".into());
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        return Ok(("json", "application/json"));
+    }
+    if lower.ends_with(".png") {
+        return Ok(("image", "image/png"));
+    }
+    if lower.ends_with(".webp") {
+        return Ok(("image", "image/webp"));
+    }
+    if lower.ends_with(".mp4") {
+        return Ok(("video", "video/mp4"));
+    }
+    if lower.ends_with(".webm") {
+        return Ok(("video", "video/webm"));
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        return Ok(("text", "text/plain"));
+    }
+    Err("formato de artefato não suportado pela sanitização atual".into())
+}
+
+async fn ensure_project_execution_manifest(
+    state: &AppState,
+    workspace_id: Uuid,
+    execution_id: Uuid,
+    payload: &serde_json::Value,
+) -> Result<(Uuid, Uuid, i32), String> {
+    let nil_auth = internal_evidence_auth(workspace_id, Uuid::nil());
+    let mut tx = begin_evidence_tx(state, &nil_auth)
+        .await
+        .map_err(|_| "db".to_string())?;
+    let execution = sqlx::query(
+        "SELECT execution.goal_id, execution.project_id, execution.created_by_user_id, execution.result,
+                execution.project_criterion_key,
+                project.external_id AS project_external_id,
+                package.package_digest
+         FROM tool_executions execution
+         JOIN projects project
+           ON project.workspace_id = execution.workspace_id
+          AND project.id = execution.project_id
+         JOIN project_execution_packages package
+           ON package.workspace_id = execution.workspace_id
+          AND package.execution_id = execution.id
+         WHERE execution.workspace_id = $1 AND execution.id = $2",
+    )
+    .bind(workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(execution) = execution else {
+        return Err("execução de projeto não encontrada".into());
+    };
+    let user_id = execution.get::<Uuid, _>("created_by_user_id");
+    set_context(&mut tx, workspace_id, user_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let goal_id = execution.get::<Uuid, _>("goal_id");
+    let criterion_keys = sqlx::query_scalar::<_, String>(
+        "SELECT criterion_key FROM criteria
+         WHERE workspace_id = $1 AND goal_id = $2
+           AND revision = (
+             SELECT max(revision) FROM criteria
+             WHERE workspace_id = $1 AND goal_id = $2
+           )
+         ORDER BY criterion_key",
+    )
+    .bind(workspace_id)
+    .bind(goal_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let requested_criterion = execution.get::<Option<String>, _>("project_criterion_key");
+    let criterion_key = if let Some(requested) = requested_criterion {
+        if criterion_keys.iter().any(|key| key == &requested) {
+            requested
+        } else {
+            "project_execution".into()
+        }
+    } else if criterion_keys.len() == 1 {
+        criterion_keys[0].clone()
+    } else {
+        "project_execution".into()
+    };
+    let period_start = payload
+        .get("period_start")
+        .and_then(|value| value.as_str())
+        .and_then(|value| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok());
+    let provider_subscription_id = payload
+        .get("provider_subscription_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    let retention_days = if let Some(period_start) = period_start {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT COALESCE((contract->'limits'->>'media_retention_days')::integer, 7)
+             FROM usage_periods
+             WHERE workspace_id = $1 AND period_start = $2 AND provider_subscription_id = $3
+             ORDER BY contracted_at DESC LIMIT 1",
+        )
+        .bind(workspace_id)
+        .bind(period_start)
+        .bind(provider_subscription_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?
+        .unwrap_or(7)
+    } else {
+        7
+    }
+    .clamp(1, 365);
+    tx.commit().await.map_err(|error| error.to_string())?;
+
+    let result = execution.get::<serde_json::Value, _>("result");
+    let outcome = result
+        .get("outcome")
+        .and_then(|value| value.as_str())
+        .unwrap_or("failed");
+    let test_result = if outcome == "passed" {
+        "passed"
+    } else {
+        "failed"
+    };
+    let package_digest = execution.get::<String, _>("package_digest");
+    let artifact_digest = result
+        .get("artifact_digest")
+        .and_then(|value| value.as_str());
+    let test_digest = hex_digest_or_fallback(
+        artifact_digest,
+        &format!("project-execution:{execution_id}:{package_digest}"),
+    );
+    let stdout = result
+        .get("stdout_excerpt")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    let stderr = result
+        .get("stderr_excerpt")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    let output_summary = format!(
+        "Execução de projeto em microVM Firecracker/KVM terminou como {outcome}. stdout: {} stderr: {}",
+        stdout.chars().take(350).collect::<String>(),
+        stderr.chars().take(350).collect::<String>()
+    )
+    .chars()
+    .take(950)
+    .collect::<String>();
+    let repository = {
+        let external = execution.get::<String, _>("project_external_id");
+        if external.is_empty() {
+            "project-execution".to_string()
+        } else {
+            external
+        }
+    };
+    let mut input = CreateEvidenceManifestRequest {
+        criterion_key: criterion_key.clone(),
+        repositories: vec![repository],
+        base_revision: package_digest.clone(),
+        tree_revision: package_digest,
+        environment: "firecracker-kvm".into(),
+        environment_details: Some(serde_json::json!({
+            "execution_id": execution_id,
+            "microvm_id": result.get("microvm_id"),
+            "network": result.get("network").and_then(|value| value.as_str()).unwrap_or("default_deny"),
+            "isolation": result.get("isolation").and_then(|value| value.as_str()).unwrap_or("firecracker_kvm_exclusive_disposable_microvm"),
+            "repository_revision_imported": false,
+        })),
+        test_name: format!("project.test_run {execution_id}")
+            .chars()
+            .take(160)
+            .collect(),
+        test_digest,
+        test_result: test_result.into(),
+        output_summary,
+        origin: "kvm".into(),
+        clock_source: "server".into(),
+        retention_days,
+        assertions: vec![EvidenceAssertionInput {
+            criterion_key,
+            result: test_result.into(),
+            statement: format!(
+                "artefatos da execução isolada {execution_id} importados pelo controle com sanitização"
+            ),
+        }],
+        idempotency_key: format!("project-execution-artifacts:{execution_id}"),
+    };
+    let sanitization_report = sanitize_manifest_metadata(&mut input);
+    valid_manifest_input(&input).map_err(|message| message.to_string())?;
+    let request_hash = canonical_hash(&input);
+    let auth = internal_evidence_auth(workspace_id, user_id);
+    let mut tx = begin_evidence_tx(state, &auth)
+        .await
+        .map_err(|_| "db".to_string())?;
+    let lock_key = format!("{}:manifest:{}", workspace_id, input.idempotency_key);
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+        .bind(EVIDENCE_IDEMPOTENCY_LOCK_NAMESPACE)
+        .bind(lock_key)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    let existing = sqlx::query(
+        "SELECT id, request_hash FROM evidence_manifests WHERE workspace_id = $1 AND idempotency_key = $2",
+    )
+    .bind(workspace_id)
+    .bind(&input.idempotency_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if let Some(existing) = existing {
+        if existing.get::<String, _>("request_hash") != request_hash {
+            return Err("manifesto idempotente de execução diverge".into());
+        }
+        let manifest_id = existing.get::<Uuid, _>("id");
+        tx.commit().await.map_err(|error| error.to_string())?;
+        return Ok((manifest_id, user_id, retention_days));
+    }
+    let manifest_id = Uuid::new_v4();
+    let now = now_unix();
+    sqlx::query(
+        "INSERT INTO evidence_manifests (
+           workspace_id, id, goal_id, criterion_key, repositories, base_revision, tree_revision,
+           environment, environment_details, test_name, test_digest, test_result, output_summary,
+           origin, clock_source, retention_days, assertions, sanitization_report, status,
+           idempotency_key, request_hash, created_by, created_at_unix, updated_at_unix
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'active',$19,$20,$21,$22,$22)",
+    )
+    .bind(workspace_id)
+    .bind(manifest_id)
+    .bind(goal_id)
+    .bind(&input.criterion_key)
+    .bind(serde_json::json!(input.repositories))
+    .bind(&input.base_revision)
+    .bind(&input.tree_revision)
+    .bind(&input.environment)
+    .bind(input.environment_details.unwrap_or_else(|| serde_json::json!({})))
+    .bind(&input.test_name)
+    .bind(&input.test_digest)
+    .bind(&input.test_result)
+    .bind(&input.output_summary)
+    .bind(&input.origin)
+    .bind(&input.clock_source)
+    .bind(input.retention_days)
+    .bind(serde_json::json!(input.assertions))
+    .bind(sanitization_report)
+    .bind(&input.idempotency_key)
+    .bind(request_hash)
+    .bind(user_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok((manifest_id, user_id, retention_days))
+}
+
+async fn mark_project_artifact_rejected(
+    state: &AppState,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    execution_id: Uuid,
+    artifact_path: &str,
+    reason: &str,
+) -> Result<(), String> {
+    let auth = internal_evidence_auth(workspace_id, user_id);
+    let mut tx = begin_evidence_tx(state, &auth)
+        .await
+        .map_err(|_| "db".to_string())?;
+    sqlx::query(
+        "UPDATE project_execution_artifact_staging
+         SET state='rejected', import_error=$4, content=$5, updated_at_unix=$6
+         WHERE workspace_id=$1 AND execution_id=$2 AND artifact_path=$3 AND state='pending_import'",
+    )
+    .bind(workspace_id)
+    .bind(execution_id)
+    .bind(artifact_path)
+    .bind(reason)
+    .bind(Vec::<u8>::new())
+    .bind(now_unix())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+struct ProjectArtifactImportIds {
+    workspace_id: Uuid,
+    user_id: Uuid,
+    execution_id: Uuid,
+    manifest_id: Uuid,
+    retention_days: i32,
+}
+
+async fn import_project_artifact_object(
+    state: &AppState,
+    ids: &ProjectArtifactImportIds,
+    artifact_path: &str,
+    expected_sha256: &str,
+    bytes: &[u8],
+) -> Result<Uuid, String> {
+    let workspace_id = ids.workspace_id;
+    let user_id = ids.user_id;
+    let execution_id = ids.execution_id;
+    let manifest_id = ids.manifest_id;
+    let retention_days = ids.retention_days;
+    if sha256_hex(bytes) != expected_sha256 {
+        return Err("digest do artefato diverge do recibo da microVM".into());
+    }
+    let (artifact_format, media_type) = project_artifact_type(artifact_path, bytes)?;
+    let file_name = project_artifact_file_name(artifact_path);
+    if !valid_file_name(&file_name) {
+        return Err("nome de artefato não persistível".into());
+    }
+    let (bytes, _sanitization_status, _sanitization_report) =
+        sanitize_object("technical_original", artifact_format, media_type, bytes)?;
+    let sha256 = sha256_hex(&bytes);
+    let size_bytes =
+        i32::try_from(bytes.len()).map_err(|_| "artefato excede o limite".to_string())?;
+    let idempotency_key = format!(
+        "project-artifact:{}:{}",
+        execution_id,
+        sha256_hex(artifact_path.as_bytes())
+    );
+    let request_hash = canonical_hash(&serde_json::json!({
+        "manifest_id": manifest_id,
+        "object_kind": "technical_original",
+        "artifact_format": artifact_format,
+        "file_name": file_name,
+        "media_type": media_type,
+        "sha256": sha256,
+        "idempotency_key": idempotency_key,
+    }));
+    let auth = internal_evidence_auth(workspace_id, user_id);
+    let (object_id, storage_key, object_state, expires_at_unix) = {
+        let mut tx = begin_evidence_tx(state, &auth)
+            .await
+            .map_err(|_| "db".to_string())?;
+        let lock_key = format!("{}:object:{}", workspace_id, idempotency_key);
+        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+            .bind(EVIDENCE_IDEMPOTENCY_LOCK_NAMESPACE)
+            .bind(lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        let existing = sqlx::query(
+            "SELECT id, storage_key, state, expires_at_unix, request_hash FROM evidence_objects
+             WHERE workspace_id=$1 AND idempotency_key=$2",
+        )
+        .bind(workspace_id)
+        .bind(&idempotency_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if let Some(existing) = existing {
+            if existing.get::<String, _>("request_hash") != request_hash {
+                return Err("objeto idempotente de execução diverge".into());
+            }
+            let row = (
+                existing.get::<Uuid, _>("id"),
+                existing.get::<String, _>("storage_key"),
+                existing.get::<String, _>("state"),
+                existing.get::<i64, _>("expires_at_unix"),
+            );
+            tx.commit().await.map_err(|error| error.to_string())?;
+            row
+        } else {
+            let count = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM evidence_objects WHERE workspace_id=$1 AND manifest_id=$2",
+            )
+            .bind(workspace_id)
+            .bind(manifest_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            if count >= MAX_OBJECTS_PER_MANIFEST {
+                return Err("limite de artefatos por manifesto atingido".into());
+            }
+            let object_id = Uuid::new_v4();
+            let now = now_unix();
+            let expires = now + i64::from(retention_days) * 86_400;
+            let storage_key = format!("{}/{}/{}.bin", workspace_id, object_id, sha256);
+            sqlx::query(
+                "INSERT INTO evidence_objects (
+                   workspace_id, id, manifest_id, object_kind, artifact_format, file_name, media_type,
+                   size_bytes, sha256, storage_key, state, sanitization_status, sanitization_report,
+                   idempotency_key, request_hash, created_by, created_at_unix, expires_at_unix
+                 ) VALUES ($1,$2,$3,'technical_original',$4,$5,$6,$7,$8,$9,'pending',$10,$11,$12,$13,$14,$15,$16)",
+            )
+            .bind(workspace_id)
+            .bind(object_id)
+            .bind(manifest_id)
+            .bind(artifact_format)
+            .bind(&file_name)
+            .bind(media_type)
+            .bind(size_bytes)
+            .bind(&sha256)
+            .bind(&storage_key)
+            .bind(_sanitization_status)
+            .bind(&_sanitization_report)
+            .bind(&idempotency_key)
+            .bind(&request_hash)
+            .bind(user_id)
+            .bind(now)
+            .bind(expires)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            schedule_retention_job_tx(&mut tx, workspace_id, object_id, user_id, expires)
+                .await
+                .map_err(|error| error.to_string())?;
+            tx.commit().await.map_err(|error| error.to_string())?;
+            (object_id, storage_key, "pending".to_string(), expires)
+        }
+    };
+
+    write_object_bytes(&state.evidence, &storage_key, &bytes)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    let mut tx = begin_evidence_tx(state, &auth)
+        .await
+        .map_err(|_| "db".to_string())?;
+    let activated = sqlx::query(
+        "UPDATE evidence_objects
+         SET state='active'
+         WHERE workspace_id=$1 AND id=$2 AND state='pending' AND sha256=$3 AND expires_at_unix>$4",
+    )
+    .bind(workspace_id)
+    .bind(object_id)
+    .bind(&sha256)
+    .bind(now_unix())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .rows_affected();
+    let current_state = sqlx::query_scalar::<_, String>(
+        "SELECT state FROM evidence_objects WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace_id)
+    .bind(object_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if activated == 1 || current_state == "active" || object_state == "active" {
+        sqlx::query(
+            "UPDATE project_execution_artifact_staging
+             SET state='imported', evidence_object_id=$4, import_error='', content=$5, updated_at_unix=$6
+             WHERE workspace_id=$1 AND execution_id=$2 AND artifact_path=$3 AND state='pending_import'",
+        )
+        .bind(workspace_id)
+        .bind(execution_id)
+        .bind(artifact_path)
+        .bind(object_id)
+        .bind(Vec::<u8>::new())
+        .bind(now_unix())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        tx.commit().await.map_err(|error| error.to_string())?;
+        return Ok(object_id);
+    }
+    tx.rollback().await.map_err(|error| error.to_string())?;
+    Err(format!(
+        "objeto de evidência não pôde ser ativado após escrita (estado {current_state}, expira em {expires_at_unix})"
+    ))
+}
+
+async fn update_project_execution_import_result(
+    state: &AppState,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    execution_id: Uuid,
+    manifest_id: Uuid,
+) -> Result<(), String> {
+    let auth = internal_evidence_auth(workspace_id, user_id);
+    let mut tx = begin_evidence_tx(state, &auth)
+        .await
+        .map_err(|_| "db".to_string())?;
+    let rows = sqlx::query(
+        "SELECT artifact_path, state, import_error, evidence_object_id
+         FROM project_execution_artifact_staging
+         WHERE workspace_id=$1 AND execution_id=$2
+         ORDER BY artifact_path",
+    )
+    .bind(workspace_id)
+    .bind(execution_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let imported = rows
+        .iter()
+        .filter(|row| row.get::<String, _>("state") == "imported")
+        .count();
+    let rejected = rows
+        .iter()
+        .filter(|row| row.get::<String, _>("state") == "rejected")
+        .count();
+    let pending = rows
+        .iter()
+        .filter(|row| row.get::<String, _>("state") == "pending_import")
+        .count();
+    let objects = rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "path": row.get::<String, _>("artifact_path"),
+                "state": row.get::<String, _>("state"),
+                "evidence_object_id": row.get::<Option<Uuid>, _>("evidence_object_id"),
+                "error": row.get::<String, _>("import_error"),
+            })
+        })
+        .collect::<Vec<_>>();
+    let state_name = if pending > 0 {
+        "importing"
+    } else if rejected > 0 {
+        "completed_with_rejections"
+    } else {
+        "completed"
+    };
+    let execution = sqlx::query(
+        "SELECT result FROM tool_executions WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(execution) = execution else {
+        return Err("execução de projeto não encontrada ao concluir importação".into());
+    };
+    let mut result = execution.get::<serde_json::Value, _>("result");
+    if let Some(object) = result.as_object_mut() {
+        object.insert(
+            "artifact_import".into(),
+            serde_json::json!({
+                "schema": "fio-project-artifact-import-v1",
+                "state": state_name,
+                "manifest_id": manifest_id,
+                "imported_count": imported,
+                "rejected_count": rejected,
+                "pending_count": pending,
+                "objects": objects,
+            }),
+        );
+    }
+    sqlx::query(
+        "UPDATE tool_executions SET result=$3, updated_at=now()
+         WHERE workspace_id=$1 AND id=$2 AND status='completed'",
+    )
+    .bind(workspace_id)
+    .bind(execution_id)
+    .bind(&result)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+async fn process_project_artifact_import(
+    state: &AppState,
+    workspace_id: Uuid,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    let Some(execution_id) = payload
+        .get("execution_id")
+        .and_then(|value| value.as_str())
+        .and_then(|value| Uuid::parse_str(value).ok())
+    else {
+        return Ok(());
+    };
+    let (manifest_id, user_id, retention_days) =
+        ensure_project_execution_manifest(state, workspace_id, execution_id, &payload).await?;
+    loop {
+        let auth = internal_evidence_auth(workspace_id, user_id);
+        let mut tx = begin_evidence_tx(state, &auth)
+            .await
+            .map_err(|_| "db".to_string())?;
+        let row = sqlx::query(
+            "SELECT artifact_path, sha256, content
+             FROM project_execution_artifact_staging
+             WHERE workspace_id=$1 AND execution_id=$2 AND state='pending_import'
+             ORDER BY artifact_path LIMIT 1",
+        )
+        .bind(workspace_id)
+        .bind(execution_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        tx.commit().await.map_err(|error| error.to_string())?;
+        let Some(row) = row else { break };
+        let artifact_path = row.get::<String, _>("artifact_path");
+        let expected_sha256 = row.get::<String, _>("sha256");
+        let content = row.get::<Vec<u8>, _>("content");
+        let validation = (|| -> Result<(), String> {
+            if sha256_hex(&content) != expected_sha256 {
+                return Err("digest do artefato diverge do recibo da microVM".into());
+            }
+            let (artifact_format, media_type) = project_artifact_type(&artifact_path, &content)?;
+            let file_name = project_artifact_file_name(&artifact_path);
+            if !valid_file_name(&file_name) {
+                return Err("nome de artefato não persistível".into());
+            }
+            sanitize_object("technical_original", artifact_format, media_type, &content)?;
+            Ok(())
+        })();
+        if let Err(reason) = validation {
+            mark_project_artifact_rejected(
+                state,
+                workspace_id,
+                user_id,
+                execution_id,
+                &artifact_path,
+                &reason,
+            )
+            .await?;
+            continue;
+        }
+        import_project_artifact_object(
+            state,
+            &ProjectArtifactImportIds {
+                workspace_id,
+                user_id,
+                execution_id,
+                manifest_id,
+                retention_days,
+            },
+            &artifact_path,
+            &expected_sha256,
+            &content,
+        )
+        .await?;
+    }
+    update_project_execution_import_result(state, workspace_id, user_id, execution_id, manifest_id)
+        .await
+}
+
+pub struct ProjectArtifactImportJobHandler {
+    state: AppState,
+}
+
+impl ProjectArtifactImportJobHandler {
+    pub fn new(state: AppState) -> Self {
+        Self { state }
+    }
+}
+
+impl fio_adapters::scheduler::JobHandler for ProjectArtifactImportJobHandler {
+    fn handle<'a>(
+        &'a self,
+        workspace_id: Uuid,
+        _job_id: Uuid,
+        payload: serde_json::Value,
+    ) -> fio_adapters::scheduler::BoxedFuture<'a, fio_adapters::scheduler::JobOutcome> {
+        Box::pin(async move {
+            match process_project_artifact_import(&self.state, workspace_id, payload).await {
+                Ok(()) => fio_adapters::scheduler::JobOutcome::Complete { outbox: None },
+                Err(error) => {
+                    tracing::warn!(%error, "falha ao importar artefatos de execução de projeto");
+                    fio_adapters::scheduler::JobOutcome::RetryableFailure
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod project_artifact_import_tests {
+    use super::{project_artifact_file_name, valid_file_name};
+
+    #[test]
+    fn project_artifact_file_names_are_safe_and_do_not_collapse_nested_paths() {
+        assert_eq!(project_artifact_file_name("result.json"), "result.json");
+        let nested = project_artifact_file_name("out/result.json");
+        let literal = project_artifact_file_name("out__result.json");
+        assert_ne!(nested, literal);
+        for name in [
+            nested,
+            literal,
+            project_artifact_file_name("diretorio/nome_com_underscore.json"),
+            project_artifact_file_name(&format!("{}/long.json", "a".repeat(180))),
+        ] {
+            assert!(valid_file_name(&name), "nome inseguro: {name}");
+        }
+    }
 }

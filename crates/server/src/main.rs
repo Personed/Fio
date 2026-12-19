@@ -825,6 +825,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )),
     );
 
+    let artifact_import_scheduler_config = fio_adapters::scheduler::SchedulerConfig {
+        worker_id: format!("artifact-import-{address}"),
+        batch_size: 1,
+        lease_seconds: 30,
+        poll_interval: Duration::from_millis(200),
+        kinds: vec!["project_artifact_import".into()],
+    };
+    let _project_artifact_import_worker = fio_adapters::scheduler::spawn_job_worker(
+        app_state.db.pool().clone(),
+        artifact_import_scheduler_config,
+        std::sync::Arc::new(evidence::ProjectArtifactImportJobHandler::new(
+            app_state.clone(),
+        )),
+    );
+
     let billing_scheduler_config = fio_adapters::scheduler::SchedulerConfig {
         worker_id: format!("billing-{address}"),
         batch_size: 2,

@@ -612,6 +612,7 @@ fn execution_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
         "tool_key": row.get::<String, _>("tool_key"),
         "project_id": row.get::<Option<Uuid>, _>("project_id"),
         "goal_id": row.get::<Option<Uuid>, _>("goal_id"),
+        "project_criterion_key": row.get::<Option<String>, _>("project_criterion_key"),
         "client_key": row.get::<String, _>("client_key"),
         "grant_id": row.get::<Option<Uuid>, _>("grant_id"),
         "status": row.get::<String, _>("status"),
@@ -935,6 +936,64 @@ fn validate_project_package(
     }))
 }
 
+async fn validate_project_criterion_link(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+    context: &ExecutionContext,
+) -> Result<(), Response> {
+    if context.tool_key != "project.test_run" {
+        return Ok(());
+    }
+    let Some(criterion_value) = context.arguments.get("criterion_key") else {
+        return Ok(());
+    };
+    let Some(criterion_key) = criterion_value.as_str() else {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_execution_criterion",
+            "criterion_key precisa ser texto",
+        ));
+    };
+    if criterion_key.trim().is_empty() || criterion_key.len() > 120 {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_execution_criterion",
+            "criterion_key fora do limite",
+        ));
+    }
+    let Some(goal_id) = context.goal_id else {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_execution_criterion",
+            "criterion_key exige objetivo na execução",
+        ));
+    };
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM criteria
+           WHERE workspace_id = $1 AND goal_id = $2 AND criterion_key = $3
+             AND revision = (
+               SELECT max(revision) FROM criteria
+               WHERE workspace_id = $1 AND goal_id = $2
+             )
+         )",
+    )
+    .bind(workspace_id)
+    .bind(goal_id)
+    .bind(criterion_key)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    if !exists {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_execution_criterion",
+            "criterion_key não existe na revisão vigente do objetivo",
+        ));
+    }
+    Ok(())
+}
+
 fn project_source_manifest(format: &str, package_digest: &str) -> serde_json::Value {
     let runtime = if format == "node22_script" {
         serde_json::json!({
@@ -1019,6 +1078,30 @@ pub async fn execute_tool(
         .arguments
         .clone()
         .unwrap_or_else(|| serde_json::json!({}));
+    let project_criterion_key = if request.tool_key == "project.test_run" {
+        if let Some(value) = arguments.get("criterion_key") {
+            let Some(text) = value.as_str() else {
+                return error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_execution_criterion",
+                    "criterion_key precisa ser texto",
+                );
+            };
+            if text.trim().is_empty() || text.len() > 120 {
+                return error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_execution_criterion",
+                    "criterion_key fora do limite",
+                );
+            }
+        }
+        arguments
+            .get("criterion_key")
+            .and_then(|value| value.as_str())
+            .map(str::to_string)
+    } else {
+        None
+    };
     let project_package =
         match validate_project_package(&request.tool_key, request.package.as_ref()) {
             Ok(package) => package,
@@ -1049,8 +1132,9 @@ pub async fn execute_tool(
     let inserted = sqlx::query(
         "INSERT INTO tool_executions (
            workspace_id, id, idempotency_key, tool_key, project_id, goal_id, client_key,
-           reservation_key, reason, request_hash, arguments_summary, status, created_by_user_id
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'admitting',$12)
+           reservation_key, reason, request_hash, arguments_summary, status, created_by_user_id,
+           project_criterion_key
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'admitting',$12,$13)
          ON CONFLICT (workspace_id, created_by_user_id, idempotency_key) DO NOTHING
          RETURNING *",
     )
@@ -1066,6 +1150,7 @@ pub async fn execute_tool(
     .bind(&hash)
     .bind(sanitize_json(&context.arguments, 0))
     .bind(auth.user_id)
+    .bind(&project_criterion_key)
     .fetch_optional(&mut *tx)
     .await;
     let execution = match inserted {
@@ -1123,6 +1208,11 @@ pub async fn execute_tool(
         if inserted_package.is_err() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
+    }
+    if let Err(response) =
+        validate_project_criterion_link(&mut tx, auth.workspace_id, &context).await
+    {
+        return response;
     }
     let evaluation = match evaluate_policy(&mut tx, auth.workspace_id, &context, "admission").await
     {

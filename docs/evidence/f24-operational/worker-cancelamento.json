@@ -1,6 +1,8 @@
 {
-  "processed": true,
+  "execution_id": "c9dd3b0b-e54f-4ea7-946f-ca9d43f66a96",
   "outcome": "uncertain",
+  "processed": true,
   "error_kind": "cancelled_during_execution",
-  "execution_id": "cf9f33f8-dc17-4518-8724-8598324d9aec"
+  "microvm_destroyed": true,
+  "detail": "destruição dirigida confirmada; log bruto do kernel omitido da evidência"
 }

@@ -15,3 +15,4 @@ ops/microvms-bench/
 ops/jailer*/
 
 ops/probes/
+ops/evidence-objects/

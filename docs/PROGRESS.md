@@ -101,7 +101,9 @@ Implementado: registro tipado de ferramentas, concessões delimitadas por capaci
 
 ### F23/F50 · [#24](https://github.com/Personed/Fio/issues/24) e [#51](https://github.com/Personed/Fio/issues/51) · PRs [#82](https://github.com/Personed/Fio/pull/82) e [#83](https://github.com/Personed/Fio/pull/83)
 
-Implementado: contrato v1 do executor e primeiro runtime real do agente em Firecracker/KVM, com rootfs mínima sem Docker, vsock, credencial curta, proposta autenticada, restauração de digest em segunda microVM, dois espaços concorrentes, cancelamento, inatividade, reconciliação de órfão e rejeição de KVM falso. Persistência em fila/objetivos, inferência real, nó executor separado e recibo completo de consumo continuam pendentes. Destino Vertra registrado como restrição externa a comprovar (`/dev/kvm` + capacidades ou modalidade dedicada).
+Implementado: contrato v1 do executor e primeiro runtime real do agente em Firecracker/KVM, com rootfs mínima sem Docker, vsock, credencial curta, proposta autenticada, restauração de digest em segunda microVM, dois espaços concorrentes, cancelamento, inatividade, reconciliação de órfão e rejeição de KVM falso. Persistência em fila/objetivos, inferência real, nó executor separado e recibo completo de consumo continuam pendentes para F50. Destino Vertra registrado como restrição externa a comprovar (`/dev/kvm` + capacidades ou modalidade dedicada).
+
+Atualização de encerramento de F23 em `f41af4a`; CI verde (`verify` job 153859131502): auditoria confirmou que os critérios de #24 estão cobertos pelo contrato versionado — pedido opaco/limitado/autenticado, estados e recibo, fronteira controle-orquestrador-Firecracker-convidado, trabalhos separados e ausência de fallback. A prova com executor falso exigida pela issue cobriu queda, atraso, repetição, versão incompatível e resultado após cancelamento. O PR #82 agora usa `Closes #24`; a issue será fechada automaticamente quando a pilha for mergeada. F50/#51 permanece aberta.
 
 ### F15 · [#16](https://github.com/Personed/Fio/issues/16) · PR [#84](https://github.com/Personed/Fio/pull/84)
 

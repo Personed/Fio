@@ -1,0 +1,66 @@
+{
+  "schema": "fio-f24-runtime-dependencies-evidence-v1",
+  "generated_at_utc": "2026-12-19T10:48:11Z",
+  "environment": {
+    "database": "postgresql_real",
+    "isolation": "firecracker_kvm_exclusive_disposable_microvm",
+    "network": "default_deny",
+    "rootfs_sha256": "f883bf6a34e068d6983ac37cae8ff20dd473a4de45c7e3c6401a4bd75aabcf2c",
+    "host_fallback": "rejected"
+  },
+  "accepted_manifest": {
+    "outcome": "passed",
+    "schema": "fio-project-runtime-dependencies-v1",
+    "dependencies": [
+      [
+        "node",
+        "22.12.0",
+        "project_runtime_rootfs"
+      ],
+      [
+        "playwright-core",
+        "1.66.1",
+        "project_runtime_rootfs"
+      ],
+      [
+        "chrome-headless-shell",
+        "161.0.8219.4",
+        "project_runtime_rootfs"
+      ],
+      [
+        "ffmpeg",
+        "1013",
+        "project_runtime_rootfs"
+      ],
+      [
+        "dejavu-fonts",
+        "2.37",
+        "project_runtime_rootfs"
+      ]
+    ],
+    "command_entries": [
+      "prepare.js",
+      "test.js",
+      "report.js"
+    ],
+    "network_error_observed": true,
+    "charge_amount": 1,
+    "boot_config_ms": 52,
+    "total_ms": 2920,
+    "artifact_import_state": "completed_with_rejections",
+    "imported_count": 2,
+    "rejected_count": 1,
+    "microvm_discarded": true
+  },
+  "catalog_rejection": {
+    "http_status": 400,
+    "error": "invalid_execution_dependencies",
+    "persisted_execution_count": 0
+  },
+  "runtime_mismatch": {
+    "outcome": "failed_before_effect",
+    "error_kind": "invalid_execution_contract",
+    "detail": "dependência de runtime divergente na rootfs: node esperado 22.12.0 encontrado 0.0.0-divergente",
+    "cost_effect": "reservation_released_without_usage_or_microvm"
+  }
+}

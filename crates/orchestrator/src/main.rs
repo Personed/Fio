@@ -15,6 +15,7 @@ use fio_model::{
     DeterministicAdapter, DeterministicBehavior, OpenAiCompatibleAdapter, PriceBook,
     extract_report_fields,
 };
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::BTreeSet;
@@ -1995,6 +1996,78 @@ async fn process_plan_claim(
     }))
 }
 
+#[derive(Clone, Deserialize, serde::Serialize)]
+struct ProjectRuntimeDependency {
+    name: String,
+    version: String,
+    source: String,
+    origin: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct ProjectRuntimeDependencyCatalog {
+    dependencies: Vec<ProjectRuntimeDependency>,
+}
+
+fn project_runtime_dependency_catalog() -> Vec<ProjectRuntimeDependency> {
+    serde_json::from_str::<ProjectRuntimeDependencyCatalog>(include_str!(
+        "../../../scripts/project-runtime-dependencies.json"
+    ))
+    .map(|catalog| catalog.dependencies)
+    .unwrap_or_default()
+}
+
+fn persisted_project_dependencies(
+    value: &serde_json::Value,
+) -> Result<Vec<ProjectRuntimeDependency>, String> {
+    let Some(items) = value.as_array() else {
+        return Err("dependências persistidas fora do contrato".into());
+    };
+    if items.len() > 8 {
+        return Err("dependências persistidas excedem o contrato".into());
+    }
+    let catalog = project_runtime_dependency_catalog();
+    let mut seen = BTreeSet::new();
+    let mut dependencies = Vec::new();
+    for item in items {
+        let name = item
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let version = item
+            .get("version")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let source = item
+            .get("source")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let origin = item
+            .get("origin")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let sha256 = item
+            .get("sha256")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let Some(entry) = catalog.iter().find(|entry| {
+            entry.name == name
+                && entry.version == version
+                && entry.source == source
+                && entry.origin == origin
+                && entry.sha256 == sha256
+        }) else {
+            return Err("dependência persistida fora do catálogo autorizado".into());
+        };
+        if !seen.insert(entry.name.clone()) {
+            return Err("dependência persistida duplicada".into());
+        }
+        dependencies.push(entry.clone());
+    }
+    Ok(dependencies)
+}
+
 struct ProjectExecutionCommandStart {
     entry_name: String,
     command_args: Vec<String>,
@@ -2014,6 +2087,7 @@ struct ProjectExecutionStart {
     entry_name: String,
     command_args: Vec<String>,
     commands: Vec<ProjectExecutionCommandStart>,
+    dependencies: Vec<ProjectRuntimeDependency>,
     package: Vec<u8>,
     package_digest: String,
     policy_revision: i32,
@@ -2048,7 +2122,7 @@ async fn load_project_execution_start(
         "SELECT execution.status, execution.tool_key, execution.project_id, execution.goal_id,
                 execution.reservation_key, execution.grant_id,
                 package.package_format, package.entry_name, package.command_args, package.commands,
-                package.package, package.package_digest
+                package.dependencies, package.package, package.package_digest
          FROM tool_executions execution
          JOIN project_execution_packages package
            ON package.workspace_id = execution.workspace_id
@@ -2296,6 +2370,14 @@ async fn load_project_execution_start(
         tx.rollback().await?;
         return Ok(Err("pipeline persistido fora do contrato".into()));
     }
+    let dependencies =
+        match persisted_project_dependencies(&row.get::<serde_json::Value, _>("dependencies")) {
+            Ok(dependencies) => dependencies,
+            Err(error) => {
+                tx.rollback().await?;
+                return Ok(Err(error));
+            }
+        };
     let start = ProjectExecutionStart {
         execution_id,
         goal_id,
@@ -2310,6 +2392,7 @@ async fn load_project_execution_start(
         entry_name: row.get("entry_name"),
         command_args,
         commands,
+        dependencies,
         package: row.get("package"),
         package_digest: row.get("package_digest"),
         policy_revision,
@@ -2327,6 +2410,47 @@ fn project_package_format(format: &str) -> Result<ProjectPackageFormat, String> 
         "node22_script" => Ok(ProjectPackageFormat::Node22Script),
         _ => Err("formato de pacote desconhecido".into()),
     }
+}
+
+fn project_runtime_sidecar_path(rootfs: &std::path::Path) -> PathBuf {
+    let mut path = rootfs.as_os_str().to_os_string();
+    path.push(".runtime-manifest.json");
+    PathBuf::from(path)
+}
+
+fn validate_project_runtime_dependencies(
+    config: &WorkerConfig,
+    start: &ProjectExecutionStart,
+) -> Result<(), String> {
+    if start.dependencies.is_empty() {
+        return Ok(());
+    }
+    let sidecar = project_runtime_sidecar_path(&config.project_rootfs);
+    let raw = std::fs::read_to_string(&sidecar)
+        .map_err(|error| format!("manifesto de runtime da rootfs ausente: {error}"))?;
+    let manifest: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| format!("manifesto de runtime da rootfs inválido: {error}"))?;
+    for dependency in &start.dependencies {
+        let key = match dependency.name.as_str() {
+            "node" => "node",
+            "playwright-core" => "playwright_core",
+            "chrome-headless-shell" => "chrome_headless_shell",
+            "ffmpeg" => "ffmpeg_revision",
+            "dejavu-fonts" => "dejavu_fonts",
+            _ => return Err("dependência persistida sem correspondência de runtime".into()),
+        };
+        let actual = manifest
+            .get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if actual != dependency.version {
+            return Err(format!(
+                "dependência de runtime divergente na rootfs: {} esperado {} encontrado {}",
+                dependency.name, dependency.version, actual
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn project_work_request(
@@ -2349,6 +2473,7 @@ fn project_work_request(
     {
         return Err("pipeline persistido fora do contrato".into());
     }
+    validate_project_runtime_dependencies(config, start)?;
     let now = now_unix();
     let revision_digest = digest_text(&format!(
         "{}:{}:{}:{}:{}:{}",
@@ -2638,6 +2763,8 @@ async fn finish_project_execution_success(
             "stop_on_failure": true,
             "shared_workdir": "/work",
         },
+        "dependencies": start.dependencies,
+        "dependency_manifest_schema": if start.dependencies.is_empty() { serde_json::Value::Null } else { serde_json::json!("fio-project-runtime-dependencies-v1") },
         "artifact_digest": output.result.artifact_digest,
         "artifact_count": output.result.artifact_count,
         "artifact_files": artifact_files,

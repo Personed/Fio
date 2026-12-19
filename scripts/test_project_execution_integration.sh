@@ -10,7 +10,8 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
 fi
 ./scripts/dev_postgres.sh >/dev/null
 mkdir -p ops/firecracker
-if [[ ! -f ops/firecracker/project-runtime.ext4 ]]; then
+if [[ ! -f ops/firecracker/project-runtime.ext4 ]] \
+  || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' ops/firecracker/project-runtime.ext4.runtime-manifest.json 2>/dev/null; then
   ./scripts/fetch_firecracker_assets.sh >/dev/null
   ./scripts/prepare_project_runtime_rootfs.sh >/dev/null
 fi
@@ -123,6 +124,19 @@ fs.mkdirSync('/work/out', { recursive: true });
 const runtimeManifest = JSON.parse(fs.readFileSync('/opt/fio/runtime-manifest.json', 'utf8'));
 const systemPackageRows = fs.readFileSync('/opt/fio/system-packages.tsv', 'utf8')
   .trim().split('\n').filter((line) => !line.startsWith('#')).length;
+const expectedRuntime = {
+  node: '22.12.0',
+  playwright_core: '1.66.1',
+  chrome_headless_shell: '161.0.8219.4',
+  ffmpeg_revision: '1013',
+  dejavu_fonts: '2.37',
+};
+for (const [key, expected] of Object.entries(expectedRuntime)) {
+  if (runtimeManifest[key] !== expected) {
+    console.error(`dependencia_runtime_divergente:${key}`);
+    process.exit(9);
+  }
+}
 fs.writeFileSync('/work/out/result.json', JSON.stringify({
   ok: true,
   args: process.argv.slice(2),
@@ -132,6 +146,10 @@ fs.writeFileSync('/work/out/result.json', JSON.stringify({
     system_package_rows: systemPackageRows,
     system_package_manifest_sha256: runtimeManifest.system_package_manifest_sha256,
     node: runtimeManifest.node,
+    playwright_core: runtimeManifest.playwright_core,
+    chrome_headless_shell: runtimeManifest.chrome_headless_shell,
+    ffmpeg_revision: runtimeManifest.ffmpeg_revision,
+    dejavu_fonts: runtimeManifest.dejavu_fonts,
   },
 }));
 fs.writeFileSync('/work/out/secret.txt', 'token=abc123456789');
@@ -162,6 +180,13 @@ package={
    {'entry_name':'prepare.js','command_args':[]},
    {'entry_name':'test.js','command_args':['--teste-sintetico']},
    {'entry_name':'report.js','command_args':[]},
+ ],
+ 'dependencies':[
+   {'name':'node','version':'22.12.0','source':'project_runtime_rootfs'},
+   {'name':'playwright-core','version':'1.66.1','source':'project_runtime_rootfs'},
+   {'name':'chrome-headless-shell','version':'161.0.8219.4','source':'project_runtime_rootfs'},
+   {'name':'ffmpeg','version':'1013','source':'project_runtime_rootfs'},
+   {'name':'dejavu-fonts','version':'2.37','source':'project_runtime_rootfs'},
  ],
  'content_base64':package_for_scripts({
    'prepare.js':prepare_script,
@@ -206,6 +231,13 @@ oversized_package['commands']=package['commands']+[{'entry_name':'report.js','co
 oversized_pipeline['package']=oversized_package
 status,oversized=req('POST','/v1/tool-executions',oversized_pipeline)
 assert status==400 and oversized.get('error')=='invalid_execution_pipeline',(status,oversized)
+unknown_dependency_payload=dict(execute_payload)
+unknown_dependency_payload['idempotency_key']='project-test-unknown-dependency'
+unknown_dependency_package=dict(package)
+unknown_dependency_package['dependencies']=[{'name':'playwright-core','version':'0.0.1','source':'project_runtime_rootfs'}]
+unknown_dependency_payload['package']=unknown_dependency_package
+status,unknown_dependency=req('POST','/v1/tool-executions',unknown_dependency_payload)
+assert status==400 and unknown_dependency.get('error')=='invalid_execution_dependencies',(status,unknown_dependency)
 invalid_criterion_payload=dict(execute_payload)
 invalid_criterion_payload['idempotency_key']='project-test-invalid-criterion'
 invalid_criterion_payload['arguments']={'kind':'node_test','criterion_key':'criterio-inexistente'}
@@ -238,7 +270,7 @@ db_at_workspace() {
 }
 queued_state=$(db_at_workspace "SELECT queue.state || ':' || execution.status FROM job_queue_index queue JOIN jobs job ON job.workspace_id=queue.workspace_id AND job.id=queue.id JOIN tool_executions execution ON execution.workspace_id=queue.workspace_id AND execution.id=(job.payload->>'execution_id')::uuid WHERE execution.id='$execution_id'")
 usage_before=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
-invalid_criterion_rows=$(db_at_workspace "SELECT count(*) FROM tool_executions WHERE idempotency_key IN ('project-test-invalid-criterion','project-test-nonstring-criterion','project-test-mismatched-pipeline','project-test-oversized-pipeline')")
+invalid_criterion_rows=$(db_at_workspace "SELECT count(*) FROM tool_executions WHERE idempotency_key IN ('project-test-invalid-criterion','project-test-nonstring-criterion','project-test-mismatched-pipeline','project-test-oversized-pipeline','project-test-unknown-dependency')")
 [[ "$queued_state" == "pending:queued" ]]
 [[ "$usage_before" == "0:0" ]]
 [[ "$invalid_criterion_rows" == "0" ]]
@@ -315,6 +347,16 @@ assert result['exit_code']==0 and result['timed_out'] is False,result
 assert result['microvm_id'] and result['destroyed_at_epoch_seconds']>0,result
 assert result['network']=='default_deny',result
 assert result['pipeline']=={'command_count':3,'stop_on_failure':True,'shared_workdir':'/work'},result
+assert result['dependency_manifest_schema']=='fio-project-runtime-dependencies-v1',result
+dependencies=result['dependencies']
+assert [(item['name'],item['version'],item['source']) for item in dependencies]==[
+ ('node','22.12.0','project_runtime_rootfs'),
+ ('playwright-core','1.66.1','project_runtime_rootfs'),
+ ('chrome-headless-shell','161.0.8219.4','project_runtime_rootfs'),
+ ('ffmpeg','1013','project_runtime_rootfs'),
+ ('dejavu-fonts','2.37','project_runtime_rootfs'),
+],dependencies
+assert all(len(item['sha256'])==64 and item['origin'].startswith('https://') for item in dependencies),dependencies
 commands=result['commands']
 assert [command['entry_name'] for command in commands]==['prepare.js','test.js','report.js'],commands
 assert all(command['exit_code']==0 and not command['timed_out'] for command in commands),commands
@@ -355,6 +397,8 @@ reservation2_after=$(db_at_workspace "SELECT state FROM cost_reservations WHERE 
 job2_after=$(db_at_workspace "SELECT state FROM job_queue_index queue JOIN jobs job ON job.workspace_id=queue.workspace_id AND job.id=queue.id WHERE job.payload->>'execution_id'='$execution2_id'")
 [[ "$reservation2_after" == "settled" ]]
 [[ "$job2_after" == "done" ]]
+dependency_db=$(db_at_workspace "SELECT jsonb_array_length(dependencies) || ':' || jsonb_array_length(source_manifest->'dependencies') FROM project_execution_packages WHERE execution_id='$execution_id'")
+[[ "$dependency_db" == "5:5" ]]
 
 artifact_db=$(db_at_workspace "SELECT count(*) FILTER (WHERE state='imported') || ':' || count(*) FILTER (WHERE state='rejected') || ':' || count(*) FILTER (WHERE state='pending_import') || ':' || COALESCE(sum(octet_length(content)),0) FROM project_execution_artifact_staging WHERE execution_id IN ('$execution_id','$execution2_id')")
 evidence_db=$(db_at_workspace "SELECT (SELECT count(*) FROM evidence_manifests) || ':' || (SELECT count(*) FROM evidence_objects WHERE state='active') || ':' || (SELECT count(*) FROM evidence_objects WHERE file_name='secret.txt')")
@@ -370,7 +414,7 @@ content=path.read_bytes()
 assert hashlib.sha256(content).hexdigest()+'.bin' == path.name, (path,hashlib.sha256(content).hexdigest())
 parsed=json.loads(content.decode())
 assert parsed['ok'] is True and '--teste-sintetico' in parsed['args'],parsed
-assert parsed['runtime']=={'ubuntu_snapshot':'20261218T000000Z','system_package_rows':53,'system_package_manifest_sha256':'fc4cba9d6b4798025d485f3289ebfd9b5a7d8b623b0fa7d205cf067923b55924','node':'22.12.0'},parsed
+assert parsed['runtime']=={'ubuntu_snapshot':'20261218T000000Z','system_package_rows':53,'system_package_manifest_sha256':'fc4cba9d6b4798025d485f3289ebfd9b5a7d8b623b0fa7d205cf067923b55924','node':'22.12.0','playwright_core':'1.66.1','chrome_headless_shell':'161.0.8219.4','ffmpeg_revision':'1013','dejavu_fonts':'2.37'},parsed
 assert b'abc123456789' not in content
 PY
 
@@ -411,6 +455,62 @@ import_job_count=$(db_at_workspace "SELECT count(*) FROM jobs WHERE kind='projec
 [[ "$usage_final" == "2:2" ]]
 [[ "$job_count" == "1" ]]
 [[ "$import_job_count" == "1" ]]
+
+# Divergência entre manifesto declarado e runtime da rootfs falha antes do efeito, sem microVM nem custo.
+python3 - <<'PY' >/tmp/fio-project-execution-runtime-mismatch.json
+import http.client,json,os
+created=json.load(open('/tmp/fio-project-execution-created.json'))
+cookies=f"fio_session={os.environ['EXEC_SESSION']}; fio_csrf={os.environ['EXEC_CSRF']}"
+def req(method,path,payload=None):
+    conn=http.client.HTTPConnection('127.0.0.1:4118',timeout=10)
+    conn.request(method,path,body=None if payload is None else json.dumps(payload),headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['EXEC_CSRF']})
+    r=conn.getresponse(); data=r.read().decode(); conn.close()
+    return r.status,json.loads(data) if data else {}
+goal_id=created['goal_id']; project=os.environ['EXEC_PROJECT']
+status,reservation=req('POST',f'/v1/goals/{goal_id}/cost-reservations',{'operation_kind':'microvm','operation_key':'project-test-runtime-mismatch','worst_case_amount':1,'currency':'USD','reason':'prova de divergência de runtime'})
+assert status==201,(status,reservation)
+status,grant=req('POST','/v1/tool-grants',{'capability':'test','project_id':project,'goal_id':goal_id,'max_cost_amount':1,'currency':'USD','uses_allowed':1,'valid_until_unix':4102444800})
+assert status==201,(status,grant)
+payload={'idempotency_key':'project-test-runtime-mismatch','tool_key':'project.test_run','project_id':project,'goal_id':goal_id,
+ 'reservation_key':'project-test-runtime-mismatch','reason':'validar falha fechada de dependência divergente','arguments':{'kind':'node_test'},'package':created['package']}
+status,execution=req('POST','/v1/tool-executions',payload)
+assert status==201 and execution['status']=='queued',(status,execution)
+print(json.dumps({'execution_id':execution['id'],'goal_id':goal_id}))
+PY
+mismatch_execution_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-project-execution-runtime-mismatch.json"))["execution_id"])')
+runtime_sidecar=ops/firecracker/project-runtime.ext4.runtime-manifest.json
+rm -f /tmp/fio-project-runtime-manifest.backup
+cp "$runtime_sidecar" /tmp/fio-project-runtime-manifest.backup
+chmod 0644 "$runtime_sidecar"
+python3 - <<'PY'
+import json
+path='ops/firecracker/project-runtime.ext4.runtime-manifest.json'
+data=json.load(open(path))
+data['node']='0.0.0-divergente'
+with open(path,'w') as output:
+    json.dump(data,output)
+PY
+if ! run_project_worker >/tmp/fio-project-worker-runtime-mismatch.json; then
+  cat /tmp/fio-project-runtime-manifest.backup > "$runtime_sidecar"
+  chmod 0444 "$runtime_sidecar"
+  echo "worker da divergência de runtime retornou erro inesperado" >&2
+  exit 1
+fi
+cat /tmp/fio-project-runtime-manifest.backup > "$runtime_sidecar"
+chmod 0444 "$runtime_sidecar"
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-project-worker-runtime-mismatch.json'))
+assert run['processed'] is True and run['outcome']=='failed_before_effect',run
+assert run['error_kind']=='invalid_execution_contract',run
+assert 'dependência de runtime divergente' in run['detail'],run
+PY
+mismatch_status=$(db_at_workspace "SELECT status || ':' || terminal_reason FROM tool_executions WHERE id='$mismatch_execution_id'")
+mismatch_reservation=$(db_at_workspace "SELECT state FROM cost_reservations WHERE operation_kind='microvm' AND operation_key='project-test-runtime-mismatch'")
+mismatch_usage=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$mismatch_status" == "failed:invalid_execution_contract" ]]
+[[ "$mismatch_reservation" == "released" ]]
+[[ "$mismatch_usage" == "2:2" ]]
 
 # Cancelamento antes da reivindicação é terminal, idempotente, não cria microVM e libera a reserva sem custo.
 python3 - <<'PY' >/tmp/fio-project-execution-cancelled.json
@@ -572,4 +672,4 @@ login test-github-user-other
 other_status=$(curl -sS -o /tmp/fio-project-exec-body -w '%{http_code}' -H "Cookie: fio_session=$session_cookie" "$base/v1/tool-executions/$execution_id")
 [[ "$other_status" == "404" ]]
 
-echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva com runtime de sistema por snapshot autorizado, pipeline de três comandos com estado efêmero compartilhado/resultados separados, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"
+echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva com runtime de sistema por snapshot autorizado, pipeline de três comandos com estado efêmero compartilhado/resultados separados, manifesto de dependências do runtime fixado por fonte autorizada e divergência da rootfs falhando antes do efeito, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"

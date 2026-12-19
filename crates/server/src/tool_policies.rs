@@ -6,6 +6,8 @@ use base64::Engine;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
+use std::sync::OnceLock;
+
 use uuid::Uuid;
 
 use crate::AppState;
@@ -56,11 +58,19 @@ pub struct ProjectExecutionCommandRequest {
 }
 
 #[derive(Deserialize)]
+pub struct ProjectExecutionDependencyRequest {
+    name: String,
+    version: String,
+    source: String,
+}
+
+#[derive(Deserialize)]
 pub struct ProjectExecutionPackageRequest {
     format: String,
     entry_name: String,
     command_args: Option<Vec<String>>,
     commands: Option<Vec<ProjectExecutionCommandRequest>>,
+    dependencies: Option<Vec<ProjectExecutionDependencyRequest>>,
     content_base64: String,
 }
 
@@ -70,12 +80,30 @@ struct ValidatedProjectCommand {
     command_args: Vec<String>,
 }
 
+#[derive(Clone, Deserialize)]
+struct RuntimeDependencyCatalogEntry {
+    name: String,
+    version: String,
+    source: String,
+    origin: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct RuntimeDependencyCatalog {
+    dependencies: Vec<RuntimeDependencyCatalogEntry>,
+}
+
+type ValidatedProjectDependency = RuntimeDependencyCatalogEntry;
+
 struct ValidatedProjectPackage {
     format: String,
     entry_name: String,
     command_args: Vec<String>,
     commands: Vec<ValidatedProjectCommand>,
     commands_explicit: bool,
+    dependencies: Vec<ValidatedProjectDependency>,
+    dependencies_explicit: bool,
     bytes: Vec<u8>,
     digest: String,
 }
@@ -857,6 +885,19 @@ fn canonical_json(value: &serde_json::Value) -> String {
     }
 }
 
+fn runtime_dependency_catalog() -> &'static [RuntimeDependencyCatalogEntry] {
+    static CATALOG: OnceLock<Vec<RuntimeDependencyCatalogEntry>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str::<RuntimeDependencyCatalog>(include_str!(
+            "../../../scripts/project-runtime-dependencies.json"
+        ))
+        .unwrap_or_else(|_| RuntimeDependencyCatalog {
+            dependencies: Vec::new(),
+        })
+        .dependencies
+    })
+}
+
 fn valid_project_path_component(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -996,6 +1037,46 @@ fn validate_project_package(
             "argumentos agregados do pipeline excedem o contrato tipado",
         ));
     }
+    let mut dependencies = Vec::new();
+    if let Some(requested_dependencies) = &package.dependencies {
+        if requested_dependencies.len() > 8 {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_dependencies",
+                "manifesto de dependências excede o contrato do runtime",
+            ));
+        }
+        if format != "node22_script" && !requested_dependencies.is_empty() {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_dependencies",
+                "manifesto de runtime fixado é válido somente para node22_script",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for requested in requested_dependencies {
+            let name = requested.name.trim();
+            let version = requested.version.trim();
+            let source = requested.source.trim();
+            if !seen.insert(name.to_string()) {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_execution_dependencies",
+                    "dependência de runtime duplicada",
+                ));
+            }
+            let Some(catalog_entry) = runtime_dependency_catalog().iter().find(|entry| {
+                entry.name == name && entry.version == version && entry.source == source
+            }) else {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_execution_dependencies",
+                    "dependência fora do catálogo fixado e autorizado do runtime",
+                ));
+            };
+            dependencies.push(catalog_entry.clone());
+        }
+    }
     let first_command = commands[0].clone();
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&package.content_base64)
     else {
@@ -1019,6 +1100,8 @@ fn validate_project_package(
         command_args: first_command.command_args,
         commands,
         commands_explicit: package.commands.is_some(),
+        dependencies,
+        dependencies_explicit: package.dependencies.is_some(),
         bytes,
         digest,
     }))
@@ -1086,6 +1169,7 @@ fn project_source_manifest(
     format: &str,
     package_digest: &str,
     commands: &[ValidatedProjectCommand],
+    dependencies: &[ValidatedProjectDependency],
 ) -> serde_json::Value {
     let runtime = if format == "node22_script" {
         serde_json::json!({
@@ -1113,6 +1197,14 @@ fn project_source_manifest(
             "shared_workdir": "/work",
             "entries": commands.iter().map(|command| command.entry_name.clone()).collect::<Vec<_>>(),
         },
+        "dependencies": dependencies.iter().map(|dependency| serde_json::json!({
+            "name": dependency.name,
+            "version": dependency.version,
+            "source": dependency.source,
+            "origin": dependency.origin,
+            "sha256": dependency.sha256,
+        })).collect::<Vec<_>>(),
+        "dependency_manifest_schema": "fio-project-runtime-dependencies-v1",
         "authorization": "tool_policy_grant_and_cost_reservation",
         "network": "default_deny",
         "rootfs_digest_verified_at_execution": true,
@@ -1125,6 +1217,7 @@ fn request_hash_inner(
     arguments: &serde_json::Value,
     package: Option<&ValidatedProjectPackage>,
     include_commands: bool,
+    include_dependencies: bool,
 ) -> Vec<u8> {
     let canonical = canonical_json(&serde_json::json!({
         "tool_key": request.tool_key,
@@ -1151,6 +1244,19 @@ fn request_hash_inner(
                     }))
                     .collect::<Vec<_>>());
             }
+            if include_dependencies {
+                value["dependencies"] = serde_json::json!(package
+                    .dependencies
+                    .iter()
+                    .map(|dependency| serde_json::json!({
+                        "name": dependency.name,
+                        "version": dependency.version,
+                        "source": dependency.source,
+                        "origin": dependency.origin,
+                        "sha256": dependency.sha256,
+                    }))
+                    .collect::<Vec<_>>());
+            }
             value
         }),
         "delay_seconds": request.delay_seconds.unwrap_or(0).clamp(0, 300),
@@ -1164,16 +1270,38 @@ fn request_hash(
     arguments: &serde_json::Value,
     package: Option<&ValidatedProjectPackage>,
 ) -> Vec<u8> {
-    request_hash_inner(request, client_key, arguments, package, true)
+    request_hash_inner(request, client_key, arguments, package, true, true)
 }
 
-fn legacy_request_hash(
+fn compatible_request_hashes(
     request: &ExecuteToolRequest,
     client_key: &str,
     arguments: &serde_json::Value,
-    package: Option<&ValidatedProjectPackage>,
-) -> Vec<u8> {
-    request_hash_inner(request, client_key, arguments, package, false)
+    package: &ValidatedProjectPackage,
+) -> Vec<Vec<u8>> {
+    if package.dependencies_explicit {
+        return Vec::new();
+    }
+    let mut hashes = Vec::new();
+    if !package.commands_explicit {
+        hashes.push(request_hash_inner(
+            request,
+            client_key,
+            arguments,
+            Some(package),
+            false,
+            false,
+        ));
+    }
+    hashes.push(request_hash_inner(
+        request,
+        client_key,
+        arguments,
+        Some(package),
+        true,
+        false,
+    ));
+    hashes
 }
 
 pub async fn execute_tool(
@@ -1238,10 +1366,10 @@ pub async fn execute_tool(
             Err(response) => return response,
         };
     let hash = request_hash(&request, &client_key, &arguments, project_package.as_ref());
-    let legacy_hash = project_package
+    let compatible_hashes = project_package
         .as_ref()
-        .filter(|package| !package.commands_explicit)
-        .map(|package| legacy_request_hash(&request, &client_key, &arguments, Some(package)));
+        .map(|package| compatible_request_hashes(&request, &client_key, &arguments, package))
+        .unwrap_or_default();
     let mut context = ExecutionContext {
         tool_key: request.tool_key.clone(),
         project_id: request.project_id,
@@ -1303,7 +1431,7 @@ pub async fn execute_tool(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
             let existing_hash = existing.get::<Vec<u8>, _>("request_hash");
-            if existing_hash != hash && legacy_hash.as_ref() != Some(&existing_hash) {
+            if existing_hash != hash && !compatible_hashes.contains(&existing_hash) {
                 return error(
                     StatusCode::CONFLICT,
                     "idempotency_payload_mismatch",
@@ -1327,8 +1455,8 @@ pub async fn execute_tool(
         let inserted_package = sqlx::query(
             "INSERT INTO project_execution_packages (
                workspace_id, execution_id, package_format, entry_name, command_args,
-               commands, package, package_digest, source_manifest
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+               commands, dependencies, package, package_digest, source_manifest
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         )
         .bind(auth.workspace_id)
         .bind(execution_id)
@@ -1345,12 +1473,26 @@ pub async fn execute_tool(
                 }))
                 .collect::<Vec<_>>()
         ))
+        .bind(serde_json::json!(
+            package
+                .dependencies
+                .iter()
+                .map(|dependency| serde_json::json!({
+                    "name": dependency.name,
+                    "version": dependency.version,
+                    "source": dependency.source,
+                    "origin": dependency.origin,
+                    "sha256": dependency.sha256,
+                }))
+                .collect::<Vec<_>>()
+        ))
         .bind(&package.bytes)
         .bind(&package.digest)
         .bind(project_source_manifest(
             &package.format,
             &package.digest,
             &package.commands,
+            &package.dependencies,
         ))
         .execute(&mut *tx)
         .await;

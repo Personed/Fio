@@ -1,0 +1,7 @@
+{
+  "detail": "dependência de runtime divergente na rootfs: node esperado 22.12.0 encontrado 0.0.0-divergente",
+  "error_kind": "invalid_execution_contract",
+  "execution_id": "efa3410d-a89b-4f81-86c7-5c659a13a286",
+  "outcome": "failed_before_effect",
+  "processed": true
+}

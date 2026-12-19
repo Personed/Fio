@@ -33,6 +33,7 @@ mod model_invocations;
 mod plans;
 mod preview_access;
 mod project_facts;
+mod retention;
 mod send_decisions;
 mod subscriptions;
 mod tool_policies;

@@ -3,6 +3,7 @@
   "browser": "chromium-real",
   "account": {
     "closed_copy_visible": true,
+    "retention_policy_visible": true,
     "checkout_blocked_before_consent": true,
     "consent_keyboard_confirmed": true,
     "checkout_created_after_consent": true,

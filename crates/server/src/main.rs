@@ -19,6 +19,7 @@ mod agent_routines;
 mod auth;
 mod billing_reconciliation;
 mod clients;
+mod commercial_clock;
 mod conversation;
 mod costs;
 mod decision_requests;
@@ -323,6 +324,16 @@ async fn openapi() -> Json<serde_json::Value> {
                     "responses": { "200": { "description": "Assinatura e catálogo" }, "401": { "description": "Sessão inválida" } }
                 }
             },
+            "/v1/account/commercial-test-clock": {
+                "get": {
+                    "summary": "Consulta a data comercial efetiva e o override de teste do espaço",
+                    "responses": { "200": { "description": "Relógio comercial de teste" }, "401": { "description": "Sessão inválida" }, "404": { "description": "Fora do modo de teste" } }
+                },
+                "post": {
+                    "summary": "Avança a data comercial de teste do espaço de forma idempotente e auditada, sem retroceder",
+                    "responses": { "201": { "description": "Relógio avançado" }, "200": { "description": "Repetição reconciliada" }, "409": { "description": "Conflito ou retrocesso" } }
+                }
+            },
             "/v1/account/billing-customer": {
                 "post": {
                     "summary": "Associa cliente de cobrança de teste ao espaço com unicidade e sem cartão",
@@ -595,6 +606,11 @@ fn app(state: AppState) -> Router {
         .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
         .route("/v1/account/plan", get(subscriptions::account_plan))
+        .route(
+            "/v1/account/commercial-test-clock",
+            get(commercial_clock::commercial_test_clock)
+                .post(commercial_clock::advance_commercial_test_clock),
+        )
         .route(
             "/v1/account/billing-reconciliation",
             get(billing_reconciliation::billing_reconciliation),

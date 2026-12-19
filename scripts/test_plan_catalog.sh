@@ -132,6 +132,26 @@ def workspace_sql(command,**kwargs):
 def workspace_query(command,**kwargs):
     return sql(f"SELECT set_config('app.workspace_id', '{workspace}', false), set_config('app.user_id', '{user}', false); {command}",**kwargs)
 
+def request_as(session,csrf_token,path,payload):
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('POST',path,body=json.dumps(payload),headers={'content-type':'application/json','cookie':f'fio_session={session}; fio_csrf={csrf_token}','x-fio-csrf':csrf_token})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
+
+def post_commercial_clock(session,csrf_token,payload):
+    return request_as(session,csrf_token,'/v1/account/commercial-test-clock',payload)
+
+def advance_commercial_clock(session,csrf_token,key,commercial_date,reason):
+    payload={'idempotency_key':key,'commercial_date':commercial_date,'reason':reason,'confirmed':True}
+    status,body=post_commercial_clock(session,csrf_token,payload)
+    assert status==201,(status,body)
+    assert body['effective_date']==commercial_date and body['idempotent_replay'] is False,body
+    status,repeat=post_commercial_clock(session,csrf_token,payload)
+    assert status==200 and repeat['event_id']==body['event_id'] and repeat['idempotent_replay'] is True,(status,repeat,body)
+    return body
+
 # Catálogo é legível antes de qualquer cobrança; não há rota para o cliente conceder plano a si mesmo.
 status,initial=req('GET','/v1/account/plan',csrf_token=False); need(status,200,'catálogo inicial')
 assert initial['current'] is None
@@ -588,6 +608,21 @@ assert effect_after_upgrade['subscription_status']=='active' and effect_after_up
 raw_effect_wrong_after_upgrade,effect_wrong_after_upgrade_signature=renewal_event('evt-renewal-mesmo-efeito-valor-divergente',provider_subscription_id,renewal_completed['period_start'],amount=2899)
 status,effect_wrong_after_upgrade=webhook_post(raw_effect_wrong_after_upgrade,effect_wrong_after_upgrade_signature)
 assert status==409 and effect_wrong_after_upgrade.get('error')=='renewal_amount_mismatch',(status,effect_wrong_after_upgrade)
+# O relógio formal coloca o espaço no meio do ciclo Pro vigente antes do downgrade com excedentes.
+upgrade_period_start=datetime.date.fromisoformat(upgrade_renewal['period_start'])
+upgrade_period_end=datetime.date.fromisoformat(upgrade_renewal['period_end'])
+checkout_midcycle_date=(upgrade_period_start+datetime.timedelta(days=(upgrade_period_end-upgrade_period_start).days//2)).isoformat()
+assert upgrade_period_start.isoformat()<checkout_midcycle_date<upgrade_period_end.isoformat(),(upgrade_renewal,checkout_midcycle_date)
+checkout_midcycle_clock=advance_commercial_clock(os.environ['CHECKOUT_SESSION'],os.environ['CHECKOUT_CSRF'],'clock-checkout-midcycle-downgrade',checkout_midcycle_date,'V16: mudança de plano no meio do ciclo com projetos excedentes')
+assert checkout_midcycle_clock['effective_date']==checkout_midcycle_date,checkout_midcycle_clock
+status,checkout_midcycle_account=checkout_req('GET','/v1/account/plan')
+assert status==200 and checkout_midcycle_account['current']['plan_key']=='pro' and checkout_midcycle_account['current']['period_start']==upgrade_renewal['period_start'],(status,checkout_midcycle_account.get('current'))
+assert checkout_midcycle_account['current']['access_state']=='active',checkout_midcycle_account['current']
+status,checkout_midcycle_portal=portal_public_get(checkout_portal_token)
+assert status==200,(status,checkout_midcycle_portal)
+checkout_midcycle_portal_period=next((row for row in checkout_midcycle_portal['periods'] if row['period_start']==upgrade_renewal['period_start']),None)
+assert checkout_midcycle_portal_period and checkout_midcycle_portal_period['scheduled'] is False,checkout_midcycle_portal
+
 # Downgrade com excedentes não escolhe nada automaticamente: exige seleção explícita e usa o teto futuro imediatamente.
 downgrade_fixture_sql=f"""INSERT INTO installations (workspace_id,id,provider,external_id,status,account_login,permissions,access_state,plan_state) VALUES ('{checkout_workspace}','11111111-1111-4111-8111-111111111111','github','inst-downgrade','active','octo-org','{{}}','active','included');
 INSERT INTO projects (workspace_id,id,installation_id,external_id,name,default_branch,sync_state,status,plan_state) VALUES
@@ -1091,7 +1126,7 @@ assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
 assert unprocessed_event_count=='21',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
-assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
+assert status==200 and account_completed['current']['plan_key']=='pro' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
 assert account_completed['latest_plan_change']['id']==upgrade_change['id'] and account_completed['latest_plan_change']['status']=='applied',account_completed.get('latest_plan_change')
 status,checkout_after_active=checkout_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-pos-ativo','plan_key':'pro'})
@@ -1194,13 +1229,6 @@ assert direct_invite.returncode!=0 and 'permission denied' in direct_invite.stde
 # O mesmo convite disputado simultaneamente por dois espaços é consumido uma única vez.
 race_token='f'*64
 insert_invite('abababab-abab-abab-abab-ababababab04',race_token,'disputa',"CAST(EXTRACT(EPOCH FROM now() + interval '1 day') AS bigint)")
-def request_as(session,csrf_token,path,payload):
-    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
-    local.request('POST',path,body=json.dumps(payload),headers={'content-type':'application/json','cookie':f'fio_session={session}; fio_csrf={csrf_token}','x-fio-csrf':csrf_token})
-    response=local.getresponse(); data=response.read().decode(); local.close()
-    try: parsed=json.loads(data) if data else {}
-    except json.JSONDecodeError: parsed={'raw':data}
-    return response.status,parsed
 race_credentials=[('a',os.environ['RACE_A_SESSION'],os.environ['RACE_A_CSRF']),('b',os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'])]
 def compete_invite(item):
     label,session,csrf_token=item
@@ -1304,8 +1332,43 @@ assert status==201 and expired_conversion_checkout['trial_conversion']['trial_pe
 expired_access_goal='cbcbcbcb-cbcb-cbcb-cbcb-cbcbcbcbcb03'
 expired_goal_insert=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"INSERT INTO goals (workspace_id,id,title,state,version,priority,budget_amount,budget_currency) VALUES ('{expired_conversion_workspace}','{expired_access_goal}','trabalho existente ao fim da avaliação','ready',1,100,10,'USD'); INSERT INTO goal_revisions (workspace_id,goal_id,revision,title) VALUES ('{expired_conversion_workspace}','{expired_access_goal}',1,'trabalho existente ao fim da avaliação')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert expired_goal_insert.returncode==0,expired_goal_insert.stderr
-expire_trial_time=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE usage_periods SET period_start=CURRENT_DATE - 7, period_end=CURRENT_DATE WHERE workspace_id='{expired_conversion_workspace}' AND provider_subscription_id='{expired_trial_provider_id}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-assert expire_trial_time.returncode==0,expire_trial_time.stderr
+# O tempo comercial avança pelo relógio formal do espaço, sem reescrever o período trial confirmado.
+expired_clock_date=(datetime.date.fromisoformat(expired_trial_original_end)+datetime.timedelta(days=1)).isoformat()
+expired_clock_payload={'idempotency_key':'clock-expired-trial-end','commercial_date':expired_clock_date,'reason':'V16: avaliação expira antes da confirmação','confirmed':True}
+def compete_expired_clock(_):
+    return post_commercial_clock(loser_session,loser_csrf,expired_clock_payload)
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    expired_clock_race=list(pool.map(compete_expired_clock,range(2)))
+assert sorted(item[0] for item in expired_clock_race)==[200,201],expired_clock_race
+expired_clock_created_pair=next(item for item in expired_clock_race if item[0]==201)
+expired_clock_replay_pair=next(item for item in expired_clock_race if item[0]==200)
+status,expired_clock=expired_clock_created_pair
+status,expired_clock_race_replay=expired_clock_replay_pair
+assert expired_clock['effective_date']==expired_clock_date and expired_clock['idempotent_replay'] is False,expired_clock
+assert expired_clock_race_replay['event_id']==expired_clock['event_id'] and expired_clock_race_replay['idempotent_replay'] is True,expired_clock_race_replay
+status,expired_clock_repeat=post_commercial_clock(loser_session,loser_csrf,expired_clock_payload)
+assert status==200 and expired_clock_repeat['event_id']==expired_clock['event_id'] and expired_clock_repeat['idempotent_replay'] is True,(status,expired_clock_repeat)
+status,expired_clock_state=request_as_get(loser_session,loser_csrf,'/v1/account/commercial-test-clock')
+assert status==200 and expired_clock_state['effective_date']==expired_clock_date and expired_clock_state['override']['commercial_date']==expired_clock_date,(status,expired_clock_state)
+clock_no_csrf_conn=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+clock_no_csrf_payload=dict(expired_clock_payload); clock_no_csrf_payload['idempotency_key']='clock-expired-trial-sem-csrf'
+clock_no_csrf_conn.request('POST','/v1/account/commercial-test-clock',body=json.dumps(clock_no_csrf_payload),headers={'content-type':'application/json','cookie':f'fio_session={loser_session}; fio_csrf={loser_csrf}'})
+clock_no_csrf_response=clock_no_csrf_conn.getresponse(); clock_no_csrf_response.read(); clock_no_csrf_conn.close()
+assert clock_no_csrf_response.status==403,clock_no_csrf_response.status
+expired_clock_backwards_payload={'idempotency_key':'clock-expired-trial-retrocesso','commercial_date':expired_trial_original_end,'reason':'tentativa inválida de retrocesso','confirmed':True}
+status,expired_clock_backwards=post_commercial_clock(loser_session,loser_csrf,expired_clock_backwards_payload)
+assert status==409 and expired_clock_backwards.get('error')=='commercial_test_clock_regression',(status,expired_clock_backwards)
+expired_clock_conflict_payload=dict(expired_clock_payload); expired_clock_conflict_payload['reason']='motivo divergente'
+status,expired_clock_conflict=post_commercial_clock(loser_session,loser_csrf,expired_clock_conflict_payload)
+assert status==409 and expired_clock_conflict.get('error')=='commercial_test_clock_idempotency_conflict',(status,expired_clock_conflict)
+expired_clock_cross=sql(f"SELECT set_config('app.workspace_id', '{workspace}', false), set_config('app.user_id', '{user}', false); SELECT count(*) FROM commercial_test_clock_events WHERE workspace_id='{expired_conversion_workspace}'")
+assert expired_clock_cross.stdout.strip().splitlines()[-1]=='0',expired_clock_cross.stdout
+expired_clock_update=sql(f"SELECT set_config('app.workspace_id', '{expired_conversion_workspace}', false); UPDATE commercial_test_clock_events SET reason='alterado' WHERE workspace_id='{expired_conversion_workspace}'",check=False)
+assert expired_clock_update.returncode!=0 and 'imut' in expired_clock_update.stderr,expired_clock_update.stderr
+expired_clock_override_update=sql(f"SELECT set_config('app.workspace_id', '{expired_conversion_workspace}', false); UPDATE commercial_test_clock_overrides SET commercial_date=commercial_date + 1 WHERE workspace_id='{expired_conversion_workspace}'",check=False)
+assert expired_clock_override_update.returncode!=0 and 'evento auditado' in expired_clock_override_update.stderr,expired_clock_override_update.stderr
+expired_clock_events_count=sql(f"SELECT set_config('app.workspace_id', '{expired_conversion_workspace}', false); SELECT count(*) FROM commercial_test_clock_events WHERE workspace_id='{expired_conversion_workspace}'")
+assert expired_clock_events_count.stdout.strip().splitlines()[-1]=='1',expired_clock_events_count.stdout
 expired_reserve_payload={'operation_kind':'microvm','operation_key':'expired-trial-microvm','worst_case_amount':1,'currency':'USD','reason':'tentativa após fim da vigência'}
 status,expired_trial_reserve=request_as(loser_session,loser_csrf,f'/v1/goals/{expired_access_goal}/cost-reservations',expired_reserve_payload)
 assert status==403 and expired_trial_reserve.get('error')=='plan_not_entitled',(status,expired_trial_reserve)
@@ -1314,17 +1377,36 @@ assert expired_reserve_count.returncode==0 and expired_reserve_count.stdout.stri
 raw_expired_conversion,expired_conversion_signature=checkout_event('evt-trial-conversion-expirada',expired_conversion_checkout['provider_session_id'],amount=9900)
 status,expired_conversion_completed=webhook_post(raw_expired_conversion,expired_conversion_signature)
 assert status==200 and expired_conversion_completed['trial_conversion'] is True,(status,expired_conversion_completed)
-current_date_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c','SELECT CURRENT_DATE::text'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-assert current_date_result.returncode==0,current_date_result.stderr
-current_date=current_date_result.stdout.strip()
-assert expired_conversion_completed['paid_period_start']==current_date and expired_conversion_completed['paid_period_start']!=expired_trial_original_end,expired_conversion_completed
+commercial_current_date=expired_clock_date
+assert expired_conversion_completed['paid_period_start']==commercial_current_date and expired_conversion_completed['paid_period_start']!=expired_trial_original_end,expired_conversion_completed
 expired_conversion_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{expired_conversion_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert expired_conversion_rows.returncode==0,expired_conversion_rows.stderr
 expired_conversion_lines=expired_conversion_rows.stdout.strip().splitlines()
-assert len(expired_conversion_lines)==2 and expired_conversion_lines[0].startswith('trial:trialing:') and expired_conversion_lines[1].startswith('pro:active:'+current_date+':'),expired_conversion_rows.stdout
-assert expired_conversion_lines[0].rsplit(':',1)[1]==current_date,expired_conversion_rows.stdout
+assert len(expired_conversion_lines)==2 and expired_conversion_lines[0].startswith('trial:trialing:') and expired_conversion_lines[1].startswith('pro:active:'+commercial_current_date+':'),expired_conversion_rows.stdout
+assert expired_conversion_lines[0].rsplit(':',1)[1]==expired_trial_original_end,expired_conversion_rows.stdout
 status,expired_trial_reserve_after_payment=request_as(loser_session,loser_csrf,f'/v1/goals/{expired_access_goal}/cost-reservations',expired_reserve_payload)
 assert status==201 and expired_trial_reserve_after_payment['state']=='reserved',(status,expired_trial_reserve_after_payment)
+
+# Falha de renovação no fim do ciclo com relógio formal: a vigência expira, a renovação contígua recupera e o acesso volta sem duplicar franquia.
+expired_paid_period_end_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT period_end::text FROM usage_periods WHERE workspace_id='{expired_conversion_workspace}' AND provider_subscription_id='{expired_conversion_completed['provider_subscription_id']}' AND plan_key='pro'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expired_paid_period_end_result.returncode==0 and expired_paid_period_end_result.stdout.strip(),expired_paid_period_end_result.stderr
+expired_paid_period_end=expired_paid_period_end_result.stdout.strip()
+expired_clock_paid_end=advance_commercial_clock(loser_session,loser_csrf,'clock-expired-paid-period-end',expired_paid_period_end,'V16: chegar ao fim do ciclo pago antes da renovação')
+assert expired_clock_paid_end['previous_effective_date']==commercial_current_date,expired_clock_paid_end
+expired_end_reserve_payload={'operation_kind':'microvm','operation_key':'expired-paid-microvm-before-renewal','worst_case_amount':1,'currency':'USD','reason':'tentativa no fim do período pago'}
+status,expired_paid_end_reserve=request_as(loser_session,loser_csrf,f'/v1/goals/{expired_access_goal}/cost-reservations',expired_end_reserve_payload)
+assert status==403 and expired_paid_end_reserve.get('error')=='plan_not_entitled',(status,expired_paid_end_reserve)
+raw_expired_paid_failure,expired_paid_failure_signature=payment_failure_event('evt-clock-payment-failure-expired-conversion',expired_conversion_completed['provider_subscription_id'],expired_paid_period_end,amount=9900)
+status,expired_paid_failure=webhook_post(raw_expired_paid_failure,expired_paid_failure_signature)
+assert status==200 and expired_paid_failure['subscription_status']=='past_due',(status,expired_paid_failure)
+raw_expired_paid_recovery,expired_paid_recovery_signature=renewal_event('evt-clock-renewal-recovery-expired-conversion',expired_conversion_completed['provider_subscription_id'],expired_paid_period_end,amount=9900)
+status,expired_paid_recovery=webhook_post(raw_expired_paid_recovery,expired_paid_recovery_signature)
+assert status==200 and expired_paid_recovery['subscription_status']=='active',(status,expired_paid_recovery)
+expired_recovery_reserve_payload={'operation_kind':'microvm','operation_key':'expired-paid-microvm-after-recovery','worst_case_amount':1,'currency':'USD','reason':'execução após recuperação da renovação'}
+status,expired_recovery_reserve=request_as(loser_session,loser_csrf,f'/v1/goals/{expired_access_goal}/cost-reservations',expired_recovery_reserve_payload)
+assert status==201 and expired_recovery_reserve['state']=='reserved',(status,expired_recovery_reserve)
+expired_recovery_periods=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods WHERE workspace_id='{expired_conversion_workspace}' AND provider_subscription_id='{expired_conversion_completed['provider_subscription_id']}' AND plan_key='pro'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expired_recovery_periods.returncode==0 and expired_recovery_periods.stdout.strip()=='2',expired_recovery_periods.stdout
 
 # Parâmetros do cliente tentando escolher Pro são ignorados; o contrato trial aplicado permanece.
 status,first=req('POST',path,first_payload); need(status,201,'primeira inferência trial')
@@ -1593,9 +1675,11 @@ assert status==200 and race_b_recovery['subscription_status']=='active',(status,
 # Com a data efetiva já atingida, a reversão é recusada sem reabrir a assinatura.
 status,race_b_expired_cancel=request_as(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'],'/v1/account/billing-subscription/cancel',{})
 assert status==200 and race_b_expired_cancel['status']=='cancelled',(status,race_b_expired_cancel)
-commercial_today=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c','SELECT CURRENT_DATE'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True).stdout.strip()
-expire_race_b_cancellation=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE billing_subscriptions SET cancel_effective_date=CURRENT_DATE WHERE workspace_id='{race_b_workspace}'; UPDATE billing_subscription_cancellation_events SET effective_date=CURRENT_DATE WHERE workspace_id='{race_b_workspace}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-assert expire_race_b_cancellation.returncode==0,expire_race_b_cancellation.stderr
+assert race_b_expired_cancel['cancellation_reversal_available'] is True,race_b_expired_cancel
+race_b_cancel_effective=race_b_expired_cancel.get('cancel_effective_date')
+assert race_b_cancel_effective,race_b_expired_cancel
+race_b_clock=advance_commercial_clock(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'],'clock-race-b-cancellation-effective',race_b_cancel_effective,'F34/V16: atingir a data efetiva do cancelamento antes de testar reversão')
+assert race_b_clock['effective_date']==race_b_cancel_effective,race_b_clock
 status,race_b_expired_reverse=request_as(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'],'/v1/account/billing-subscription/reverse-cancellation',{})
 assert status==409 and race_b_expired_reverse.get('error')=='cancellation_reversal_expired',(status,race_b_expired_reverse)
 race_b_expired_status=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM billing_subscriptions WHERE workspace_id='{race_b_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -1738,6 +1822,33 @@ print(json.dumps({
  'trial_conversion_future_initial':conversion_future['period_kind']=='initial' and conversion_future['scheduled'] is True,
  'trial_conversion_cost_projection_current_trial':conversion_goal_costs['period']['start']==trial_period_start,
  'trial_conversion_after_trial_expiry_start':expired_conversion_completed['paid_period_start'],
+ 'commercial_clock_midcycle_effective_date':checkout_midcycle_clock['effective_date'],
+ 'commercial_clock_midcycle_current_plan':checkout_midcycle_account['current']['plan_key'],
+ 'commercial_clock_midcycle_current_period_start':checkout_midcycle_account['current']['period_start'],
+ 'commercial_clock_midcycle_portal_period_unscheduled':checkout_midcycle_portal_period['scheduled'] is False,
+ 'commercial_clock_midcycle_requires_selection_error':downgrade_needs_selection.get('error'),
+ 'commercial_clock_midcycle_requires_selection_counts':[downgrade_needs_selection.get('included_projects'),downgrade_needs_selection.get('target_active_projects')],
+ 'commercial_clock_midcycle_future_cap_error':future_cap_include.get('error'),
+ 'commercial_clock_expired_trial_effective_date':expired_clock['effective_date'],
+ 'commercial_clock_initial_race_statuses':sorted(item[0] for item in expired_clock_race),
+ 'commercial_clock_exact_replay':expired_clock_repeat['idempotent_replay'] is True,
+ 'commercial_clock_csrf_status':clock_no_csrf_response.status,
+ 'commercial_clock_regression_error':expired_clock_backwards.get('error'),
+ 'commercial_clock_idempotency_conflict_error':expired_clock_conflict.get('error'),
+ 'commercial_clock_cross_workspace_hidden':expired_clock_cross.stdout.strip().splitlines()[-1]=='0',
+ 'commercial_clock_events_immutable':expired_clock_update.returncode!=0,
+ 'commercial_clock_override_requires_event':expired_clock_override_update.returncode!=0,
+ 'commercial_clock_events_count_before_later_advances':expired_clock_events_count.stdout.strip().splitlines()[-1],
+ 'commercial_clock_trial_period_history_preserved':expired_conversion_lines[0].rsplit(':',1)[1]==expired_trial_original_end,
+ 'commercial_clock_paid_end_effective_date':expired_clock_paid_end['effective_date'],
+ 'commercial_clock_expired_paid_reserve_error':expired_paid_end_reserve.get('error'),
+ 'commercial_clock_payment_failure_status':expired_paid_failure['subscription_status'],
+ 'commercial_clock_payment_recovery_status':expired_paid_recovery['subscription_status'],
+ 'commercial_clock_recovery_reservation_state':expired_recovery_reserve['state'],
+ 'commercial_clock_recovery_period_count':expired_recovery_periods.stdout.strip(),
+ 'commercial_clock_cancellation_available_before_clock':race_b_expired_cancel['cancellation_reversal_available'],
+ 'commercial_clock_cancellation_effective_date':race_b_clock['effective_date'],
+ 'commercial_clock_expired_reversal_error':race_b_expired_reverse.get('error'),
  'trial_conversion_after_trial_expiry_differs_from_copy':expired_conversion_completed['paid_period_start']!=expired_trial_original_end,
  'trial_conversion_after_trial_expiry_periods':expired_conversion_lines,
  'usage_estimate_solo_average':solo_usage_estimate['included_minute_average_price']['amount_decimal'],
@@ -1877,6 +1988,21 @@ out={
   'checks':{key:src[key] for key in keys},
 }
 with open('docs/evidence/f34/contractual-retention-backend.json','w') as target:
+    json.dump(out,target,indent=2,ensure_ascii=False)
+    target.write('\n')
+PYEXTRACT
+
+python3 - <<'PYEXTRACT'
+import json
+src=json.load(open('/tmp/fio-plan-catalog-result.json'))
+keys=[key for key in src if key.startswith('commercial_clock_')]
+out={
+  'schema':'f34-commercial-test-clock-backend-v1',
+  'source':'scripts/test_plan_catalog.sh',
+  'database':'postgresql-real',
+  'checks':{key:src[key] for key in keys},
+}
+with open('docs/evidence/f34/commercial-test-clock-backend.json','w') as target:
     json.dump(out,target,indent=2,ensure_ascii=False)
     target.write('\n')
 PYEXTRACT

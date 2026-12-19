@@ -49,8 +49,8 @@ pub async fn current_plan_access(
          JOIN plan_catalog_versions catalog
            ON catalog.plan_key = up.plan_key AND catalog.version = up.catalog_version
          WHERE up.workspace_id = $1
-           AND up.period_start <= CURRENT_DATE
-           AND up.period_end > CURRENT_DATE
+           AND up.period_start <= fio_commercial_date()
+           AND up.period_end > fio_commercial_date()
            AND up.access_state <> 'cancelled'
            AND NOT fio_billing_closure_active(up.workspace_id, up.provider_subscription_id)
          ORDER BY up.period_start DESC

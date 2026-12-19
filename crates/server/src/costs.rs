@@ -82,8 +82,8 @@ pub(crate) async fn lock_current_period(
         "SELECT period_start, limit_amount, currency, provider_subscription_id
          FROM usage_periods
          WHERE workspace_id = $1
-           AND period_start <= CURRENT_DATE
-           AND period_end > CURRENT_DATE
+           AND period_start <= fio_commercial_date()
+           AND period_end > fio_commercial_date()
            AND access_state <> 'cancelled'
            AND NOT fio_billing_closure_active(workspace_id, provider_subscription_id)
          ORDER BY period_start DESC
@@ -960,11 +960,19 @@ pub async fn goal_costs(
     let Ok(Some(goal)) = goal else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let commercial_today =
+        match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT fio_commercial_date()")
+            .fetch_one(&mut *tx)
+            .await
+        {
+            Ok(value) => value,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
     let period = sqlx::query(
         "SELECT period_start, limit_amount, currency, provider_subscription_id FROM usage_periods
          WHERE workspace_id = $1
-           AND period_start <= CURRENT_DATE
-           AND period_end > CURRENT_DATE
+           AND period_start <= fio_commercial_date()
+           AND period_end > fio_commercial_date()
            AND access_state <> 'cancelled'
          ORDER BY period_start DESC, contracted_at DESC
          LIMIT 1",
@@ -987,7 +995,7 @@ pub async fn goal_costs(
         })
         .unwrap_or_else(|| {
             (
-                chrono::Utc::now().date_naive().with_day(1).unwrap(),
+                commercial_today.with_day(1).unwrap(),
                 state.default_workspace_cost_limit,
                 "USD".to_string(),
                 String::new(),

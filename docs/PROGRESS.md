@@ -218,7 +218,7 @@ Implementado: demonstração sintética V29 em microVM Firecracker/KVM de projet
 
 Evidência: `./scripts/test_kvm_project.sh`, `just check`, `just test` e `just e2e` passaram na árvore `e449883` em KVM real. A matriz completa passou com `v29_exit=51`, 12 artefatos, boot/configuração de 54 ms, total de 9.012 ms, recibo de destruição, runtime Node/browser, reset de workdisk, concorrência agente/projeto, limites, órfão reconciliado, adulteração rejeitada e recusa sem fallback. Evidência sanitizada em `docs/evidence/f55-v29/`, com manifestos base/candidata, quatro critérios, testes negativos, dois vídeos WebM válidos, oito screenshots e `v29-run.json`.
 
-Limitações: aplicativo e servidor são sintéticos; a rede offline usa rotas Playwright `fulfill/abort`, não TCP externo nem backend real; não há importação de repositório, código real de cliente, persistência automática em F26 nem manifestos ligados a objetivos/fila. A issue #56 deve permanecer aberta.
+Pendente fora do escopo de fechamento de #56: executar repositório real de cliente, usar backend TCP real e automatizar ingestão contínua de artefatos por toda execução Firecracker. A demonstração exigida pela issue é intencionalmente sintética e sem dados TALOS; persistência manual/verificada em F26 foi comprovada no PR #97.
 
 ### F26/V29 · [#27](https://github.com/Personed/Fio/issues/27) · PR [#97](https://github.com/Personed/Fio/pull/97)
 
@@ -226,7 +226,9 @@ Implementado: validação real de importação dos artefatos F55/V29 para F26 em
 
 Evidência: `./scripts/test_evidence_v29_import.sh`, `./scripts/test_evidence_storage.sh`, `just check`, `just test` e `just e2e` passaram na árvore `ae6e1a6`. Não houve nova execução KVM porque o PR usa os artefatos já gerados em microVM no PR #96 e altera somente persistência/apresentação de evidências.
 
-Limitações: importação ainda manual/API controlada, sem chamada automática do executor; não há superseding, backend externo replicado, restauração/backup de mídia, projeção de cliente nem sanitização binária. As issues #27 e #56 devem permanecer abertas.
+Limitações posteriores: importação ainda manual/API controlada, sem chamada automática do executor; não há superseding, backend externo replicado, restauração/backup de mídia, projeção de cliente nem sanitização binária automatizada. Esses pontos pertencem a integrações/operação seguintes e não são critérios ocultos de #27 ou #56.
+
+Atualização de encerramento de F55 em `42ccbc1`; CI verde (`verify` job 155680468113): auditoria confirmou que os critérios de #56 estão cobertos pela execução KVM do PR #96 combinada à persistência/verificação deste PR — versões fixadas, duas sessões, relógio/rede controlados, restauração, C1–C4, artefatos por critério, manifesto base/candidata, teste negativo, vídeos sintéticos, classificação de prova e recibo de destruição. `./scripts/test_evidence_v29_import.sh` foi reexecutado e passou; `just check` passou. O PR #97 agora usa `Closes #56`; a issue será fechada automaticamente quando a pilha for mergeada. F24/#25 permanece aberta para integração operacional de builds/testes, fila/custos e fontes autorizadas.
 
 Correção posterior de fila: o CI revelou uma corrida real em `claim_jobs`/`claim_outbox`; dois consumidores podiam vencer a mesma linha quando a seleção `FOR UPDATE SKIP LOCKED` ficava obsoleta antes do UPDATE. Em `26d6904`, a reivindicação passou a revalidar estado, instante e expiração no próprio UPDATE, descartando linha obsoleta. `./scripts/test_db_isolation.sh`, `just check`, `just test` e `just e2e` passaram; o CI do PR #97 passou (`verify`, job 155025640231). A issue #5 recebeu comentário parcial e permanece aberta para integrações externas/handlers de negócio.
 

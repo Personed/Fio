@@ -436,6 +436,14 @@ def portal_public_cancel(token,extra=None):
     try: parsed=json.loads(data) if data else {}
     except json.JSONDecodeError: parsed={'raw':data}
     return response.status,parsed
+def portal_public_reverse(token,extra=None):
+    payload={'token':token,**(extra or {})}
+    local=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+    local.request('POST','/v1/billing-test-portal/reverse-cancellation',body=json.dumps(payload),headers={'content-type':'application/json'})
+    response=local.getresponse(); data=response.read().decode(); local.close()
+    try: parsed=json.loads(data) if data else {}
+    except json.JSONDecodeError: parsed={'raw':data}
+    return response.status,parsed
 status,invalid_portal=portal_public_get('pt_'+'0'*64)
 assert status==404,(status,invalid_portal)
 status,portal_read=portal_public_get(portal_token)
@@ -576,6 +584,34 @@ status,portal_cancel_repeat=portal_public_cancel(portal_token)
 assert status==200 and portal_cancel_repeat['idempotent_replay'] is True,(status,portal_cancel_repeat)
 status,portal_after_cancel=portal_public_get(portal_token)
 assert status==200 and portal_after_cancel['subscription']['status']=='cancelled' and portal_after_cancel['subscription']['cancel_effective_date'],(status,portal_after_cancel)
+portal_cancel_effective=portal_after_cancel['subscription']['cancel_effective_date']
+portal_event_counts_before=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscription_cancellation_events WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM billing_subscription_cancellation_reversals WHERE workspace_id='{portal_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_event_counts_before.returncode==0 and portal_event_counts_before.stdout.strip()=='1|0',portal_event_counts_before.stdout
+portal_reactivate_without_event=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{portal_workspace}', true), set_config('app.user_id', '{os.environ['PORTAL_USER']}', true); UPDATE billing_subscriptions SET status='active', cancel_requested_at=NULL, cancel_requested_by_user_id=NULL, cancellation_reason=NULL, cancel_effective_date=NULL WHERE workspace_id='{portal_workspace}'; COMMIT;",check=False)
+assert portal_reactivate_without_event.returncode!=0 and 'reversão de cancelamento exige evento auditado' in portal_reactivate_without_event.stderr,portal_reactivate_without_event.stderr
+status,portal_reverse=portal_public_reverse(portal_token)
+assert status==200 and portal_reverse['subscription_status']=='active' and portal_reverse['idempotent_replay'] is False,(status,portal_reverse)
+assert portal_reverse['reversed_cancel_effective_date']==portal_cancel_effective and portal_reverse['confirmation_source']=='test_local_control_plane',portal_reverse
+status,portal_reverse_repeat=portal_public_reverse(portal_token)
+assert status==200 and portal_reverse_repeat['idempotent_replay'] is True,(status,portal_reverse_repeat)
+portal_reversed_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status || ':' || (cancel_requested_at IS NULL)::text FROM billing_subscriptions WHERE workspace_id='{portal_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_reversed_row.returncode==0 and portal_reversed_row.stdout.strip()=='active:true',portal_reversed_row.stdout
+status,portal_after_reverse=portal_public_get(portal_token)
+assert status==200 and portal_after_reverse['latest_cancellation']['reversal']['confirmation_source']=='test_local_control_plane',(status,portal_after_reverse.get('latest_cancellation'))
+assert portal_after_reverse['latest_cancellation']['effective_date']==portal_cancel_effective,portal_after_reverse['latest_cancellation']
+portal_event_counts_after_reverse=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscription_cancellation_events WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM billing_subscription_cancellation_reversals WHERE workspace_id='{portal_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_event_counts_after_reverse.returncode==0 and portal_event_counts_after_reverse.stdout.strip()=='1|1',portal_event_counts_after_reverse.stdout
+status,portal_cancel_after_reversal=portal_public_cancel(portal_token)
+assert status==200 and portal_cancel_after_reversal['status']=='cancelled' and portal_cancel_after_reversal['idempotent_replay'] is False,(status,portal_cancel_after_reversal)
+assert portal_cancel_after_reversal['cancel_effective_date']==portal_cancel_effective,portal_cancel_after_reversal
+portal_event_counts_after_recancel=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscription_cancellation_events WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM billing_subscription_cancellation_reversals WHERE workspace_id='{portal_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_event_counts_after_recancel.returncode==0 and portal_event_counts_after_recancel.stdout.strip()=='2|1',portal_event_counts_after_recancel.stdout
+portal_event_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{portal_workspace}', true), set_config('app.user_id', '{os.environ['PORTAL_USER']}', true); UPDATE billing_subscription_cancellation_events SET reason='alterado' WHERE workspace_id='{portal_workspace}'; COMMIT;",check=False)
+assert portal_event_update.returncode!=0 and 'eventos de cancelamento e reversão são imutáveis' in portal_event_update.stderr,portal_event_update.stderr
+portal_reversal_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{portal_workspace}', true), set_config('app.user_id', '{os.environ['PORTAL_USER']}', true); UPDATE billing_subscription_cancellation_reversals SET reason='alterado' WHERE workspace_id='{portal_workspace}'; COMMIT;",check=False)
+assert portal_reversal_update.returncode!=0 and 'eventos de cancelamento e reversão são imutáveis' in portal_reversal_update.stderr,portal_reversal_update.stderr
+portal_event_cross=sql(f"SELECT set_config('app.workspace_id', '{checkout_workspace}', false), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', false); SELECT count(*) FROM billing_subscription_cancellation_events WHERE workspace_id='{portal_workspace}'")
+assert portal_event_cross.returncode==0 and portal_event_cross.stdout.strip().splitlines()[-1]=='0',portal_event_cross.stdout
 status,checkout_portal_after_cancel=portal_public_get(checkout_portal_token)
 assert status==200 and checkout_portal_after_cancel['subscription']['status']=='active',(status,checkout_portal_after_cancel)
 status,portal_revoke_created=portal_req('POST','/v1/account/billing-portal-session',{})
@@ -654,9 +690,37 @@ cancel_no_csrf.request('POST','/v1/account/billing-subscription/cancel',body='{}
 cancel_no_csrf_response=cancel_no_csrf.getresponse(); cancel_no_csrf_response.read(); cancel_no_csrf.close()
 assert cancel_no_csrf_response.status==403,cancel_no_csrf_response.status
 cancellation_audit_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscriptions SET cancellation_reason='alterado' WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
-assert cancellation_audit_update.returncode!=0 and 'imut' in cancellation_audit_update.stderr,cancellation_audit_update.stderr
-cancellation_reactivate=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscriptions SET status='active' WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
-assert cancellation_reactivate.returncode!=0 and 'não permitida' in cancellation_reactivate.stderr,cancellation_reactivate.stderr
+assert cancellation_audit_update.returncode!=0 and 'projeção de cancelamento' in cancellation_audit_update.stderr,cancellation_audit_update.stderr
+reverse_no_csrf=http.client.HTTPConnection('127.0.0.1:4116',timeout=10)
+reverse_no_csrf.request('POST','/v1/account/billing-subscription/reverse-cancellation',body='{}',headers={'content-type':'application/json','cookie':checkout_cookies})
+reverse_no_csrf_response=reverse_no_csrf.getresponse(); reverse_no_csrf_response.read(); reverse_no_csrf.close()
+assert reverse_no_csrf_response.status==403,reverse_no_csrf_response.status
+checkout_event_counts_before=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscription_cancellation_events WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM billing_subscription_cancellation_reversals WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert checkout_event_counts_before.returncode==0 and checkout_event_counts_before.stdout.strip()=='1|0',checkout_event_counts_before.stdout
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    reversal_race=list(pool.map(lambda _: checkout_req('POST','/v1/account/billing-subscription/reverse-cancellation'),range(2)))
+assert sorted(item[0] for item in reversal_race)==[200,200],reversal_race
+reversal_replays=sorted(item[1]['idempotent_replay'] for item in reversal_race)
+assert reversal_replays==[False,True],reversal_race
+cancellation_reversal=next(item[1] for item in reversal_race if item[1]['idempotent_replay'] is False)
+assert cancellation_reversal['subscription_status']=='active',cancellation_reversal
+assert cancellation_reversal['reversed_cancel_effective_date']==renewal_completed['period_end'],cancellation_reversal
+status,cancellation_reversal_repeat=checkout_req('POST','/v1/account/billing-subscription/reverse-cancellation')
+assert status==200 and cancellation_reversal_repeat['idempotent_replay'] is True,(status,cancellation_reversal_repeat)
+checkout_reversed_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status || ':' || (cancel_requested_at IS NULL)::text FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert checkout_reversed_row.returncode==0 and checkout_reversed_row.stdout.strip()=='active:true',checkout_reversed_row.stdout
+status,checkout_account_after_reverse=checkout_req('GET','/v1/account/plan')
+assert status==200 and checkout_account_after_reverse['latest_cancellation']['reversal']['confirmation_source']=='test_local_control_plane',(status,checkout_account_after_reverse.get('latest_cancellation'))
+assert checkout_account_after_reverse['latest_cancellation']['effective_date']==renewal_completed['period_end'],checkout_account_after_reverse['latest_cancellation']
+status,cancelled_after_reversal=checkout_req('POST','/v1/account/billing-subscription/cancel')
+assert status==200 and cancelled_after_reversal['status']=='cancelled' and cancelled_after_reversal['idempotent_replay'] is False,(status,cancelled_after_reversal)
+assert cancelled_after_reversal['cancel_effective_date']==renewal_completed['period_end'],cancelled_after_reversal
+checkout_event_counts_after_recancel=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscription_cancellation_events WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM billing_subscription_cancellation_reversals WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert checkout_event_counts_after_recancel.returncode==0 and checkout_event_counts_after_recancel.stdout.strip()=='2|1',checkout_event_counts_after_recancel.stdout
+plan_change_after_reversal=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM billing_subscription_plan_changes WHERE workspace_id='{checkout_workspace}' AND id='{downgrade_before_cancel['id']}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert plan_change_after_reversal.returncode==0 and plan_change_after_reversal.stdout.strip()=='cancelled',plan_change_after_reversal.stdout
+cancellation_reactivate=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscriptions SET status='active', cancel_requested_at=NULL, cancel_requested_by_user_id=NULL, cancellation_reason=NULL, cancel_effective_date=NULL WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert cancellation_reactivate.returncode!=0 and 'reversão de cancelamento exige evento auditado' in cancellation_reactivate.stderr,cancellation_reactivate.stderr
 raw_after_cancel,after_cancel_signature=renewal_event('evt-renewal-depois-cancelamento',provider_subscription_id,renewal_completed['period_end'])
 status,renewal_after_cancel=webhook_post(raw_after_cancel,after_cancel_signature)
 assert status==409 and renewal_after_cancel.get('error')=='subscription_not_active',(status,renewal_after_cancel)
@@ -696,6 +760,8 @@ status,payment_failure_after_closure=webhook_post(raw_failure_after_closure,fail
 assert status==409 and payment_failure_after_closure.get('error')=='subscription_not_recoverable',(status,payment_failure_after_closure)
 status,cancel_after_closure=checkout_req('POST','/v1/account/billing-subscription/cancel')
 assert status==409 and cancel_after_closure.get('error')=='subscription_closed',(status,cancel_after_closure)
+status,reverse_after_closure=checkout_req('POST','/v1/account/billing-subscription/reverse-cancellation')
+assert status==409 and reverse_after_closure.get('error')=='subscription_closed',(status,reverse_after_closure)
 closure_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscription_closures SET reason='alterado' WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
 assert closure_update.returncode!=0 and 'permission denied' in closure_update.stderr,closure_update.stderr
 closure_delete=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); DELETE FROM billing_subscription_closures WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
@@ -1009,7 +1075,7 @@ assert status==200 and conversion_account['current']['plan_key']=='trial' and co
 assert conversion_account['billing_subscription']['plan_key']=='solo' and conversion_account['billing_subscription']['status']=='active',conversion_account.get('billing_subscription')
 conversion_future=conversion_account['history'][0]
 assert conversion_future['plan_key']=='solo' and conversion_future['scheduled'] is True and conversion_future['period_kind']=='initial',conversion_future
-conversion_goal_insert=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{race_workspace}', true), set_config('app.user_id', '{user}', true); INSERT INTO goals (workspace_id,id,title,state,version,priority,budget_amount,budget_currency) VALUES ('{race_workspace}','cbcbcbcb-cbcb-cbcb-cbcb-cbcbcbcbcb02','Custo durante conversão','ready',1,100,10,'USD'); COMMIT;")
+conversion_goal_insert=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{race_workspace}', true), set_config('app.user_id', '{user}', true); INSERT INTO goals (workspace_id,id,title,state,version,priority,budget_amount,budget_currency) VALUES ('{race_workspace}','cbcbcbcb-cbcb-cbcb-cbcb-cbcbcbcbcb02','Custo durante conversão','ready',1,100,10,'USD'); INSERT INTO goal_revisions (workspace_id,goal_id,revision,title) VALUES ('{race_workspace}','cbcbcbcb-cbcb-cbcb-cbcb-cbcbcbcbcb02',1,'Custo durante conversão'); COMMIT;")
 assert conversion_goal_insert.returncode==0,conversion_goal_insert.stderr
 status,conversion_goal_costs=request_as_get(winner_session,winner_csrf,'/v1/goals/cbcbcbcb-cbcb-cbcb-cbcb-cbcbcbcbcb02/costs')
 trial_period_start=conversion_lines[0].split(':')[2]
@@ -1301,6 +1367,34 @@ assert lost_next_count.returncode==0 and lost_next_count.stdout.strip()=='1',los
 lost_commercial_after=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{lost_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{lost_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{lost_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert lost_commercial_after.returncode==0 and lost_commercial_after.stdout==lost_commercial_before.stdout,(lost_commercial_before.stdout,lost_commercial_after.stdout)
 
+# Recuperação de falha + reversão: cancelar uma assinatura em atraso e reverter antes do fim restaura past_due, não active.
+status,race_b_session_info=request_as_get(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'],'/v1/auth/session')
+assert status==200,(status,race_b_session_info)
+race_b_workspace=race_b_session_info['workspace_id']
+race_b_commercial=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT s.provider_subscription_id || '|' || s.amount_minor::text || '|' || max(up.period_end)::text FROM billing_subscriptions s JOIN usage_periods up ON up.workspace_id=s.workspace_id AND up.provider_subscription_id=s.provider_subscription_id WHERE s.workspace_id='{race_b_workspace}' GROUP BY s.workspace_id,s.id,s.provider_subscription_id,s.amount_minor ORDER BY s.created_at DESC LIMIT 1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert race_b_commercial.returncode==0 and race_b_commercial.stdout.strip().count('|')==2,race_b_commercial.stdout
+race_b_provider_id,race_b_amount,race_b_period_end=race_b_commercial.stdout.strip().split('|')
+raw_race_b_failure,race_b_failure_signature=payment_failure_event('evt-payment-failure-reversal-race-b',race_b_provider_id,race_b_period_end,amount=int(race_b_amount))
+status,race_b_payment_failure=webhook_post(raw_race_b_failure,race_b_failure_signature)
+assert status==200 and race_b_payment_failure['subscription_status']=='past_due',(status,race_b_payment_failure)
+status,race_b_cancel=request_as(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'],'/v1/account/billing-subscription/cancel',{})
+assert status==200 and race_b_cancel['status']=='cancelled',(status,race_b_cancel)
+status,race_b_reverse=request_as(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'],'/v1/account/billing-subscription/reverse-cancellation',{})
+assert status==200 and race_b_reverse['subscription_status']=='past_due',(status,race_b_reverse)
+raw_race_b_recovery,race_b_recovery_signature=renewal_event('evt-renewal-reversal-race-b',race_b_provider_id,race_b_period_end,amount=int(race_b_amount))
+status,race_b_recovery=webhook_post(raw_race_b_recovery,race_b_recovery_signature)
+assert status==200 and race_b_recovery['subscription_status']=='active',(status,race_b_recovery)
+# Com a data efetiva já atingida, a reversão é recusada sem reabrir a assinatura.
+status,race_b_expired_cancel=request_as(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'],'/v1/account/billing-subscription/cancel',{})
+assert status==200 and race_b_expired_cancel['status']=='cancelled',(status,race_b_expired_cancel)
+commercial_today=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c','SELECT CURRENT_DATE'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True).stdout.strip()
+expire_race_b_cancellation=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE billing_subscriptions SET cancel_effective_date=CURRENT_DATE WHERE workspace_id='{race_b_workspace}'; UPDATE billing_subscription_cancellation_events SET effective_date=CURRENT_DATE WHERE workspace_id='{race_b_workspace}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expire_race_b_cancellation.returncode==0,expire_race_b_cancellation.stderr
+status,race_b_expired_reverse=request_as(os.environ['RACE_B_SESSION'],os.environ['RACE_B_CSRF'],'/v1/account/billing-subscription/reverse-cancellation',{})
+assert status==409 and race_b_expired_reverse.get('error')=='cancellation_reversal_expired',(status,race_b_expired_reverse)
+race_b_expired_status=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM billing_subscriptions WHERE workspace_id='{race_b_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert race_b_expired_status.returncode==0 and race_b_expired_status.stdout.strip()=='cancelled',race_b_expired_status.stdout
+
 print(json.dumps({
  'stage':'plan_catalog_ok',
  'goal_id':goal_id,
@@ -1384,6 +1478,21 @@ print(json.dumps({
  'cancellation_audit_immutable':cancellation_audit_update.returncode!=0,
  'cancellation_reactivate_rejected':cancellation_reactivate.returncode!=0,
  'cancel_effective_date':cancelled_subscription['cancel_effective_date'],
+ 'portal_cancel_reversal_status':portal_reverse['subscription_status'],
+ 'portal_cancel_reversal_replay':portal_reverse_repeat['idempotent_replay'],
+ 'portal_recancel_event_counts':portal_event_counts_after_recancel.stdout.strip(),
+ 'checkout_cancel_reversal_status':cancellation_reversal['subscription_status'],
+ 'checkout_cancel_reversal_replay':cancellation_reversal_repeat['idempotent_replay'],
+ 'checkout_cancel_reversal_race_replays':reversal_replays,
+ 'checkout_recancel_event_counts':checkout_event_counts_after_recancel.stdout.strip(),
+ 'reversal_visible_in_portal':portal_after_reverse['latest_cancellation']['reversal']['confirmation_source'],
+ 'reversal_visible_in_account':checkout_account_after_reverse['latest_cancellation']['reversal']['confirmation_source'],
+ 'plan_change_not_restored_after_reversal':plan_change_after_reversal.stdout.strip(),
+ 'past_due_cancel_reversal_restored_status':race_b_reverse['subscription_status'],
+ 'past_due_reversal_recovery_status':race_b_recovery['subscription_status'],
+ 'expired_reversal_error':race_b_expired_reverse.get('error'),
+ 'expired_reversal_status_preserved':race_b_expired_status.stdout.strip(),
+ 'closed_reversal_error':reverse_after_closure.get('error'),
  'renewal_after_cancel_error':renewal_after_cancel.get('error'),
  'renewal_contiguous_periods':bounds,
  'checkout_price_read_only':price_write.returncode!=0,
@@ -1498,5 +1607,7 @@ print(json.dumps({
  'invite_race_winner':winner_label,
 },indent=2,ensure_ascii=False))
 PY
+
+node scripts/test_cancellation_reversal_browser.js
 
 echo "catálogo e contrato de planos validados"

@@ -339,6 +339,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/account/billing-subscription/cancel": {
                 "post": { "summary": "Cancela renovação da assinatura de teste com auditoria, preservando períodos pagos até o fim", "responses": { "200": { "description": "Cancelamento registrado ou repetido" }, "403": { "description": "Somente dono" }, "404": { "description": "Assinatura inexistente" }, "409": { "description": "Período inexistente" } } }
             },
+            "/v1/account/billing-subscription/reverse-cancellation": {
+                "post": { "summary": "Reverte cancelamento da assinatura de teste antes da data efetiva com evento imutável", "responses": { "200": { "description": "Reversão registrada ou repetida" }, "403": { "description": "Somente dono" }, "404": { "description": "Assinatura inexistente" }, "409": { "description": "Sem cancelamento vigente, encerrada ou data efetiva atingida" } } }
+            },
             "/v1/account/billing-subscription/plan-change": {
                 "post": { "summary": "Agenda upgrade/downgrade de teste para o próximo ciclo sem prorrateio", "responses": { "201": { "description": "Mudança agendada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Mudança, seleção ou assinatura indisponível" } } }
             },
@@ -356,6 +359,9 @@ async fn openapi() -> Json<serde_json::Value> {
             },
             "/v1/billing-test-portal/cancel": {
                 "post": { "summary": "Cancela renovação pelo portal de teste somente na assinatura do cliente vinculado ao token", "responses": { "200": { "description": "Cancelamento registrado ou repetido" }, "404": { "description": "Token inválido" }, "410": { "description": "Token expirado" } } }
+            },
+            "/v1/billing-test-portal/reverse-cancellation": {
+                "post": { "summary": "Reverte cancelamento antes da data efetiva somente na assinatura vinculada ao token de portal", "responses": { "200": { "description": "Reversão registrada ou repetida" }, "404": { "description": "Token inválido" }, "409": { "description": "Sem cancelamento vigente ou data efetiva atingida" }, "410": { "description": "Token expirado" } } }
             },
             "/v1/billing/test-provider/events": {
                 "post": { "summary": "Recebe confirmação, renovação, falha, estorno ou encerramento HMAC do provedor de teste com ambiente test, persiste evento, deduplica efeito de fatura e aplica efeito auditado atomicamente", "responses": { "200": { "description": "Evento confirmado ou reconciliado" }, "202": { "description": "Sessão desconhecida" }, "401": { "description": "Assinatura inválida" }, "409": { "description": "Valor, ambiente, evento ou estado divergente" } } }
@@ -602,6 +608,10 @@ fn app(state: AppState) -> Router {
             post(subscriptions::cancel_billing_subscription),
         )
         .route(
+            "/v1/account/billing-subscription/reverse-cancellation",
+            post(subscriptions::reverse_billing_subscription_cancellation),
+        )
+        .route(
             "/v1/account/billing-subscription/plan-change",
             post(subscriptions::create_billing_plan_change),
         )
@@ -624,6 +634,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/billing-test-portal/cancel",
             post(subscriptions::cancel_billing_test_portal),
+        )
+        .route(
+            "/v1/billing-test-portal/reverse-cancellation",
+            post(subscriptions::reverse_billing_test_portal_cancellation),
         )
         .route(
             "/v1/billing/test-provider/events",

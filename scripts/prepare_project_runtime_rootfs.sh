@@ -17,37 +17,49 @@ download_verified() {
   echo "$sha  $file" | sha256sum -c --quiet
 }
 
-node_version="22.12.0"
+catalog_field() {
+  python3 - "$1" "$2" <<'PY_CATALOG'
+import json
+import sys
+
+with open('scripts/project-runtime-dependencies.json', encoding='utf-8') as source:
+    catalog = json.load(source)
+name, field = sys.argv[1], sys.argv[2]
+for dependency in catalog['dependencies']:
+    if dependency['name'] == name:
+        print(dependency[field])
+        break
+else:
+    raise SystemExit(f'dependência de runtime ausente do catálogo: {name}')
+PY_CATALOG
+}
+
+node_version="$(catalog_field node version)"
+node_url="$(catalog_field node origin)"
+node_sha="$(catalog_field node sha256)"
 node_archive="$cache/node-v${node_version}-linux-x64.tar.xz"
-browser_version="161.0.8219.4"
+browser_version="$(catalog_field chrome-headless-shell version)"
+browser_url="$(catalog_field chrome-headless-shell origin)"
+browser_sha="$(catalog_field chrome-headless-shell sha256)"
 browser_archive="$cache/chrome-headless-shell-${browser_version}-linux64.zip"
-playwright_version="1.66.1"
+playwright_version="$(catalog_field playwright-core version)"
+playwright_url="$(catalog_field playwright-core origin)"
+playwright_sha="$(catalog_field playwright-core sha256)"
 playwright_archive="$cache/playwright-core-${playwright_version}.tgz"
-ffmpeg_revision="1013"
+ffmpeg_revision="$(catalog_field ffmpeg version)"
+ffmpeg_url="$(catalog_field ffmpeg origin)"
+ffmpeg_sha="$(catalog_field ffmpeg sha256)"
 ffmpeg_archive="$cache/ffmpeg-linux-${ffmpeg_revision}.zip"
-dejavu_version="2.37"
+dejavu_version="$(catalog_field dejavu-fonts version)"
+dejavu_url="$(catalog_field dejavu-fonts origin)"
+dejavu_sha="$(catalog_field dejavu-fonts sha256)"
 dejavu_archive="$cache/dejavu-fonts-ttf-${dejavu_version}.zip"
 
-download_verified \
-  "https://nodejs.org/dist/v${node_version}/node-v${node_version}-linux-x64.tar.xz" \
-  "22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f" \
-  "$node_archive"
-download_verified \
-  "https://storage.googleapis.com/chrome-for-testing-public/${browser_version}/linux64/chrome-headless-shell-linux64.zip" \
-  "5a72bbd73f9031eaca95a604d8e0c2a88286bf35109f2036928ca28c0152a430" \
-  "$browser_archive"
-download_verified \
-  "https://registry.npmjs.org/playwright-core/-/playwright-core-${playwright_version}.tgz" \
-  "278b23535e0c0047aba3e773dc6733320afcc029d045664ee56b6e0d272ec743" \
-  "$playwright_archive"
-download_verified \
-  "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/${ffmpeg_revision}/ffmpeg-linux.zip" \
-  "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679" \
-  "$ffmpeg_archive"
-download_verified \
-  "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-${dejavu_version}.zip" \
-  "7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a" \
-  "$dejavu_archive"
+download_verified "$node_url" "$node_sha" "$node_archive"
+download_verified "$browser_url" "$browser_sha" "$browser_archive"
+download_verified "$playwright_url" "$playwright_sha" "$playwright_archive"
+download_verified "$ffmpeg_url" "$ffmpeg_sha" "$ffmpeg_archive"
+download_verified "$dejavu_url" "$dejavu_sha" "$dejavu_archive"
 
 system_packages_manifest="scripts/project-runtime-system-packages.tsv"
 ubuntu_snapshot="20261218T000000Z"
@@ -130,6 +142,7 @@ cleanup() {
   sudo -n umount "$mount_dir" >/dev/null 2>&1 || true
   rmdir "$mount_dir" >/dev/null 2>&1 || true
   rm -rf "$assets"
+  rm -f "${tmp_output}.runtime-manifest.json"
 }
 trap cleanup EXIT
 
@@ -284,10 +297,12 @@ sudo -n chmod 1777 "$mount_dir/tmp"
 sync
 sudo -n umount "$mount_dir"
 rmdir "$mount_dir"
+cp "$assets/runtime-manifest.json" "${tmp_output}.runtime-manifest.json"
 rm -rf "$assets"
 trap - EXIT
 mv "$tmp_output" "$output_rootfs"
-chmod 0444 "$output_rootfs"
+mv "${tmp_output}.runtime-manifest.json" "${output_rootfs}.runtime-manifest.json"
+chmod 0444 "$output_rootfs" "${output_rootfs}.runtime-manifest.json"
 python3 - "$output_rootfs" <<'PYDIGEST'
 import hashlib,json,os,sys
 path=sys.argv[1]

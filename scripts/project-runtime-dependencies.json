@@ -1,0 +1,41 @@
+{
+  "schema": "fio-project-runtime-dependencies-v1",
+  "source_kind": "project_runtime_rootfs",
+  "dependencies": [
+    {
+      "name": "node",
+      "version": "22.12.0",
+      "source": "project_runtime_rootfs",
+      "origin": "https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz",
+      "sha256": "22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f"
+    },
+    {
+      "name": "chrome-headless-shell",
+      "version": "161.0.8219.4",
+      "source": "project_runtime_rootfs",
+      "origin": "https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/linux64/chrome-headless-shell-linux64.zip",
+      "sha256": "5a72bbd73f9031eaca95a604d8e0c2a88286bf35109f2036928ca28c0152a430"
+    },
+    {
+      "name": "playwright-core",
+      "version": "1.66.1",
+      "source": "project_runtime_rootfs",
+      "origin": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz",
+      "sha256": "278b23535e0c0047aba3e773dc6733320afcc029d045664ee56b6e0d272ec743"
+    },
+    {
+      "name": "ffmpeg",
+      "version": "1013",
+      "source": "project_runtime_rootfs",
+      "origin": "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+      "sha256": "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679"
+    },
+    {
+      "name": "dejavu-fonts",
+      "version": "2.37",
+      "source": "project_runtime_rootfs",
+      "origin": "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip",
+      "sha256": "7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a"
+    }
+  ]
+}

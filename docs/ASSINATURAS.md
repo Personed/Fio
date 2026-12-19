@@ -126,7 +126,7 @@ O vencimento do lease do trabalhador não prova ausência de gasto. Manter a res
 
 Contatos homônimos não definem titularidade: o roteamento usa somente o vínculo verificado da assinatura; campos desconhecidos com espaço, cliente ou contato são rejeitados; fatura reentregue após cancelamento não reabre períodos, custos ou envios.
 
-Confirmar o corpo assinado do webhook antes de processar. O ID do evento evita repetição de transporte. Unicidade da fatura e da concessão base evita repetição financeira mesmo em dois eventos diferentes. Não armazenar dados de cartão. Diferenciar credenciais, identificadores e eventos de homologação e produção. Nenhuma compra foi realizada neste planejamento.
+Confirmar o corpo assinado do webhook antes de processar. O ID do evento evita repetição de transporte. Unicidade da fatura e da concessão base evita repetição financeira mesmo em dois eventos diferentes; no piloto o efeito é deduplicado por assinatura/período com valor historicamente comprovado antes da validação do estado atual. Não armazenar dados de cartão. Diferenciar credenciais, identificadores e eventos de homologação e produção. Nenhuma compra foi realizada neste planejamento.
 
 ## Viabilidade da venda
 

@@ -1,0 +1,23 @@
+{
+  "schema": "fio-billing-invoice-effect-evidence-v1",
+  "command": "./scripts/test_plan_catalog.sh",
+  "result": "passed",
+  "effect_key": "provider_subscription_id + period_start",
+  "after_upgrade": {
+    "distinct_event_same_effect_replayed": true,
+    "validated_against_historical_paid_amount_not_current_price": true,
+    "wrong_amount_error": "renewal_amount_mismatch"
+  },
+  "after_cancellation": {
+    "distinct_event_same_effect_replayed_without_reopening": true,
+    "exact_processed_event_replayed_without_reopening": true,
+    "new_invoice_after_cancellation_error": "subscription_not_active",
+    "period_usage_outbox_counts_cancelled_workspace": "3|0|0",
+    "period_usage_outbox_counts_other_workspace": "3|0|0"
+  },
+  "scope_limits": [
+    "provedor de teste; identificador explícito de fatura do provedor real ainda não existe no contrato",
+    "o efeito piloto é assinatura/período porque períodos são únicos e contíguos por assinatura",
+    "a deduplicação não corrige efeitos ausentes; ausência continua isolada para reconciliação"
+  ]
+}

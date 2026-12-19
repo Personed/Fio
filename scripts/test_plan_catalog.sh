@@ -500,6 +500,14 @@ upgrade_change_row=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d'
 assert upgrade_change_row.returncode==0 and upgrade_change_row.stdout.strip()=='applied:true',upgrade_change_row.stdout
 upgrade_terminal_mutation=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscription_plan_changes SET applied_at=now() + interval '1 hour' WHERE workspace_id='{checkout_workspace}' AND id='{upgrade_change['id']}'; COMMIT;",check=False)
 assert upgrade_terminal_mutation.returncode!=0,upgrade_terminal_mutation.stderr
+# Evento distinto para o mesmo efeito de fatura usa o valor pago historicamente, não o preço atual após upgrade.
+raw_effect_after_upgrade,effect_after_upgrade_signature=renewal_event('evt-renewal-mesmo-efeito-apos-upgrade',provider_subscription_id,renewal_completed['period_start'],amount=2900)
+status,effect_after_upgrade=webhook_post(raw_effect_after_upgrade,effect_after_upgrade_signature)
+assert status==200 and effect_after_upgrade['event_replay'] is False and effect_after_upgrade['subscription_replay'] is True,(status,effect_after_upgrade)
+assert effect_after_upgrade['subscription_status']=='active' and effect_after_upgrade['plan_change_applied'] is False,effect_after_upgrade
+raw_effect_wrong_after_upgrade,effect_wrong_after_upgrade_signature=renewal_event('evt-renewal-mesmo-efeito-valor-divergente',provider_subscription_id,renewal_completed['period_start'],amount=2899)
+status,effect_wrong_after_upgrade=webhook_post(raw_effect_wrong_after_upgrade,effect_wrong_after_upgrade_signature)
+assert status==409 and effect_wrong_after_upgrade.get('error')=='renewal_amount_mismatch',(status,effect_wrong_after_upgrade)
 # Downgrade com excedentes não escolhe nada automaticamente: exige seleção explícita e usa o teto futuro imediatamente.
 downgrade_fixture_sql=f"""INSERT INTO installations (workspace_id,id,provider,external_id,status,account_login,permissions,access_state,plan_state) VALUES ('{checkout_workspace}','11111111-1111-4111-8111-111111111111','github','inst-downgrade','active','octo-org','{{}}','active','included');
 INSERT INTO projects (workspace_id,id,installation_id,external_id,name,default_branch,sync_state,status,plan_state) VALUES
@@ -754,6 +762,9 @@ status,portal_cancel_redelivery=webhook_post(raw_portal_cancel_redelivery,portal
 assert status==409 and portal_cancel_redelivery.get('error')=='subscription_not_active',(status,portal_cancel_redelivery)
 status,portal_exact_invoice_redelivery=webhook_post(raw_downgrade,downgrade_signature)
 assert status==200 and portal_exact_invoice_redelivery['event_replay'] is True and portal_exact_invoice_redelivery['subscription_replay'] is True and portal_exact_invoice_redelivery['subscription_status']=='cancelled',(status,portal_exact_invoice_redelivery)
+raw_portal_effect_redelivery,portal_effect_redelivery_signature=renewal_event('evt-renewal-homonimo-mesmo-efeito',portal_provider_subscription_id,downgrade_renewal['period_start'],amount=2900)
+status,portal_effect_redelivery=webhook_post(raw_portal_effect_redelivery,portal_effect_redelivery_signature)
+assert status==200 and portal_effect_redelivery['event_replay'] is False and portal_effect_redelivery['subscription_replay'] is True and portal_effect_redelivery['subscription_status']=='cancelled',(status,portal_effect_redelivery)
 portal_commercial_after_homonym=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM usage_periods WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM outbox_messages WHERE workspace_id='{portal_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 checkout_commercial_after_homonym=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM outbox_messages WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert portal_commercial_after_homonym.returncode==0 and checkout_commercial_after_homonym.returncode==0,(portal_commercial_after_homonym.stderr,checkout_commercial_after_homonym.stderr)
@@ -773,11 +784,11 @@ assert bounds[2].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='36',webhook_event_count
+assert webhook_event_count=='39',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
-assert unprocessed_event_count=='20',unprocessed_event_count
+assert unprocessed_event_count=='21',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
@@ -1318,7 +1329,7 @@ print(json.dumps({
  'renewal_unknown_status':unknown_renewal if isinstance(unknown_renewal,int) else 202,
  'subscription_terms_immutable':subscription_update.returncode!=0,
  'subscription_index_delete_denied':subscription_index_delete.returncode!=0,
- 'webhook_failed_events_audited':unprocessed_event_count=='20',
+ 'webhook_failed_events_audited':unprocessed_event_count=='21',
  'portal_customer_amounts':[portal_read['subscription']['amount_minor'],checkout_portal_read['subscription']['amount_minor']],
  'portal_invalid_status':404,
  'portal_expired_state':expired_portal.get('session_state'),
@@ -1385,6 +1396,9 @@ print(json.dumps({
  'homonym_unknown_contact_status':hom_forged_status,
  'homonym_cancel_redelivery_error':portal_cancel_redelivery.get('error'),
  'homonym_exact_invoice_replay':portal_exact_invoice_redelivery['event_replay'] is True and portal_exact_invoice_redelivery['subscription_replay'] is True and portal_exact_invoice_redelivery['subscription_status']=='cancelled',
+ 'invoice_effect_after_upgrade_replay':effect_after_upgrade['subscription_replay'] is True and effect_after_upgrade['event_replay'] is False,
+ 'invoice_effect_amount_mismatch_error':effect_wrong_after_upgrade.get('error'),
+ 'invoice_effect_after_cancel_replay':portal_effect_redelivery['subscription_replay'] is True and portal_effect_redelivery['subscription_status']=='cancelled',
  'homonym_no_commercial_effect':portal_commercial_after_homonym.stdout.strip(),
  'homonym_checkout_unaffected':checkout_commercial_after_homonym.stdout.strip(),
  'closure_status':closed_status.stdout.strip(),

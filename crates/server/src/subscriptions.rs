@@ -324,6 +324,57 @@ async fn mark_billing_event_processed(
     Ok(())
 }
 
+async fn paid_amount_for_period(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    checkout_session_id: Uuid,
+    provider_subscription_id: &str,
+    period_start: chrono::NaiveDate,
+) -> Result<Option<i64>, sqlx::Error> {
+    let renewal_paid_amount = sqlx::query_scalar::<_, i64>(
+        "SELECT (payload->>'amount_minor')::bigint AS amount_minor
+         FROM billing_webhook_events
+         WHERE workspace_id=$1 AND provider='test-local' AND event_type='subscription.renewed'
+           AND processed_at IS NOT NULL
+           AND payload->>'provider_subscription_id'=$2
+           AND payload->>'period_start'=$3::text
+         ORDER BY created_at LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(provider_subscription_id)
+    .bind(period_start.to_string())
+    .fetch_optional(&mut **tx)
+    .await?;
+    if renewal_paid_amount.is_some() {
+        return Ok(renewal_paid_amount);
+    }
+    let first_period_start = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
+        "SELECT min(period_start) FROM usage_periods
+         WHERE workspace_id=$1 AND provider_subscription_id=$2",
+    )
+    .bind(workspace_id)
+    .bind(provider_subscription_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if first_period_start != Some(period_start) {
+        return Ok(None);
+    }
+    sqlx::query_scalar::<_, i64>(
+        "SELECT cs.amount_minor FROM checkout_sessions cs
+         WHERE cs.workspace_id=$1 AND cs.id=$2
+           AND EXISTS(
+             SELECT 1 FROM billing_webhook_events ev
+             WHERE ev.workspace_id=cs.workspace_id AND ev.provider='test-local'
+               AND ev.event_type='checkout.completed' AND ev.processed_at IS NOT NULL
+               AND ev.payload->>'provider_session_id'=cs.provider_session_id
+           )",
+    )
+    .bind(workspace_id)
+    .bind(checkout_session_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
 fn invitation_error(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
@@ -1591,59 +1642,18 @@ pub async fn billing_test_webhook(
                 "estorno não corresponde a um período confirmado da assinatura",
             );
         };
-        let renewal_paid_amount = sqlx::query_scalar::<_, i64>(
-            "SELECT (payload->>'amount_minor')::bigint AS amount_minor
-             FROM billing_webhook_events
-             WHERE workspace_id=$1 AND provider='test-local' AND event_type='subscription.renewed'
-               AND processed_at IS NOT NULL
-               AND payload->>'provider_subscription_id'=$2
-               AND payload->>'period_start'=$3::text
-             ORDER BY created_at LIMIT 1",
+        let paid_amount_minor = match paid_amount_for_period(
+            &mut tx,
+            workspace_id,
+            subscription.get::<Uuid, _>("created_checkout_session_id"),
+            provider_subscription_id,
+            refund_period_start,
         )
-        .bind(workspace_id)
-        .bind(provider_subscription_id)
-        .bind(refund_period_start.to_string())
-        .fetch_optional(&mut *tx)
-        .await;
-        let renewal_paid_amount = match renewal_paid_amount {
+        .await
+        {
             Ok(amount) => amount,
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
-        let mut paid_amount_minor = renewal_paid_amount;
-        if paid_amount_minor.is_none() {
-            let first_period_start = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
-                "SELECT min(period_start) FROM usage_periods
-                 WHERE workspace_id=$1 AND provider_subscription_id=$2",
-            )
-            .bind(workspace_id)
-            .bind(provider_subscription_id)
-            .fetch_one(&mut *tx)
-            .await;
-            let first_period_start = match first_period_start {
-                Ok(value) => value,
-                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-            };
-            if first_period_start == Some(refund_period_start) {
-                let checkout_amount = sqlx::query_scalar::<_, i64>(
-                    "SELECT cs.amount_minor FROM checkout_sessions cs
-                     WHERE cs.workspace_id=$1 AND cs.id=$2
-                       AND EXISTS(
-                         SELECT 1 FROM billing_webhook_events ev
-                         WHERE ev.workspace_id=cs.workspace_id AND ev.provider='test-local'
-                           AND ev.event_type='checkout.completed' AND ev.processed_at IS NOT NULL
-                           AND ev.payload->>'provider_session_id'=cs.provider_session_id
-                       )",
-                )
-                .bind(workspace_id)
-                .bind(subscription.get::<Uuid, _>("created_checkout_session_id"))
-                .fetch_optional(&mut *tx)
-                .await;
-                match checkout_amount {
-                    Ok(amount) => paid_amount_minor = amount,
-                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                }
-            }
-        }
         let Some(paid_amount_minor) = paid_amount_minor else {
             fail_billing_event(
                 tx,
@@ -2071,57 +2081,78 @@ pub async fn billing_test_webhook(
             .into_response();
     }
     let subscription_status = subscription.get::<String, _>("status");
-    if event_replay {
-        let prior_result = sqlx::query(
-            "SELECT processed_at FROM billing_webhook_events
-             WHERE workspace_id=$1 AND id=$2",
+    let existing_renewal = sqlx::query(
+        "SELECT period_end, currency FROM usage_periods
+         WHERE workspace_id=$1 AND provider_subscription_id=$2 AND period_start=$3",
+    )
+    .bind(workspace_id)
+    .bind(provider_subscription_id)
+    .bind(renewal_period_start)
+    .fetch_optional(&mut *tx)
+    .await;
+    let existing_renewal = match existing_renewal {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if let Some(existing) = existing_renewal.as_ref() {
+        let paid_amount_minor = match paid_amount_for_period(
+            &mut tx,
+            workspace_id,
+            subscription.get::<Uuid, _>("created_checkout_session_id"),
+            provider_subscription_id,
+            renewal_period_start,
         )
-        .bind(workspace_id)
-        .bind(event_row_id)
-        .fetch_optional(&mut *tx)
-        .await;
-        let prior_result = match prior_result {
-            Ok(row) => row,
+        .await
+        {
+            Ok(amount) => amount,
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
-        let prior_processed = prior_result
-            .and_then(|row| row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("processed_at"))
-            .is_some();
-        if prior_processed {
-            let existing_renewal = sqlx::query(
-                "SELECT period_end FROM usage_periods
-                 WHERE workspace_id=$1 AND provider_subscription_id=$2 AND period_start=$3",
+        let Some(paid_amount_minor) = paid_amount_minor else {
+            fail_billing_event(
+                tx,
+                workspace_id,
+                event_row_id,
+                "renewal_payment_evidence_missing",
             )
-            .bind(workspace_id)
-            .bind(provider_subscription_id)
-            .bind(renewal_period_start)
-            .fetch_optional(&mut *tx)
             .await;
-            let existing_renewal = match existing_renewal {
-                Ok(row) => row,
-                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-            };
-            if let Some(existing) = existing_renewal {
-                if tx.commit().await.is_err() {
-                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                }
-                return (
-                    StatusCode::OK,
-                    Json(serde_json::json!({
-                        "schema": "fio-billing-renewal-result-v1",
-                        "subscription_id": subscription_id,
-                        "subscription_status": subscription_status,
-                        "provider_subscription_id": provider_subscription_id,
-                        "period_start": renewal_period_start,
-                        "period_end": existing.get::<chrono::NaiveDate, _>("period_end"),
-                        "event_replay": true,
-                        "subscription_replay": true,
-                        "plan_change_applied": false,
-                    })),
-                )
-                    .into_response();
-            }
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "renewal_payment_evidence_missing",
+                "não há evento processado que comprove a cobrança já existente do período",
+            );
+        };
+        if payload.amount_minor != Some(paid_amount_minor)
+            || payload.currency != existing.get::<String, _>("currency")
+        {
+            fail_billing_event(tx, workspace_id, event_row_id, "renewal_amount_mismatch").await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "renewal_amount_mismatch",
+                "valor ou moeda diverge da cobrança já confirmada para o período",
+            );
         }
+        if mark_billing_event_processed(&mut tx, workspace_id, event_row_id)
+            .await
+            .is_err()
+            || tx.commit().await.is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "schema": "fio-billing-renewal-result-v1",
+                "subscription_id": subscription_id,
+                "subscription_status": subscription_status,
+                "provider_subscription_id": provider_subscription_id,
+                "period_start": renewal_period_start,
+                "period_end": existing.get::<chrono::NaiveDate, _>("period_end"),
+                "event_replay": event_replay,
+                "subscription_replay": true,
+                "plan_change_applied": false,
+            })),
+        )
+            .into_response();
     }
     if !matches!(subscription_status.as_str(), "active" | "past_due") {
         fail_billing_event(tx, workspace_id, event_row_id, "subscription_not_active").await;
@@ -2140,23 +2171,8 @@ pub async fn billing_test_webhook(
             "valor ou moeda da renovação diverge da assinatura persistida",
         );
     }
-    let existing_renewal = sqlx::query(
-        "SELECT period_end FROM usage_periods
-         WHERE workspace_id=$1 AND provider_subscription_id=$2 AND period_start=$3",
-    )
-    .bind(workspace_id)
-    .bind(provider_subscription_id)
-    .bind(renewal_period_start)
-    .fetch_optional(&mut *tx)
-    .await;
-    let existing_renewal = match existing_renewal {
-        Ok(row) => row,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
-    let subscription_replay = existing_renewal.is_some();
-    let period_end = if let Some(existing) = existing_renewal {
-        existing.get::<chrono::NaiveDate, _>("period_end")
-    } else {
+    let subscription_replay = false;
+    let period_end = {
         let latest = sqlx::query(
             "SELECT period_end FROM usage_periods
              WHERE workspace_id=$1 AND provider_subscription_id=$2

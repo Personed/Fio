@@ -342,6 +342,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/account/billing-subscription/reverse-cancellation": {
                 "post": { "summary": "Reverte cancelamento da assinatura de teste antes da data efetiva com evento imutável", "responses": { "200": { "description": "Reversão registrada ou repetida" }, "403": { "description": "Somente dono" }, "404": { "description": "Assinatura inexistente" }, "409": { "description": "Sem cancelamento vigente, encerrada ou data efetiva atingida" } } }
             },
+            "/v1/account/billing-reactivation-consent": {
+                "post": { "summary": "Registra consentimento explícito, temporário e de uso único para reativação por novo checkout de teste", "responses": { "201": { "description": "Consentimento registrado" }, "200": { "description": "Consentimento vigente repetido" }, "400": { "description": "Confirmação ausente" }, "403": { "description": "Somente dono" }, "409": { "description": "Reativação não exigida ou reversão ainda disponível" } } }
+            },
             "/v1/account/billing-subscription/plan-change": {
                 "post": { "summary": "Agenda upgrade/downgrade de teste para o próximo ciclo sem prorrateio", "responses": { "201": { "description": "Mudança agendada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Mudança, seleção ou assinatura indisponível" } } }
             },
@@ -610,6 +613,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/account/billing-subscription/reverse-cancellation",
             post(subscriptions::reverse_billing_subscription_cancellation),
+        )
+        .route(
+            "/v1/account/billing-reactivation-consent",
+            post(subscriptions::create_billing_reactivation_consent),
         )
         .route(
             "/v1/account/billing-subscription/plan-change",

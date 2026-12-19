@@ -891,13 +891,15 @@ async fn lock_period(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
     period_start: chrono::NaiveDate,
+    provider_subscription_id: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "SELECT 1 AS found FROM usage_periods
-         WHERE workspace_id = $1 AND period_start = $2 FOR UPDATE",
+         WHERE workspace_id = $1 AND period_start = $2 AND provider_subscription_id = $3 FOR UPDATE",
     )
     .bind(workspace_id)
     .bind(period_start)
+    .bind(provider_subscription_id)
     .fetch_one(&mut **tx)
     .await?;
     Ok(())
@@ -926,16 +928,23 @@ async fn finish_success(
     let reservation_id: Uuid = invocation.get("reservation_id");
     let goal_id: Uuid = invocation.get("goal_id");
     let reservation_snapshot = sqlx::query(
-        "SELECT period_start, worst_case_amount FROM cost_reservations WHERE workspace_id = $1 AND id = $2",
+        "SELECT period_start, provider_subscription_id, worst_case_amount FROM cost_reservations WHERE workspace_id = $1 AND id = $2",
     )
     .bind(claim.workspace_id)
     .bind(reservation_id)
     .fetch_one(&mut *tx)
     .await?;
     let period_start: chrono::NaiveDate = reservation_snapshot.get("period_start");
+    let provider_subscription_id: String = reservation_snapshot.get("provider_subscription_id");
     let reservation_worst_case: i64 = reservation_snapshot.get("worst_case_amount");
     let franchise_charge = receipt.total_charge_amount.min(reservation_worst_case);
-    lock_period(&mut tx, claim.workspace_id, period_start).await?;
+    lock_period(
+        &mut tx,
+        claim.workspace_id,
+        period_start,
+        &provider_subscription_id,
+    )
+    .await?;
     sqlx::query("SELECT 1 AS found FROM goals WHERE workspace_id = $1 AND id = $2 FOR UPDATE")
         .bind(claim.workspace_id)
         .bind(goal_id)
@@ -962,15 +971,16 @@ async fn finish_success(
     );
     sqlx::query(
         "INSERT INTO usage_entries (
-           workspace_id, id, reservation_id, goal_id, period_start, receipt_key,
+           workspace_id, id, reservation_id, goal_id, period_start, provider_subscription_id, receipt_key,
            entry_kind, amount, external_amount, currency, reason
-         ) VALUES ($1,$2,$3,$4,$5,$6,'debit',$7,0,$8,$9)",
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'debit',$8,0,$9,$10)",
     )
     .bind(claim.workspace_id)
     .bind(Uuid::new_v4())
     .bind(reservation_id)
     .bind(goal_id)
     .bind(period_start)
+    .bind(&provider_subscription_id)
     .bind(&receipt_key)
     .bind(franchise_charge)
     .bind(invocation.get::<String, _>("currency"))

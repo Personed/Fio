@@ -780,6 +780,9 @@ status,account_closed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_closed['billing_subscription']['status']=='closed',(status,account_closed.get('billing_subscription'))
 assert account_closed['billing_subscription']['closure_effective_date']==closure_effective,account_closed['billing_subscription']
 assert account_closed.get('current') is not None,account_closed.get('current')
+assert account_closed['reactivation']['required'] is False,account_closed.get('reactivation')
+status,future_closure_consent=checkout_req('POST','/v1/account/billing-reactivation-consent',{'confirmed':True})
+assert status==409 and future_closure_consent.get('error')=='billing_reactivation_not_required',(status,future_closure_consent)
 assert sum(item['amount_minor'] for item in account_closed['payment_adjustments'])==9900 and len(account_closed['payment_adjustments'])==2,account_closed.get('payment_adjustments')
 
 # Dois espaços atendem contatos homônimos com os mesmos UUIDs locais; a titularidade comercial continua vindo apenas do vínculo verificado.
@@ -868,6 +871,90 @@ assert checkout_commercial_after_homonym.stdout==checkout_commercial_before_homo
 hom_status_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT workspace_id || ':' || status FROM billing_subscriptions WHERE workspace_id IN ('{checkout_workspace}','{portal_workspace}') ORDER BY workspace_id"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert hom_status_rows.returncode==0 and len(hom_status_rows.stdout.strip().splitlines())==2,hom_status_rows.stdout
 
+# Reativação após encerramento: consentimento explícito, temporário e de uso único; a assinatura encerrada permanece terminal.
+status,reactivation_checkout_denied=portal_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-reactivation-sem-consent','plan_key':'solo'})
+assert status==409 and reactivation_checkout_denied.get('error')=='billing_reactivation_consent_required',(status,reactivation_checkout_denied)
+reactivation_denied_count=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false); SELECT count(*) FROM checkout_sessions WHERE workspace_id='{portal_workspace}' AND idempotency_key='checkout-reactivation-sem-consent'")
+assert reactivation_denied_count.stdout.strip().splitlines()[-1]=='0',reactivation_denied_count.stdout
+status,reactivation_consent_invalid=portal_req('POST','/v1/account/billing-reactivation-consent',{'confirmed':False})
+assert status==400 and reactivation_consent_invalid.get('error')=='invalid_reactivation_consent',(status,reactivation_consent_invalid)
+def compete_reactivation_consent(_):
+    return portal_req('POST','/v1/account/billing-reactivation-consent',{'confirmed':True})
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    reactivation_consent_race=list(pool.map(compete_reactivation_consent,range(2)))
+assert sorted(item[0] for item in reactivation_consent_race)==[200,201],reactivation_consent_race
+reactivation_created_pair=next(item for item in reactivation_consent_race if item[0]==201)
+reactivation_replay_pair=next(item for item in reactivation_consent_race if item[0]==200)
+status,reactivation_consent=reactivation_created_pair
+status,reactivation_consent_repeat=reactivation_replay_pair
+assert reactivation_consent['consent_version']=='fio-reactivation-consent-v1' and reactivation_consent['idempotent_replay'] is False,(status,reactivation_consent)
+assert reactivation_consent['consumed_at'] is None and 'não é reaberta' in reactivation_consent['notice'],reactivation_consent
+assert reactivation_consent_repeat['id']==reactivation_consent['id'] and reactivation_consent_repeat['idempotent_replay'] is True,(status,reactivation_consent_repeat)
+status,portal_reactivation_state=portal_req('GET','/v1/account/plan')
+assert status==200 and portal_reactivation_state['reactivation']['required'] is True,(status,portal_reactivation_state.get('reactivation'))
+assert portal_reactivation_state['reactivation']['active_consent']['id']==reactivation_consent['id'],portal_reactivation_state['reactivation']
+status,reactivation_checkout=portal_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-reactivation-consumido','plan_key':'solo'})
+assert status==201 and reactivation_checkout['status']=='created',(status,reactivation_checkout)
+reactivation_consumed=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false); SELECT consumed_checkout_session_id::text FROM billing_reactivation_consents WHERE workspace_id='{portal_workspace}' AND id='{reactivation_consent['id']}'")
+assert reactivation_consumed.stdout.strip().splitlines()[-1]==reactivation_checkout['id'],reactivation_consumed.stdout
+expire_reactivation_checkout=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',f"BEGIN; SET LOCAL session_replication_role='replica'; UPDATE checkout_sessions SET expires_at=now()-interval '1 second' WHERE workspace_id='{portal_workspace}' AND id='{reactivation_checkout['id']}'; COMMIT;"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert expire_reactivation_checkout.returncode==0,expire_reactivation_checkout.stderr
+status,reactivation_second_denied=portal_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-reactivation-segundo-sem-consent','plan_key':'solo'})
+assert status==409 and reactivation_second_denied.get('error')=='billing_reactivation_consent_required',(status,reactivation_second_denied)
+reactivation_second_count=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false); SELECT count(*) FROM checkout_sessions WHERE workspace_id='{portal_workspace}' AND idempotency_key='checkout-reactivation-segundo-sem-consent'")
+assert reactivation_second_count.stdout.strip().splitlines()[-1]=='0',reactivation_second_count.stdout
+status,reactivation_consent_second=portal_req('POST','/v1/account/billing-reactivation-consent',{'confirmed':True})
+assert status==201 and reactivation_consent_second['id']!=reactivation_consent['id'] and reactivation_consent_second['idempotent_replay'] is False,(status,reactivation_consent_second)
+status,reactivation_checkout_second=portal_req('POST','/v1/account/checkout-sessions',{'idempotency_key':'checkout-reactivation-final','plan_key':'solo'})
+assert status==201 and reactivation_checkout_second['status']=='created',(status,reactivation_checkout_second)
+status,reactivation_return=portal_req('POST',f"/v1/account/checkout-sessions/{reactivation_checkout_second['id']}/return",{})
+assert status==200,(status,reactivation_return)
+raw_reactivation_completed,reactivation_completed_signature=checkout_event('evt-checkout-reactivation-final',reactivation_checkout_second['provider_session_id'],amount=2900)
+status,reactivation_completed=webhook_post(raw_reactivation_completed,reactivation_completed_signature)
+assert status==200 and reactivation_completed['checkout_status']=='completed' and reactivation_completed['provider_subscription_id']!=portal_provider_subscription_id,(status,reactivation_completed)
+reactivation_status_counts=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FILTER (WHERE status='closed') || '|' || count(*) FILTER (WHERE status='active') FROM billing_subscriptions WHERE workspace_id='{portal_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert reactivation_status_counts.returncode==0 and reactivation_status_counts.stdout.strip()=='1|1',reactivation_status_counts.stdout
+reactivation_second_consumed=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false); SELECT consumed_checkout_session_id::text FROM billing_reactivation_consents WHERE workspace_id='{portal_workspace}' AND id='{reactivation_consent_second['id']}'")
+assert reactivation_second_consumed.stdout.strip().splitlines()[-1]==reactivation_checkout_second['id'],reactivation_second_consumed.stdout
+reactivation_consent_update=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false); UPDATE billing_reactivation_consents SET notice='alterado' WHERE workspace_id='{portal_workspace}' AND id='{reactivation_consent_second['id']}'",check=False)
+assert reactivation_consent_update.returncode!=0 and 'imut' in reactivation_consent_update.stderr,reactivation_consent_update.stderr
+reactivation_consent_delete=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-c',f"DELETE FROM billing_reactivation_consents WHERE workspace_id='{portal_workspace}' AND id='{reactivation_consent_second['id']}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert reactivation_consent_delete.returncode!=0 and 'imut' in reactivation_consent_delete.stderr,reactivation_consent_delete.stderr
+reactivation_cross_count=sql(f"SELECT set_config('app.workspace_id', '{checkout_workspace}', false), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', false); SELECT count(*) FROM billing_reactivation_consents WHERE workspace_id='{portal_workspace}'")
+assert reactivation_cross_count.stdout.strip().splitlines()[-1]=='0',reactivation_cross_count.stdout
+reactivation_long_consent=sql(f"""SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false);
+INSERT INTO billing_reactivation_consents (workspace_id,id,prior_billing_subscription_id,consented_by_user_id,consent_version,notice,consent_source,expires_at)
+VALUES ('{portal_workspace}','d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d401','{reactivation_consent['prior_billing_subscription_id']}','{os.environ['PORTAL_USER']}','fio-reactivation-consent-v1','validade excessiva','account_owner_confirmation',now()+interval '31 minutes')""",check=False)
+assert reactivation_long_consent.returncode!=0,reactivation_long_consent.stderr
+reactivation_preconsumed=sql(f"""SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false);
+INSERT INTO billing_reactivation_consents (workspace_id,id,prior_billing_subscription_id,consented_by_user_id,consent_version,notice,consent_source,expires_at,consumed_at,consumed_checkout_session_id)
+VALUES ('{portal_workspace}','d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d402','{reactivation_consent['prior_billing_subscription_id']}','{os.environ['PORTAL_USER']}','fio-reactivation-consent-v1','consumo antecipado','account_owner_confirmation',now()+interval '30 minutes',now(),'{reactivation_checkout['id']}')""",check=False)
+assert reactivation_preconsumed.returncode!=0 and 'não pode nascer consumido' in reactivation_preconsumed.stderr,reactivation_preconsumed.stderr
+reactivation_period_key=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='usage_periods'::regclass AND contype='p'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert reactivation_period_key.returncode==0 and 'workspace_id, period_start, provider_subscription_id' in reactivation_period_key.stdout,reactivation_period_key.stdout
+reactivation_cost_columns=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT (SELECT is_nullable FROM information_schema.columns WHERE table_name='cost_reservations' AND column_name='provider_subscription_id') || '|' || (SELECT is_nullable FROM information_schema.columns WHERE table_name='usage_entries' AND column_name='provider_subscription_id')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert reactivation_cost_columns.returncode==0 and reactivation_cost_columns.stdout.strip()=='NO|NO',reactivation_cost_columns.stdout
+reactivation_outbox_schema=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT (SELECT count(*) FROM information_schema.columns WHERE table_name='outbox_messages' AND column_name='provider_subscription_id') || '|' || (SELECT count(*) FROM pg_constraint WHERE conrelid='outbox_messages'::regclass AND conname='outbox_messages_counted_unit_subscription_check') || '|' || (SELECT count(*) FROM pg_trigger WHERE tgrelid='outbox_messages'::regclass AND tgname='outbox_messages_validate_unit_period')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert reactivation_outbox_schema.returncode==0 and reactivation_outbox_schema.stdout.strip()=='1|1|1',reactivation_outbox_schema.stdout
+status,reactivation_after_success=portal_req('POST','/v1/account/billing-reactivation-consent',{'confirmed':True})
+assert status==409 and reactivation_after_success.get('error')=='billing_reactivation_not_required',(status,reactivation_after_success)
+# Com período encerrado e período reativado começando na mesma data, reservas e lançamentos ficam ligados à assinatura correta.
+status,reactivation_reserve=portal_req('POST',f'/v1/goals/{portal_closure_goal}/cost-reservations',{'operation_kind':'microvm','operation_key':'portal-reactivation-microvm','worst_case_amount':1,'currency':'USD','reason':'execução após reativação consentida'})
+assert status==201,(status,reactivation_reserve)
+status,reactivation_settle=portal_req('POST',f"/v1/cost-reservations/{reactivation_reserve['id']}/settle",{'receipt_key':'portal-reactivation-microvm-receipt','actual_amount':1,'currency':'USD','reason':'liquidação após reativação consentida'})
+assert status==201,(status,reactivation_settle)
+reactivation_cost_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT provider_subscription_id FROM cost_reservations WHERE workspace_id='{portal_workspace}' AND operation_key='portal-reactivation-microvm') || '|' || (SELECT provider_subscription_id FROM usage_entries WHERE workspace_id='{portal_workspace}' AND receipt_key='portal-reactivation-microvm-receipt')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+expected_reactivation_provider=reactivation_completed['provider_subscription_id']+'|'+reactivation_completed['provider_subscription_id']
+assert reactivation_cost_rows.returncode==0 and reactivation_cost_rows.stdout.strip()==expected_reactivation_provider,(reactivation_cost_rows.stdout,expected_reactivation_provider)
+status,portal_account_after_reactivation=portal_req('GET','/v1/account/plan')
+assert status==200,(status,portal_account_after_reactivation)
+old_reactivation_history=[item for item in portal_account_after_reactivation['history'] if item.get('provider_subscription_id')==portal_provider_subscription_id]
+new_reactivation_history=[item for item in portal_account_after_reactivation['history'] if item.get('provider_subscription_id')==expected_reactivation_provider.split('|')[0]]
+assert old_reactivation_history and all(item.get('closure_effective_date')==portal_closure_today for item in old_reactivation_history),old_reactivation_history
+assert new_reactivation_history and all(item.get('closure_effective_date') is None for item in new_reactivation_history),new_reactivation_history
+reactivation_overlap_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) FROM usage_periods same_start WHERE same_start.workspace_id='{portal_workspace}' AND same_start.period_start='{reactivation_completed['paid_period_start']}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert reactivation_overlap_rows.returncode==0 and reactivation_overlap_rows.stdout.strip()=='2',reactivation_overlap_rows.stdout
+
 period_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || limit_amount::text || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_rows.returncode==0,period_rows.stderr
 period_lines=period_rows.stdout.strip().splitlines()
@@ -879,7 +966,7 @@ assert bounds[2].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='40',webhook_event_count
+assert webhook_event_count=='41',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
@@ -1493,6 +1580,23 @@ print(json.dumps({
  'expired_reversal_error':race_b_expired_reverse.get('error'),
  'expired_reversal_status_preserved':race_b_expired_status.stdout.strip(),
  'closed_reversal_error':reverse_after_closure.get('error'),
+ 'reactivation_consent_required_error':reactivation_checkout_denied.get('error'),
+ 'reactivation_consent_replay':reactivation_consent_repeat['idempotent_replay'],
+ 'reactivation_single_use_error':reactivation_second_denied.get('error'),
+ 'reactivation_new_subscription_active':reactivation_completed['provider_subscription_id']!=portal_provider_subscription_id,
+ 'reactivation_terminal_counts_closed_pipe_active':reactivation_status_counts.stdout.strip(),
+ 'reactivation_cost_provider_rows':reactivation_cost_rows.stdout.strip(),
+ 'reactivation_same_start_period_rows':reactivation_overlap_rows.stdout.strip(),
+ 'reactivation_consent_immutable_update':reactivation_consent_update.returncode!=0,
+ 'reactivation_consent_immutable_delete':reactivation_consent_delete.returncode!=0,
+ 'reactivation_cross_workspace_count':int(reactivation_cross_count.stdout.strip().splitlines()[-1]),
+ 'reactivation_long_consent_rejected':reactivation_long_consent.returncode!=0,
+ 'reactivation_preconsumed_rejected':reactivation_preconsumed.returncode!=0,
+ 'reactivation_period_key_composite':'provider_subscription_id' in reactivation_period_key.stdout,
+ 'reactivation_cost_columns_required':reactivation_cost_columns.stdout.strip(),
+ 'reactivation_outbox_subscription_schema':reactivation_outbox_schema.stdout.strip(),
+ 'reactivation_after_success_error':reactivation_after_success.get('error'),
+ 'reactivation_history_closure_split':len(old_reactivation_history)>0 and len(new_reactivation_history)>0,
  'renewal_after_cancel_error':renewal_after_cancel.get('error'),
  'renewal_contiguous_periods':bounds,
  'checkout_price_read_only':price_write.returncode!=0,
@@ -1573,6 +1677,8 @@ print(json.dumps({
  'closure_portal_matches':checkout_portal_closed['subscription']['status']=='closed' and checkout_portal_closed['subscription']['closure_effective_date']==closure_effective and sum(item['amount_minor'] for item in checkout_portal_closed['payment_adjustments'])==9900,
  'closure_account_matches':account_closed['billing_subscription']['status']=='closed' and account_closed['billing_subscription']['closure_effective_date']==closure_effective and sum(item['amount_minor'] for item in account_closed['payment_adjustments'])==9900,
  'closure_future_effective_preserves_current_access':account_closed.get('current') is not None,
+ 'closure_future_reactivation_required':account_closed['reactivation']['required'],
+ 'closure_future_consent_error':future_closure_consent.get('error'),
  'reconciliation_initial_scheduled':initial_reconciliation_schedule.stdout.strip()=='1',
  'reconciliation_first_status':first_reconciliation.stdout.strip(),
  'reconciliation_attention_count':latest_reconciliation['attention_count'],
@@ -1608,6 +1714,9 @@ print(json.dumps({
 },indent=2,ensure_ascii=False))
 PY
 
+cp /tmp/fio-plan-catalog-result.json docs/evidence/f34/reactivation-consent-backend.json
+
 node scripts/test_cancellation_reversal_browser.js
+node scripts/test_reactivation_consent_browser.js
 
 echo "catálogo e contrato de planos validados"

@@ -1,0 +1,20 @@
+{
+  "schema": "f34-reactivation-consent-browser-v1",
+  "browser": "chromium-real",
+  "account": {
+    "closed_copy_visible": true,
+    "checkout_blocked_before_consent": true,
+    "consent_keyboard_confirmed": true,
+    "checkout_created_after_consent": true,
+    "new_checkout_distinct": true,
+    "mobile_no_horizontal_overflow": true
+  },
+  "screenshots": {
+    "account_consent_desktop": "docs/evidence/f34/reactivation-consent-account-consent-desktop.png",
+    "account_checkout_desktop": "docs/evidence/f34/reactivation-consent-account-checkout-desktop.png",
+    "account_mobile": "docs/evidence/f34/reactivation-consent-account-mobile.png"
+  },
+  "console_errors": [],
+  "console_clean": true,
+  "result": "passed"
+}

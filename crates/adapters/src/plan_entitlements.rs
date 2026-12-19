@@ -9,6 +9,7 @@ pub struct PlanAccess {
     pub access_state: String,
     pub currency: String,
     pub period_start: chrono::NaiveDate,
+    pub provider_subscription_id: String,
     pub period_end: chrono::NaiveDate,
     pub active_projects: i32,
     pub concurrent_operations: i32,
@@ -41,7 +42,7 @@ pub async fn current_plan_access(
 ) -> Result<Option<PlanAccess>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT up.plan_key, up.catalog_version, up.access_state, catalog.currency,
-                up.period_start, up.period_end, catalog.active_projects, catalog.concurrent_operations, catalog.included_units,
+                up.period_start, up.provider_subscription_id, up.period_end, catalog.active_projects, catalog.concurrent_operations, catalog.included_units,
                 catalog.execution_minutes, catalog.media_retention_days, catalog.message_units,
                 catalog.integration_units, catalog.included_tools, up.contract, up.contract_digest
          FROM usage_periods up
@@ -78,6 +79,7 @@ pub async fn current_plan_access(
         access_state: row.get("access_state"),
         currency: row.get("currency"),
         period_start: row.get("period_start"),
+        provider_subscription_id: row.get("provider_subscription_id"),
         period_end: row.get("period_end"),
         active_projects: row.get("active_projects"),
         concurrent_operations: row.get("concurrent_operations"),

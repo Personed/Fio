@@ -14,6 +14,9 @@ use crate::auth::{authenticate, now_unix, set_context, sha256_hex, valid_csrf};
 use crate::billing_reconciliation::schedule_billing_reconciliation_tx;
 use crate::costs::totals_for_period;
 
+const REACTIVATION_CONSENT_VERSION: &str = "fio-reactivation-consent-v1";
+const REACTIVATION_CONSENT_NOTICE: &str = "Reativar este espaço cria uma nova autorização comercial em modo teste. A assinatura anterior permanece cancelada ou encerrada e não é reaberta; dados preservados, histórico e retenção não são restaurados nem apagados retroativamente.";
+
 fn rounded_major_decimal(numerator_minor: i64, divisor_minutes: i32) -> Option<String> {
     if numerator_minor < 0 || divisor_minutes <= 0 {
         return None;
@@ -182,6 +185,7 @@ fn period_json(
         "catalog_version": row.get::<i32, _>("catalog_version"),
         "provider_subscription_id": row.get::<String, _>("provider_subscription_id"),
         "access_state": row.get::<String, _>("access_state"),
+        "closure_effective_date": row.try_get::<Option<chrono::NaiveDate>, _>("period_closure_effective_date").ok().flatten().map(|value| value.to_string()),
         "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > chrono::Utc::now().date_naive(),
         "period_kind": if row.get::<bool, _>("renewal_period") { "renewal" } else { "initial" },
         "limit_amount": limit,
@@ -207,6 +211,12 @@ pub struct AcceptTrialInvitationRequest {
 pub struct CreateCheckoutSessionRequest {
     pub idempotency_key: String,
     pub plan_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateReactivationConsentRequest {
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -663,6 +673,220 @@ fn checkout_session_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_jso
     })
 }
 
+fn reactivation_consent_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-billing-reactivation-consent-v1",
+        "id": row.get::<Uuid, _>("id"),
+        "prior_billing_subscription_id": row.get::<Uuid, _>("prior_billing_subscription_id"),
+        "consent_version": row.get::<String, _>("consent_version"),
+        "notice": row.get::<String, _>("notice"),
+        "consent_source": row.get::<String, _>("consent_source"),
+        "expires_at": row.get::<chrono::DateTime<chrono::Utc>, _>("expires_at").to_rfc3339(),
+        "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
+        "consumed_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("consumed_at").ok().flatten().map(|value| value.to_rfc3339()),
+        "consumed_checkout_session_id": row.try_get::<Option<Uuid>, _>("consumed_checkout_session_id").ok().flatten(),
+        "idempotent_replay": replay,
+    })
+}
+
+fn reactivation_required_for_subscription(
+    status: &str,
+    cancel_effective_date: Option<chrono::NaiveDate>,
+    closure_effective_date: Option<chrono::NaiveDate>,
+    commercial_today: chrono::NaiveDate,
+) -> bool {
+    (status == "closed"
+        && closure_effective_date.is_none_or(|effective_date| effective_date <= commercial_today))
+        || (status == "cancelled"
+            && cancel_effective_date
+                .is_none_or(|effective_date| effective_date <= commercial_today))
+}
+
+async fn billing_closure_effective_date(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    billing_subscription_id: Uuid,
+) -> Result<Option<chrono::NaiveDate>, sqlx::Error> {
+    sqlx::query_scalar::<_, chrono::NaiveDate>(
+        "SELECT effective_date FROM billing_subscription_closures
+         WHERE workspace_id=$1 AND billing_subscription_id=$2",
+    )
+    .bind(workspace_id)
+    .bind(billing_subscription_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+pub async fn create_billing_reactivation_consent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateReactivationConsentRequest>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !request.confirmed {
+        return invitation_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_reactivation_consent",
+            "a reativação exige confirmação explícita do dono",
+        );
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !matches!(
+        require_billing_owner(&mut tx, auth.workspace_id, auth.user_id).await,
+        Ok(true)
+    ) {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode revalidar consentimento de reativação",
+        );
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
+        .bind(auth.workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let living_subscription = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM billing_subscriptions
+           WHERE workspace_id=$1 AND status IN ('active','past_due')
+        )",
+    )
+    .bind(auth.workspace_id)
+    .fetch_one(&mut *tx)
+    .await;
+    match living_subscription {
+        Ok(true) => {
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "billing_reactivation_not_required",
+                "já há assinatura vigente; não há reativação pendente",
+            );
+        }
+        Ok(false) => {}
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let subscription = sqlx::query(
+        "SELECT * FROM billing_subscriptions
+         WHERE workspace_id=$1 AND status IN ('cancelled','closed')
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let subscription = match subscription {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(subscription) = subscription else {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "billing_reactivation_not_required",
+            "não há assinatura anterior cancelada ou encerrada exigindo reativação",
+        );
+    };
+    let commercial_today = match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
+        .fetch_one(&mut *tx)
+        .await
+    {
+        Ok(today) => today,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let subscription_status = subscription.get::<String, _>("status");
+    let cancel_effective_date =
+        subscription.get::<Option<chrono::NaiveDate>, _>("cancel_effective_date");
+    let subscription_id = subscription.get::<Uuid, _>("id");
+    let closure_effective_date =
+        match billing_closure_effective_date(&mut tx, auth.workspace_id, subscription_id).await {
+            Ok(value) => value,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+    if subscription_status == "cancelled"
+        && cancel_effective_date.is_some_and(|effective_date| effective_date > commercial_today)
+    {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "billing_reactivation_reversal_available",
+            "o cancelamento ainda pode ser revertido; use a reversão antes de criar nova autorização",
+        );
+    }
+    if !reactivation_required_for_subscription(
+        &subscription_status,
+        cancel_effective_date,
+        closure_effective_date,
+        commercial_today,
+    ) {
+        return invitation_error(
+            StatusCode::CONFLICT,
+            "billing_reactivation_not_required",
+            "esta assinatura não exige consentimento de reativação agora",
+        );
+    }
+    let existing = sqlx::query(
+        "SELECT * FROM billing_reactivation_consents
+         WHERE workspace_id=$1 AND prior_billing_subscription_id=$2 AND consented_by_user_id=$3
+           AND consumed_at IS NULL AND expires_at > now()
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(auth.workspace_id)
+    .bind(subscription_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let existing = match existing {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if let Some(existing) = existing {
+        let body = reactivation_consent_json(&existing, true);
+        if tx.commit().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (StatusCode::OK, Json(body)).into_response();
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO billing_reactivation_consents
+         (workspace_id,id,prior_billing_subscription_id,consented_by_user_id,consent_version,notice,consent_source,expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,'account_owner_confirmation',now()+interval '30 minutes')
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(subscription_id)
+    .bind(auth.user_id)
+    .bind(REACTIVATION_CONSENT_VERSION)
+    .bind(REACTIVATION_CONSENT_NOTICE)
+    .fetch_optional(&mut *tx)
+    .await;
+    let inserted = match inserted {
+        Ok(Some(row)) => row,
+        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let body = reactivation_consent_json(&inserted, false);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::CREATED, Json(body)).into_response()
+}
+
 async fn require_billing_owner(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace_id: Uuid,
@@ -785,6 +1009,7 @@ pub async fn create_checkout_session(
            WHERE workspace_id=$1
              AND access_state IN ('trialing','active','read_only','suspended')
              AND NOT (plan_key = 'trial' AND access_state = 'trialing')
+             AND NOT fio_billing_closure_active(workspace_id, provider_subscription_id)
              AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
         )",
     )
@@ -801,6 +1026,72 @@ pub async fn create_checkout_session(
         }
         Ok(false) => {}
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let prior_reactivation_subscription = sqlx::query(
+        "SELECT * FROM billing_subscriptions
+         WHERE workspace_id=$1 AND status IN ('cancelled','closed')
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let prior_reactivation_subscription = match prior_reactivation_subscription {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let mut reactivation_consent_id = None;
+    if let Some(prior_subscription) = prior_reactivation_subscription {
+        let commercial_today =
+            match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
+                .fetch_one(&mut *tx)
+                .await
+            {
+                Ok(today) => today,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+        let prior_status = prior_subscription.get::<String, _>("status");
+        let prior_cancel_effective =
+            prior_subscription.get::<Option<chrono::NaiveDate>, _>("cancel_effective_date");
+        let prior_closure_effective = match billing_closure_effective_date(
+            &mut tx,
+            auth.workspace_id,
+            prior_subscription.get::<Uuid, _>("id"),
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if reactivation_required_for_subscription(
+            &prior_status,
+            prior_cancel_effective,
+            prior_closure_effective,
+            commercial_today,
+        ) {
+            let consent_id = sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT id FROM billing_reactivation_consents
+                 WHERE workspace_id=$1 AND prior_billing_subscription_id=$2 AND consented_by_user_id=$3
+                   AND consumed_at IS NULL AND expires_at > now()
+                 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(auth.workspace_id)
+            .bind(prior_subscription.get::<Uuid, _>("id"))
+            .bind(auth.user_id)
+            .fetch_optional(&mut *tx)
+            .await;
+            let consent_id = match consent_id {
+                Ok(value) => value.flatten(),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let Some(consent_id) = consent_id else {
+                return invitation_error(
+                    StatusCode::CONFLICT,
+                    "billing_reactivation_consent_required",
+                    "revalidar consentimento de reativação antes de criar novo checkout",
+                );
+            };
+            reactivation_consent_id = Some(consent_id);
+        }
     }
     let current_trial = sqlx::query(
         "SELECT provider_subscription_id, period_end FROM usage_periods
@@ -901,6 +1192,22 @@ pub async fn create_checkout_session(
     let Ok(Some(inserted)) = inserted else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    if let Some(consent_id) = reactivation_consent_id {
+        let consumed = sqlx::query(
+            "UPDATE billing_reactivation_consents
+             SET consumed_at=now(), consumed_checkout_session_id=$3
+             WHERE workspace_id=$1 AND id=$2 AND consumed_at IS NULL AND expires_at > now()",
+        )
+        .bind(auth.workspace_id)
+        .bind(consent_id)
+        .bind(inserted.get::<Uuid, _>("id"))
+        .execute(&mut *tx)
+        .await;
+        match consumed {
+            Ok(result) if result.rows_affected() == 1 => {}
+            _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    }
     let indexed = sqlx::query(
         "INSERT INTO checkout_provider_index (provider, provider_session_id, workspace_id, checkout_session_id)
          VALUES ('test-local',$1,$2,$3)",
@@ -1317,6 +1624,7 @@ pub async fn billing_test_webhook(
                 "SELECT plan_key, provider_subscription_id, access_state, period_end
                  FROM usage_periods
                  WHERE workspace_id=$1 AND access_state IN ('trialing','active','read_only','suspended')
+                   AND NOT fio_billing_closure_active(workspace_id, provider_subscription_id)
                    AND period_start <= CURRENT_DATE AND period_end > CURRENT_DATE
                  ORDER BY period_start DESC LIMIT 1 FOR UPDATE",
             )
@@ -3901,9 +4209,17 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let rows = match sqlx::query(
-        "SELECT *, (period_start > min(period_start) OVER (PARTITION BY provider_subscription_id)) AS renewal_period,
-                fio_billing_closure_active(workspace_id, provider_subscription_id) AS closure_effective
-         FROM usage_periods WHERE workspace_id = $1 ORDER BY period_start DESC LIMIT 24",
+        "SELECT up.*, (up.period_start > min(up.period_start) OVER (PARTITION BY up.provider_subscription_id)) AS renewal_period,
+                fio_billing_closure_active(up.workspace_id, up.provider_subscription_id) AS closure_effective,
+                period_closure.effective_date AS period_closure_effective_date
+         FROM usage_periods up
+         LEFT JOIN billing_subscriptions period_subscription
+           ON period_subscription.workspace_id = up.workspace_id
+          AND period_subscription.provider_subscription_id = up.provider_subscription_id
+         LEFT JOIN billing_subscription_closures period_closure
+           ON period_closure.workspace_id = period_subscription.workspace_id
+          AND period_closure.billing_subscription_id = period_subscription.id
+         WHERE up.workspace_id = $1 ORDER BY up.period_start DESC LIMIT 24",
     )
     .bind(auth.workspace_id)
     .fetch_all(&mut *tx)
@@ -3917,11 +4233,17 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
     let today = chrono::Utc::now().date_naive();
     for row in rows {
         let period_start = row.get::<chrono::NaiveDate, _>("period_start");
-        let (used, reserved, external_reserved) =
-            match totals_for_period(&mut tx, auth.workspace_id, period_start).await {
-                Ok(totals) => totals,
-                Err(status) => return status.into_response(),
-            };
+        let (used, reserved, external_reserved) = match totals_for_period(
+            &mut tx,
+            auth.workspace_id,
+            period_start,
+            &row.get::<String, _>("provider_subscription_id"),
+        )
+        .await
+        {
+            Ok(totals) => totals,
+            Err(status) => return status.into_response(),
+        };
         let item = period_json(&row, used, reserved, external_reserved);
         let period_end = row.get::<chrono::NaiveDate, _>("period_end");
         if current.is_none()
@@ -4055,6 +4377,58 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
     } else {
         None
     };
+    let mut reactivation_required = false;
+    let mut reactivation_reason = serde_json::Value::Null;
+    let mut active_reactivation_consent = None;
+    if let Some(subscription) = billing_subscription.as_ref() {
+        let commercial_today =
+            match sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
+                .fetch_one(&mut *tx)
+                .await
+            {
+                Ok(today) => today,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+        let subscription_status = subscription.get::<String, _>("status");
+        let closure_effective_date = match billing_closure_effective_date(
+            &mut tx,
+            auth.workspace_id,
+            subscription.get::<Uuid, _>("id"),
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        reactivation_required = reactivation_required_for_subscription(
+            &subscription_status,
+            subscription.get::<Option<chrono::NaiveDate>, _>("cancel_effective_date"),
+            closure_effective_date,
+            commercial_today,
+        );
+        if reactivation_required {
+            reactivation_reason = serde_json::json!(if subscription_status == "closed" {
+                "closed_subscription"
+            } else {
+                "cancelled_subscription_after_effective_date"
+            });
+            active_reactivation_consent = match sqlx::query(
+                "SELECT * FROM billing_reactivation_consents
+                 WHERE workspace_id=$1 AND prior_billing_subscription_id=$2 AND consented_by_user_id=$3
+                   AND consumed_at IS NULL AND expires_at > now()
+                 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(auth.workspace_id)
+            .bind(subscription.get::<Uuid, _>("id"))
+            .bind(auth.user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            {
+                Ok(row) => row,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+        }
+    }
     let latest_plan_change = match sqlx::query(
         "SELECT * FROM billing_subscription_plan_changes
          WHERE workspace_id = $1
@@ -4102,6 +4476,14 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             "payment_adjustments": billing_adjustments.iter().map(billing_adjustment_json).collect::<Vec<_>>(),
             "latest_plan_change": latest_plan_change.as_ref().map(|row| billing_plan_change_json(row, false)),
             "latest_cancellation": latest_cancellation.as_ref().map(cancellation_event_json),
+            "reactivation": {
+                "schema": "fio-reactivation-consent-state-v1",
+                "required": reactivation_required,
+                "reason": reactivation_reason,
+                "consent_version": REACTIVATION_CONSENT_VERSION,
+                "notice": REACTIVATION_CONSENT_NOTICE,
+                "active_consent": active_reactivation_consent.as_ref().map(|row| reactivation_consent_json(row, false)),
+            },
             "latest_checkout": latest_checkout.as_ref().map(|row| checkout_session_json(row, false)),
             "support": {
                 "read_access_after_cancel": true,

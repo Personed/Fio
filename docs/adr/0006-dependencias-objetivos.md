@@ -16,10 +16,10 @@ F20 precisa retomar entregas entre projetos sem transferir fatos, mensagens, dec
 
 ## Consequências
 
-- A primeira fatia cobre vínculos, prevenção de ciclos, idempotência, escopo de fatos, revisão exata, dois modos iniciais, continuidade após queda/reinício/repetição e remoção durável do vínculo quando o acesso ao projeto é revogado.
-- A interface permite revisar vínculos/eventos e registrar a escolha do dono por predecessor/critério/modo. Passos `wait` de planos ativos com condição `goal_dependency` correspondente são retomados sem mudar a versão do objetivo. Ainda não há fluxo completo de nova falha/correção em múltiplas revisões, reteste/entrega posterior nem propagação de correção comum por clientes.
-- O vetor de revisão é um marcador estático de serviço/protocolo nesta fatia; versões operacionais detalhadas por aplicativo/cliente continuam pendentes.
-- Nenhuma mensagem, decisão ou permissão é transferida entre projetos ou clientes.
+- A implementação cobre vínculos, prevenção de ciclos, idempotência, escopo de fatos, revisão exata, dois modos, continuidade após queda/reinício/repetição e remoção durável do vínculo quando o acesso ao projeto é revogado.
+- A interface permite revisar vínculos/eventos e registrar a escolha do dono por predecessor/critério/modo. Passos `wait` de planos ativos com condição `goal_dependency` correspondente são retomados sem mudar a versão do objetivo.
+- A mesma correção comum atualiza os objetivos/compromissos de entrega elegíveis ligados a clientes distintos de forma independente. Nenhuma mensagem, decisão ou permissão é transferida entre projetos ou clientes; retorno/implantação completos continuam em F60.
+- O vetor registra serviço/protocolo, revisões dos objetivos e HEADs dos projetos predecessor/dependente conhecidos na criação do vínculo. Reteste funcional da correção e preparação completa da entrega posterior continuam em F28/F24.
 
 ## Alternativas consideradas
 

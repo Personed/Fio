@@ -1,6 +1,6 @@
-# Evidência F20 — primeira fatia de dependências entre objetivos
+# Evidência F20 — dependências entre objetivos
 
-Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos, condição de liberação, prevenção de ciclos, retomada por prova compatível, remoção por acesso revogado, interface do dono e caminhos iniciais `wait_fix`/`use_stable`. Cobre integração transacional com passos `wait` de planos ativos em ambos os modos e injeção automática da espera em rascunho novo antes do primeiro efeito e recusa de ativação quando ela é removida. Não cobre geração automática desses passos pelo modelo, fluxo completo de nova falha/correção entre revisões, reteste/entrega posterior nem propagação completa de compromissos/entregas por clientes.
+Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos, condição de liberação, prevenção de ciclos, retomada por prova compatível, remoção por acesso revogado, interface do dono e caminhos `wait_fix`/`use_stable`. Cobre integração transacional com passos `wait` de planos ativos em ambos os modos e injeção automática da espera em rascunho novo antes do primeiro efeito e recusa de ativação quando ela é removida. A correção comum atualiza os objetivos/compromissos de entrega elegíveis ligados a clientes distintos, sem transferir cliente, mensagem, decisão ou concessão entre eles. Reteste funcional da correção, preparação completa da entrega posterior e reconciliação de implantação/retornos devidos pertencem a F28/F60 e não são critérios ocultos desta issue.
 
 ## Comando e ambiente
 
@@ -29,4 +29,4 @@ Escopo: vínculos explícitos entre objetivos do mesmo espaço, escopo de fatos,
 
 ## Limitações
 
-Prova usa webhook GitHub sintético autorizado, não homologação externa. A integração cobre passos `wait` já existentes em planos ativos, injeção em rascunhos novos e bloqueio de ativação sem a espera; ainda falta executar reteste/entrega completa em ações posteriores. A continuação completa da correção comum entre clientes permanece aberta na issue #21.
+Prova usa webhook GitHub sintético autorizado, não homologação externa. Os dois repositórios do cenário são registros de teste `motor` e `aplicativo`, suficientes para exercitar a fronteira desta issue porque a integração GitHub normaliza o mesmo evento `check_run`; autenticidade/revogação real de provedor seguem nas integrações externas. A continuação enfileirada executa o próximo passo persistido, mas o reteste funcional completo e a preparação da entrega posterior são escopo de F28/F60, não desta issue.

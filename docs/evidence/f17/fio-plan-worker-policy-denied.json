@@ -1,0 +1,8 @@
+{
+  "outcome": "blocked",
+  "plan_id": "c2bc7c5e-a38d-4b10-844f-117924088290",
+  "processed": true,
+  "reason": "ferramenta project.read desabilitada ou fora do piloto",
+  "step_id": "e9627fbc-4644-4a4b-8db1-72521b9722af",
+  "step_status": "blocked"
+}

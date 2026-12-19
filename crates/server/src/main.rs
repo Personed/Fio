@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use fio_adapters::PostgresAdapter;
 use fio_app::{LiveStatus, ReadyStatus};
@@ -24,6 +24,7 @@ mod goals;
 mod integrations;
 mod memory;
 mod model_invocations;
+mod plans;
 mod project_facts;
 mod tool_policies;
 
@@ -234,6 +235,28 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/goals/{goal_id}/history": {
                 "get": { "summary": "Lista histórico materializado do objetivo", "responses": { "200": { "description": "Histórico" }, "404": { "description": "Objetivo ausente" } } }
             },
+            "/v1/goals/{goal_id}/plans": {
+                "post": { "summary": "Cria rascunho editável de plano a partir de inferência concluída", "responses": { "201": { "description": "Plano criado" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Inferência, revisão ou ambiguidade impede criação" } } },
+                "get": { "summary": "Lista planos, extração, perguntas, cursor e passos", "responses": { "200": { "description": "Planos" } } }
+            },
+            "/v1/goal-plans/{plan_id}": {
+                "patch": { "summary": "Edita rascunho de plano com revisão esperada e validação tipada; espera pode nomear um check GitHub exato", "responses": { "200": { "description": "Plano editado" }, "409": { "description": "Conflito de revisão ou estado" } } }
+            },
+            "/v1/goal-plans/{plan_id}/interrupt": {
+                "post": { "summary": "Interrompe plano ativo com motivo explícito e impede trabalho adicional após a pausa", "responses": { "200": { "description": "Plano pausado" }, "409": { "description": "Revisão ou estado não interrompível" } } }
+            },
+            "/v1/goal-plans/{plan_id}/cancel": {
+                "post": { "summary": "Cancela plano ativo/pausado com motivo e descarta trabalho atrasado", "responses": { "200": { "description": "Plano cancelado" }, "409": { "description": "Revisão ou estado não cancelável" } } }
+            },
+            "/v1/goal-plans/{plan_id}/resume": {
+                "post": { "summary": "Retoma espera autorizada ou interrupção manual sem inferência ociosa; checks nomeados também retomam pelo webhook durável", "responses": { "200": { "description": "Plano retomado" }, "409": { "description": "Cursor ou revisão não retomável" } } }
+            },
+            "/v1/goal-plans/{plan_id}/revisions": {
+                "get": { "summary": "Lista revisões imutáveis do plano", "responses": { "200": { "description": "Revisões" } } }
+            },
+            "/v1/goal-plans/{plan_id}/activate": {
+                "post": { "summary": "Ativa plano revisado com respostas tipadas às perguntas essenciais, limites, captura de ferramentas e primeiro passo somente leitura", "responses": { "200": { "description": "Plano ativo" }, "409": { "description": "Revisão, ambiguidade, ferramenta indisponível ou plano ativo divergente" } } }
+            },
             "/v1/goals/{goal_id}/model-invocations": {
                 "post": { "summary": "Autoriza inferência de modelo com reserva, fila durável e modelo explícito", "responses": { "201": { "description": "Invocação criada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Modelo, orçamento ou autorização indisponível" } } },
                 "get": { "summary": "Lista recibos sanitizados de invocações do objetivo", "responses": { "200": { "description": "Invocações" } } }
@@ -370,6 +393,31 @@ fn app(state: AppState) -> Router {
         .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
         .route("/v1/goals/{goal_id}/costs", get(costs::goal_costs))
+        .route(
+            "/v1/goals/{goal_id}/plans",
+            post(plans::create_goal_plan).get(plans::list_goal_plans),
+        )
+        .route("/v1/goal-plans/{plan_id}", patch(plans::patch_goal_plan))
+        .route(
+            "/v1/goal-plans/{plan_id}/revisions",
+            get(plans::list_goal_plan_revisions),
+        )
+        .route(
+            "/v1/goal-plans/{plan_id}/activate",
+            post(plans::activate_goal_plan),
+        )
+        .route(
+            "/v1/goal-plans/{plan_id}/interrupt",
+            post(plans::interrupt_goal_plan),
+        )
+        .route(
+            "/v1/goal-plans/{plan_id}/cancel",
+            post(plans::cancel_goal_plan),
+        )
+        .route(
+            "/v1/goal-plans/{plan_id}/resume",
+            post(plans::resume_goal_plan),
+        )
         .route(
             "/v1/goals/{goal_id}/model-invocations",
             post(model_invocations::create_model_invocation)

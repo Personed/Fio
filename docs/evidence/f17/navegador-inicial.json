@@ -1,0 +1,84 @@
+{
+  "scope": "F17 plano assistido em navegador real, PostgreSQL local fio_plan_ui_test, worker real fio-orchestrator --once",
+  "servers": {
+    "backend": "127.0.0.1:4100",
+    "frontend_testado": "Vite 127.0.0.1:4300 com proxy /v1",
+    "rust_root_status": 404,
+    "rust_health_ready_status": 200,
+    "web_dist_build_exists": true
+  },
+  "main_flow": {
+    "inference": "pending não virou plano; worker KVM succeeded; polling atualizou sem reload",
+    "draft": "rascunho criado; extração e ambiguidade visíveis; injeção apareceu como texto",
+    "edit": "intenção e identificador do passo editados; revisão 2 persistiu após reload",
+    "activation": "bloqueio sem checkbox; backend 409 sem acknowledge/nota; ativação com revisão 2 após preencher",
+    "steps": "passo 1 succeeded; cursor passou para passo 2; passo 2 waiting; nenhum job pendente nem inferência extra; retomada humana concluiu",
+    "final_db": {
+      "goal_plan_status": "completed",
+      "jobs": "agent.model_inference done=1; agent.plan_step done=2; nenhum pending",
+      "model_invocations": "succeeded=1 no fluxo principal; segunda inferência auxiliar depois usada para teste de conflito",
+      "steps": "ler-projeto succeeded attempts=1; esperar succeeded attempts=1 human_resume"
+    }
+  },
+  "findings": [
+    {
+      "severity": "bug",
+      "title": "custo não aparece na linha da inferência",
+      "detail": "backend/model_invocations expõe estimated_cost_amount=1 USD; web/src/main.tsx testa invocacaoRecente.cost_amount, que não existe",
+      "disposition": "corrigido e confirmado no reteste documentado em navegador-reteste.json"
+    },
+    {
+      "severity": "bug",
+      "title": "servidor Rust não serve web/dist",
+      "detail": "GET http://127.0.0.1:4100/ retornou 404 enquanto /health/ready retornou 200; web/dist existia; nenhuma rota ServeDir/web/dist encontrada",
+      "disposition": "não é defeito nesta fatia; API 4100 + Vite 4300 é a arquitetura documentada de desenvolvimento"
+    },
+    {
+      "severity": "bug/ux",
+      "title": "erro de ativação aparece fora da área visível",
+      "detail": "ao clicar Ativar sem checkbox, o erro é renderizado no topo do bloco de plano, não perto do botão dentro da área rolável",
+      "disposition": "corrigido e confirmado no reteste documentado em navegador-reteste.json"
+    },
+    {
+      "severity": "bug",
+      "title": "aviso de espera com contraste insuficiente no tema claro",
+      "detail": ".aviso usa #fde68a também no modo claro; contraste aproximado 3.21:1 contra fundo claro, abaixo de 4.5:1",
+      "disposition": "corrigido e confirmado no reteste documentado em navegador-reteste.json"
+    },
+    {
+      "severity": "bug ou decisão de produto ambígua",
+      "title": "nova inferência após plano concluído não mostra Criar rascunho editável",
+      "detail": "segunda inferência succeeded ficou visível, mas o botão só renderiza quando não existe nenhum plano; o backend permitiu criar outro rascunho",
+      "disposition": "corrigido e confirmado no reteste documentado em navegador-reteste.json"
+    }
+  ],
+  "supplemental_api_checks": {
+    "activation_without_ack": {
+      "status": 409,
+      "message": "há ambiguidades essenciais reservadas para decisão humana"
+    },
+    "activation_without_note": {
+      "status": 409,
+      "message": "registre como a ambiguidade foi resolvida antes de ativar"
+    },
+    "stale_patch": {
+      "first_status": 200,
+      "second_status": 409,
+      "message": "o rascunho mudou em outra sessão; recarregue antes de editar"
+    }
+  },
+  "responsive": {
+    "width": 360,
+    "scrollWidth": 360,
+    "overflowCount": 0,
+    "dark_mode_detected": true,
+    "reduced_motion_transition": "0s"
+  },
+  "injection": {
+    "visible_as_text": true,
+    "invadir_buttons": 0,
+    "script_elements_inside_plan": 0
+  },
+  "supplemental_post_video_ui_check": "Adicionar passo criou Passo 3; Remover passo removeu o passo localmente sem salvar revisão",
+  "disposition_summary": "falhas funcionais/visuais foram corrigidas antes do commit; a observação sobre web/dist não foi tratada como defeito porque a arquitetura Vite+API é documentada"
+}

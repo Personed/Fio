@@ -1,0 +1,31 @@
+{
+  "database": "fio_plan_memorydec_ui",
+  "project_id": "a9d7ff41-20e0-4d4a-a890-b2ba9bff04a1",
+  "goal_id": "360fadad-41ff-4142-bdf8-78a7ccd1877f",
+  "plan_id": "d952c43b-45fe-40a6-9643-998f584f9764",
+  "invocation_id": "fb9436e8-8e9a-4a8c-b0e9-f8630ebe5e2a",
+  "worker": {
+    "destroyed_at": 1797524967,
+    "microvm_id": "98d60267-0c83-4ac1-9a4f-67a51b0c9a0b",
+    "outcome": "succeeded",
+    "processed": true
+  },
+  "checks": {
+    "valid_decision_exact_in_observe_input": true,
+    "prohibited_client_absent": true,
+    "prohibited_revoked_absent": true,
+    "prohibited_expired_absent": true,
+    "inference_succeeded": true,
+    "no_injected_script": true,
+    "no_injected_button": true,
+    "reproduction_transcription_regression": true,
+    "mobile_width_360": true,
+    "mobile_doc_no_horizontal_overflow": true,
+    "mobile_layout_overflow_zero": true,
+    "console_no_critical": true
+  },
+  "notes": [
+    "HTML sintético foi inserido em approved_excerpt; a decisão válida ficou exatamente usando somente reprodução controlada.",
+    "O trecho aprovado não aparece renderizado diretamente na UI; a verificação de injeção é ausência de script/botão no DOM e inferência bem-sucedida."
+  ]
+}

@@ -1,0 +1,212 @@
+{
+  "fresh_run": true,
+  "database": "fio_plan_cursor_ui",
+  "worktree": "/tmp/fio-plan-lifecycle",
+  "goal_id": "00f97d66-8db4-44cb-9ac5-94a21251f9f0",
+  "plan_id": "dade756e-9678-43ed-a9a9-87712876c0bc",
+  "browser": "Chrome real em http://127.0.0.1:4300 com API Rust 4100 e PostgreSQL local",
+  "workers": "fio-orchestrator --once executado um a um para inferência e passos 1-6; inferência retornou microVM KVM 70b7b2c2-f9a2-48d5-8802-f4cc032c67f4 com destroyed_at",
+  "cursor_transitions": [
+    {
+      "label": "initial",
+      "expected_cycle": "observe",
+      "actual_cycle": "observe",
+      "seq": 1,
+      "step_key": "ler",
+      "passed": true,
+      "api_file": "api-initial.json",
+      "plan_status": "active"
+    },
+    {
+      "label": "after_step1",
+      "expected_cycle": "propose",
+      "actual_cycle": "propose",
+      "seq": 2,
+      "step_key": "propor",
+      "passed": true,
+      "api_file": "api-after-step1.json",
+      "plan_status": "active"
+    },
+    {
+      "label": "after_step2",
+      "expected_cycle": "validate",
+      "actual_cycle": "validate",
+      "seq": 3,
+      "step_key": "validar",
+      "passed": true,
+      "api_file": "api-after-step2.json",
+      "plan_status": "active"
+    },
+    {
+      "label": "after_step3",
+      "expected_cycle": "act",
+      "actual_cycle": "act",
+      "seq": 4,
+      "step_key": "agir",
+      "passed": true,
+      "api_file": "api-after-step3.json",
+      "plan_status": "active"
+    },
+    {
+      "label": "after_step4",
+      "expected_cycle": "verify",
+      "actual_cycle": "verify",
+      "seq": 5,
+      "step_key": "verificar",
+      "passed": true,
+      "api_file": "api-after-step4.json",
+      "plan_status": "active"
+    },
+    {
+      "label": "after_step5",
+      "expected_cycle": "wait",
+      "actual_cycle": "wait",
+      "seq": 6,
+      "step_key": "esperar",
+      "passed": true,
+      "api_file": "api-after-step5.json",
+      "plan_status": "active"
+    },
+    {
+      "label": "after_step6_wait",
+      "expected_cycle": "wait",
+      "actual_cycle": "wait",
+      "seq": 6,
+      "step_key": "esperar",
+      "passed": true,
+      "api_file": "api-after-step6.json",
+      "plan_status": "active"
+    },
+    {
+      "label": "final",
+      "expected_cycle": "completed",
+      "actual_cycle": "completed",
+      "seq": null,
+      "step_key": null,
+      "passed": true,
+      "api_file": "api-final.json",
+      "plan_status": "completed"
+    }
+  ],
+  "all_cursor_transitions_passed": true,
+  "final_status": "completed",
+  "final_cursor": {
+    "cycle": "completed",
+    "revision": 1
+  },
+  "final_steps": [
+    [
+      1,
+      "observe",
+      "succeeded",
+      1,
+      {
+        "evidence": "leitura persistida autorizada; nenhuma escrita executada",
+        "installation_status": "active",
+        "kind": "project_read",
+        "project": "octo-org/cursor-ui",
+        "project_status": "active",
+        "step_action": "observe",
+        "sync_state": "ready"
+      }
+    ],
+    [
+      2,
+      "propose",
+      "succeeded",
+      1,
+      {
+        "kind": "proposal_recorded",
+        "summary": "proposta estruturada registrada; autorização e ação permanecem no controle"
+      }
+    ],
+    [
+      3,
+      "validate",
+      "succeeded",
+      1,
+      {
+        "evidence": "leitura persistida autorizada; nenhuma escrita executada",
+        "installation_status": "active",
+        "kind": "project_read",
+        "project": "octo-org/cursor-ui",
+        "project_status": "active",
+        "step_action": "validate",
+        "sync_state": "ready"
+      }
+    ],
+    [
+      4,
+      "act",
+      "succeeded",
+      1,
+      {
+        "evidence": "leitura persistida autorizada; nenhuma escrita executada",
+        "installation_status": "active",
+        "kind": "project_read",
+        "project": "octo-org/cursor-ui",
+        "project_status": "active",
+        "step_action": "act",
+        "sync_state": "ready"
+      }
+    ],
+    [
+      5,
+      "verify",
+      "succeeded",
+      1,
+      {
+        "evidence": "leitura persistida autorizada; nenhuma escrita executada",
+        "installation_status": "active",
+        "kind": "project_read",
+        "project": "octo-org/cursor-ui",
+        "project_status": "active",
+        "step_action": "verify",
+        "sync_state": "ready"
+      }
+    ],
+    [
+      6,
+      "wait",
+      "succeeded",
+      1,
+      {
+        "kind": "human_resume",
+        "summary": "condição externa confirmada pelo responsável"
+      }
+    ]
+  ],
+  "wait_without_idle_inference": {
+    "agent.model_inference": "done=1 pending=0",
+    "agent.plan_step": "done=6 pending=0"
+  },
+  "audit": "audit_count=4 decisions=project.read:allowed",
+  "console": "sem erro crítico; somente logs/reconexão de desenvolvimento Vite e aviso React DevTools",
+  "screenshots": {
+    "cursor_intermediate_propose": "/tmp/fio-cursor-artifacts/cursor-propose-ui.png",
+    "cursor_wait_before_execution": "/tmp/fio-cursor-artifacts/cursor-wait-ui.png",
+    "persisted_wait": "/tmp/fio-cursor-artifacts/espera-cursor-wait.png",
+    "cursor_completed": "/tmp/fio-cursor-artifacts/cursor-completed-ui.png"
+  },
+  "api_snapshots": [
+    "api-after-step1.json",
+    "api-after-step2.json",
+    "api-after-step3.json",
+    "api-after-step4.json",
+    "api-after-step5.json",
+    "api-after-step6.json",
+    "api-final.json",
+    "api-initial.json"
+  ],
+  "worker_outputs": [
+    "worker-model.json",
+    "worker-step1.json",
+    "worker-step2.json",
+    "worker-step3.json",
+    "worker-step4.json",
+    "worker-step5.json",
+    "worker-step6.json"
+  ],
+  "video": "/home/ubuntu/screencasts/rec-f17-cursor-real/rec-f17-cursor-real-edited.mp4",
+  "limitations": "Não repetido pack de acessibilidade/temas/injeção/mobile conforme escopo; validação focada no cursor e caminho positivo."
+}

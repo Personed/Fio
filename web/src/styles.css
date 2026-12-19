@@ -287,6 +287,75 @@ pre {
   padding: .7rem;
 }
 
+
+.plano-agente {
+  display: grid;
+  gap: .8rem;
+  border: 1px solid rgba(52,211,153,.24);
+  border-radius: 1rem;
+  padding: .9rem;
+  background: rgba(16,185,129,.055);
+  overflow-wrap: anywhere;
+}
+.plano-topo {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+}
+.plano-topo span, .invocacao-estado { color: #aab4c8; font-size: .9rem; }
+.inferencia-controle, .plano-editor, .execucao-plano, .ativacao-plano, .retomada-espera, .ciclo-vida-plano {
+  display: grid;
+  gap: .7rem;
+  border: 1px solid rgba(255,255,255,.1);
+  border-radius: .9rem;
+  padding: .75rem;
+  background: rgba(0,0,0,.14);
+}
+.linha-controle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .55rem;
+  align-items: end;
+}
+.extracao-plano summary { cursor: pointer; font-weight: 700; }
+.extracao-plano ul { margin-bottom: 0; }
+.passo-editor {
+  display: grid;
+  gap: .7rem;
+  border: 1px solid rgba(103,232,249,.18);
+  border-radius: .85rem;
+  padding: .75rem;
+  margin: 0;
+}
+.passo-editor legend { padding: 0 .35rem; color: #a5f3fc; font-weight: 700; }
+.confirmacao {
+  display: flex;
+  grid-template-columns: none;
+  flex-direction: row;
+  align-items: center;
+  gap: .55rem;
+}
+.confirmacao input { width: auto; }
+.passos-execucao {
+  display: grid;
+  gap: .55rem;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+.passos-execucao li {
+  display: grid;
+  gap: .15rem;
+  padding: .55rem;
+  border-left: 3px solid rgba(148,163,184,.5);
+  background: rgba(255,255,255,.045);
+  border-radius: .45rem;
+}
+.passos-execucao li.passo-succeeded { border-left-color: #34d399; }
+.passos-execucao li.passo-waiting { border-left-color: #fbbf24; }
+.passos-execucao li.passo-blocked, .passos-execucao li.passo-failed { border-left-color: #f87171; }
+.passos-execucao span, .passos-execucao small { color: #aab4c8; }
+
 @media (prefers-color-scheme: light) {
   :root { color: #182033; background: #f5f7fb; }
   body {
@@ -332,6 +401,17 @@ pre {
   .resposta-privada strong { color: #1d4ed8; }
   button.danger { color: #991b1b; border-color: rgba(153,27,27,.45); }
   .fontes-entrega, .alternativa-textual { border-color: rgba(15,23,42,.14); }
+  .plano-agente, .inferencia-controle, .plano-editor, .execucao-plano, .ativacao-plano, .retomada-espera, .ciclo-vida-plano {
+    background: rgba(255,255,255,.72);
+    border-color: rgba(15,23,42,.14);
+    color: #182033;
+  }
+  .plano-topo span, .invocacao-estado, .passos-execucao span, .passos-execucao small { color: #46516a; }
+  .aviso { color: #92400e; }
+  .passo-editor { border-color: rgba(14,165,183,.28); }
+  .passo-editor legend { color: #0e7490; }
+  .passos-execucao li { background: rgba(255,255,255,.68); }
+
 }
 
 
@@ -341,7 +421,8 @@ pre {
   .conta-menu { width: 100%; }
   .tabs { grid-template-columns: 1fr; }
   dl div { grid-template-columns: 1fr; gap: .1rem; }
-  .bloco-topo { display: grid; }
+  .bloco-topo, .linha-controle { display: grid; }
+  .linha-controle { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

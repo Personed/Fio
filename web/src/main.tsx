@@ -125,6 +125,105 @@ type CustosObjetivo = {
   };
 };
 
+
+type PlanoPergunta = {
+  key: string;
+  kind: string;
+  text: string;
+};
+
+type ExtracaoPlano = {
+  outcome?: string;
+  deadline?: string | null;
+  projects?: string[];
+  dependencies?: string[];
+  max_cost?: { amount: number; currency: string };
+  acceptance_criteria?: string[];
+  observed_bug?: string | null;
+  cause_hypotheses?: string[];
+  ambiguities?: Array<{ marker: string; decision: string }>;
+  reproduction_steps?: string[];
+  report_expected_result?: string | null;
+  required_proof?: string | null;
+  transcription_confirmed?: boolean;
+  questions?: PlanoPergunta[];
+  source_title?: string;
+};
+
+type PlanoPasso = {
+  id: string;
+  seq: number;
+  step_key: string;
+  action: 'observe' | 'propose' | 'validate' | 'act' | 'verify' | 'wait';
+  tool: string | null;
+  target: string | null;
+  expected_revision: string | null;
+  max_units: number;
+  required_evidence: string[];
+  wait_condition: string | null;
+  status: string;
+  attempts: number;
+  no_progress_count: number;
+  result: Record<string, unknown>;
+  last_error: string;
+};
+
+type InterrupcaoPlano = {
+  kind?: string;
+  reason?: string;
+  resumed?: boolean;
+  resume_reason?: string;
+};
+
+type Plano = {
+  id: string;
+  goal_id: string;
+  model_invocation_id: string;
+  revision: number;
+  status: 'draft' | 'active' | 'paused' | 'completed' | 'cancelled' | 'superseded';
+  intent: string;
+  extraction: ExtracaoPlano;
+  questions: PlanoPergunta[];
+  cursor: Record<string, unknown>;
+  activation_notes: Record<string, unknown>;
+  tool_revisions: Record<string, number>;
+  interruption: InterrupcaoPlano;
+  cancelled_at: string | null;
+  max_duration_ms: number;
+  max_repetitions: number;
+  created_at: string;
+  updated_at: string;
+  activated_at: string | null;
+  completed_at: string | null;
+  steps: PlanoPasso[];
+};
+
+type InvocacaoModelo = {
+  id: string;
+  goal_id: string;
+  selected_model: string;
+  provider: string;
+  price_version: string;
+  status: string;
+  error_kind?: string | null;
+  latency_ms?: number | null;
+  estimated_cost_amount?: number | null;
+  attempt: number;
+  retry_of?: string | null;
+  goal_version?: number | null;
+  goal_revision?: number | null;
+};
+
+type EdicaoPasso = {
+  id: string;
+  action: PlanoPasso['action'];
+  tool: string;
+  target: string;
+  wait_condition: string;
+  max_units: number;
+  required_evidence: string;
+};
+
 function cookie(name: string) {
   return document.cookie
     .split(';')
@@ -284,6 +383,469 @@ function BlocoEntrega({
   );
 }
 
+function erroLegivel(error: unknown, fallback: string) {
+  if (!(error instanceof Error) || !error.message) return fallback;
+  try {
+    const parsed = JSON.parse(error.message) as { message?: string; error?: string };
+    return parsed.message ?? parsed.error ?? fallback;
+  } catch {
+    return error.message.length < 180 ? error.message : fallback;
+  }
+}
+
+function textoLista(valores?: string[]) {
+  return valores?.length ? valores.join(', ') : 'não informado';
+}
+
+function resumoResultadoPasso(result: Record<string, unknown>) {
+  const summary = typeof result.summary === 'string' ? result.summary : '';
+  const kind = typeof result.kind === 'string' ? result.kind : '';
+  const project = typeof result.project === 'string' ? result.project : '';
+  return [kind, project, summary].filter(Boolean).join(' · ') || 'sem resultado ainda';
+}
+
+function erroInferencia(invocacao: InvocacaoModelo) {
+  const kind = invocacao.error_kind || '';
+  const mensagens: Record<string, string> = {
+    invalid_plan: 'resposta inválida ou repetitiva contida antes de qualquer ação',
+    output_truncated: 'saída truncada do modelo; nenhuma ação executada',
+    model_mismatch: 'provedor trocou o modelo selecionado; execução recusada',
+    model_unavailable: 'modelo selecionado indisponível; nenhum modelo substituto foi usado',
+    executor_unavailable: 'executor Firecracker/KVM indisponível; não houve fallback no host',
+    authorization_expired: 'autorização expirou antes do efeito',
+    execution_error: 'falha de execução; resultado preservado para reconciliação',
+  };
+  return kind ? mensagens[kind] || `falha tipada ${kind}` : '';
+}
+
+function respostasAtivacao(notas: Record<string, unknown>) {
+  const respostas = notas.question_answers;
+  if (!respostas || typeof respostas !== 'object' || Array.isArray(respostas)) return [] as Array<[string, string]>;
+  return Object.entries(respostas as Record<string, unknown>)
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0);
+}
+
+function edicaoInicial(plano: Plano) {
+  return {
+    intent: plano.intent,
+    steps: plano.steps.map((passo) => ({
+      id: passo.step_key,
+      action: passo.action,
+      tool: passo.tool ?? '',
+      target: passo.target ?? '',
+      wait_condition: passo.wait_condition ?? '',
+      max_units: passo.max_units,
+      required_evidence: passo.required_evidence.join(', '),
+    })),
+  };
+}
+
+function SecaoPlanoObjetivo({
+  objetivo,
+  planos,
+  invocacoes,
+  onMudou,
+}: {
+  objetivo: Objetivo;
+  planos: Plano[];
+  invocacoes: InvocacaoModelo[];
+  onMudou: () => Promise<void>;
+}) {
+  const plano = planos[0];
+  const invocacaoRecente = invocacoes[0];
+  const invocacaoApta = invocacoes.find((invocacao) => invocacao.status === 'succeeded');
+  const [modelo, setModelo] = useState('modelo-teste-v1');
+  const [edicao, setEdicao] = useState<{ intent: string; steps: EdicaoPasso[] }>({ intent: '', steps: [] });
+  const [reconhecePerguntas, setReconhecePerguntas] = useState(false);
+  const [notaResolucao, setNotaResolucao] = useState('');
+  const [respostasPerguntas, setRespostasPerguntas] = useState<Record<string, string>>({});
+  const [duracaoMinutos, setDuracaoMinutos] = useState(15);
+  const [repeticoes, setRepeticoes] = useState(3);
+  const [motivoRetomada, setMotivoRetomada] = useState('condição externa confirmada pelo responsável');
+  const [motivoCiclo, setMotivoCiclo] = useState('');
+  const [erro, setErro] = useState('');
+  const [ocupado, setOcupado] = useState('');
+
+  useEffect(() => {
+    if (!plano) return;
+    setEdicao(edicaoInicial(plano));
+    setDuracaoMinutos(Math.max(1, Math.round(plano.max_duration_ms / 60000)));
+    setRepeticoes(plano.max_repetitions);
+    setReconhecePerguntas(false);
+    setNotaResolucao('');
+    setRespostasPerguntas({});
+    setMotivoCiclo('');
+  }, [plano?.id, plano?.revision, plano?.status]);
+
+  async function executar(rotulo: string, acao: () => Promise<void>) {
+    setErro('');
+    setOcupado(rotulo);
+    try {
+      await acao();
+      await onMudou();
+    } catch (error) {
+      setErro(erroLegivel(error, 'A operação não foi concluída; nenhuma permissão foi ampliada.'));
+    } finally {
+      setOcupado('');
+    }
+  }
+
+  async function criarInvocacao(retryOf?: string) {
+    const selecionado = modelo.trim();
+    if (!selecionado) {
+      setErro('Escolha explicitamente o modelo antes de reservar a inferência.');
+      return;
+    }
+    await executar('reservando inferência', async () => {
+      await api(`/v1/goals/${objetivo.id}/model-invocations`, mutacao('POST', {
+        idempotency_key: crypto.randomUUID(),
+        selected_model: selecionado,
+        retry_of: retryOf ?? null,
+      }));
+    });
+  }
+
+  async function criarPlano() {
+    if (!invocacaoApta) return;
+    await executar('criando rascunho', async () => {
+      await api(`/v1/goals/${objetivo.id}/plans`, mutacao('POST', {
+        idempotency_key: crypto.randomUUID(),
+        model_invocation_id: invocacaoApta.id,
+      }));
+    });
+  }
+
+  function atualizarPasso(indice: number, campo: keyof EdicaoPasso, valor: string | number) {
+    setEdicao((atual) => ({
+      ...atual,
+      steps: atual.steps.map((passo, posicao) => (posicao === indice ? { ...passo, [campo]: valor } : passo)),
+    }));
+  }
+
+  async function salvarPlano() {
+    if (!plano) return;
+    const passos = edicao.steps.map((passo) => ({
+      id: passo.id.trim(),
+      action: passo.action,
+      tool: passo.tool.trim() || null,
+      target: passo.target.trim() || null,
+      expected_revision: null,
+      max_units: Math.max(0, Number(passo.max_units) || 0),
+      required_evidence: passo.required_evidence.split(',').map((item) => item.trim()).filter(Boolean),
+      wait_condition: passo.wait_condition.trim() || null,
+    }));
+    if (!edicao.intent.trim() || passos.length === 0 || passos.some((passo) => !passo.id)) {
+      setErro('Informe a intenção e um identificador para cada passo antes de salvar.');
+      return;
+    }
+    if (new Set(passos.map((passo) => passo.id)).size !== passos.length) {
+      setErro('Os identificadores dos passos precisam ser únicos.');
+      return;
+    }
+    await executar('salvando revisão', async () => {
+      await api(`/v1/goal-plans/${plano.id}`, mutacao('PATCH', {
+        expected_revision: plano.revision,
+        intent: edicao.intent.trim(),
+        steps: passos,
+      }));
+    });
+  }
+
+  async function ativarPlano() {
+    if (!plano) return;
+    if (!reconhecePerguntas) {
+      setErro('Revise a extração, as ambiguidades e os limites antes de ativar.');
+      return;
+    }
+    const pendente = plano.questions.find((pergunta) => !(respostasPerguntas[pergunta.key] || '').trim());
+    if (pendente) {
+      setErro(`Responda a pergunta essencial antes de ativar: ${pendente.text}`);
+      return;
+    }
+    await executar('ativando plano', async () => {
+      await api(`/v1/goal-plans/${plano.id}/activate`, mutacao('POST', {
+        expected_revision: plano.revision,
+        acknowledge_questions: reconhecePerguntas,
+        question_answers: Object.fromEntries(plano.questions.map((pergunta) => [pergunta.key, (respostasPerguntas[pergunta.key] || '').trim()])),
+        resolution_note: notaResolucao.trim(),
+        max_duration_ms: Math.min(60, Math.max(1, duracaoMinutos)) * 60000,
+        max_repetitions: Math.min(100, Math.max(1, repeticoes)),
+      }));
+    });
+  }
+
+  async function retomarPlano() {
+    if (!plano) return;
+    const interrompido = plano.status === 'paused';
+    await executar(interrompido ? 'retomando plano' : 'retomando espera', async () => {
+      await api(`/v1/goal-plans/${plano.id}/resume`, mutacao('POST', {
+        expected_revision: plano.revision,
+        reason: (interrompido ? motivoCiclo : motivoRetomada).trim() || 'decisão humana registrada na conversa',
+      }));
+    });
+  }
+
+  async function interromperPlano() {
+    if (!plano) return;
+    if (!motivoCiclo.trim()) {
+      setErro('Registre o motivo antes de interromper o plano.');
+      return;
+    }
+    await executar('interrompendo plano', async () => {
+      await api(`/v1/goal-plans/${plano.id}/interrupt`, mutacao('POST', {
+        expected_revision: plano.revision,
+        reason: motivoCiclo.trim(),
+      }));
+    });
+  }
+
+  async function cancelarPlano() {
+    if (!plano) return;
+    if (!motivoCiclo.trim()) {
+      setErro('Registre o motivo antes de cancelar o plano.');
+      return;
+    }
+    await executar('cancelando plano', async () => {
+      await api(`/v1/goal-plans/${plano.id}/cancel`, mutacao('POST', {
+        expected_revision: plano.revision,
+        reason: motivoCiclo.trim(),
+      }));
+    });
+  }
+
+  const esperando = plano?.status === 'active' && plano.cursor.cycle === 'wait';
+  const interrompidoManual = Boolean(
+    plano?.status === 'paused'
+      && plano.interruption.kind === 'manual_interrupt'
+      && plano.interruption.resumed !== true,
+  );
+  const cicloControlavel = Boolean(plano && ['active', 'paused'].includes(plano.status));
+  const ultimaFalha = invocacoes.find((invocacao) => ['failed', 'uncertain', 'cancelled'].includes(invocacao.status));
+  const podeCriarRascunho = Boolean(
+    invocacaoApta
+      && (!plano || (
+        (plano.status === 'cancelled')
+        || (
+          ['completed', 'superseded'].includes(plano.status)
+            && invocacaoApta.id !== plano.model_invocation_id
+        )
+      )),
+  );
+
+  return (
+    <section className="plano-agente" aria-labelledby={`plano-titulo-${objetivo.id}`}>
+      <div className="sr-only" aria-live="polite">
+        {plano ? `Plano ${plano.status}, revisão ${plano.revision}.` : 'Nenhum plano assistido criado.'}
+      </div>
+      <header className="plano-topo">
+        <div>
+          <h3 id={`plano-titulo-${objetivo.id}`}>Plano assistido</h3>
+          <span>{plano ? `${plano.status} · revisão ${plano.revision}` : 'inferência explícita antes da primeira proposta'}</span>
+        </div>
+      </header>
+      {erro && plano?.status !== 'draft' && <p className="erro" role="alert">{erro}</p>}
+
+      <div className="inferencia-controle">
+        <label htmlFor={`modelo-${objetivo.id}`}>Modelo explícito</label>
+        <div className="linha-controle">
+          <input id={`modelo-${objetivo.id}`} value={modelo} onChange={(event) => setModelo(event.target.value)} />
+          <button type="button" disabled={ocupado !== '' || ['cancelled', 'completed'].includes(objetivo.state)} onClick={() => criarInvocacao()}>
+            {ocupado === 'reservando inferência' ? 'Reservando…' : 'Gerar inferência'}
+          </button>
+        </div>
+        {invocacaoRecente ? (
+          <p className="invocacao-estado">
+            Inferência {invocacaoRecente.status} · {invocacaoRecente.selected_model} · tentativa {invocacaoRecente.attempt}
+            {typeof invocacaoRecente.estimated_cost_amount === 'number' ? ` · custo ${invocacaoRecente.estimated_cost_amount}` : ''}
+            {erroInferencia(invocacaoRecente) ? ` · ${erroInferencia(invocacaoRecente)}` : ''}
+          </p>
+        ) : <p className="invocacao-estado">Nenhuma inferência registrada neste objetivo.</p>}
+        {ultimaFalha && (
+          <button type="button" disabled={ocupado !== ''} onClick={() => criarInvocacao(ultimaFalha.id)}>
+            Autorizar nova tentativa da inferência {ultimaFalha.attempt + 1}
+          </button>
+        )}
+        {podeCriarRascunho && invocacaoApta && (
+          <button type="button" className="primary" disabled={ocupado !== ''} onClick={criarPlano}>
+            {ocupado === 'criando rascunho' ? 'Criando…' : 'Criar rascunho editável'}
+          </button>
+        )}
+      </div>
+
+      {plano && (
+        <>
+          <details className="extracao-plano" open={plano.status === 'draft'}>
+            <summary>Extração e ambiguidades</summary>
+            <dl>
+              <div><dt>Resultado</dt><dd>{plano.extraction.outcome || 'não informado'}</dd></div>
+              <div><dt>Prazo</dt><dd>{plano.extraction.deadline || 'não informado'}</dd></div>
+              <div><dt>Projetos</dt><dd>{textoLista(plano.extraction.projects)}</dd></div>
+              <div><dt>Dependências</dt><dd>{textoLista(plano.extraction.dependencies)}</dd></div>
+              <div><dt>Custo máximo</dt><dd>{plano.extraction.max_cost ? `${plano.extraction.max_cost.amount} ${plano.extraction.max_cost.currency}` : 'não informado'}</dd></div>
+              <div><dt>Critérios</dt><dd>{textoLista(plano.extraction.acceptance_criteria)}</dd></div>
+              {plano.extraction.observed_bug ? <div><dt>Bug observado</dt><dd>{plano.extraction.observed_bug}</dd></div> : null}
+              {plano.extraction.cause_hypotheses?.length ? <div><dt>Hipóteses</dt><dd>{plano.extraction.cause_hypotheses.join('; ')}</dd></div> : null}
+              {plano.extraction.reproduction_steps?.length ? <div><dt>Passos para reproduzir</dt><dd>{plano.extraction.reproduction_steps.map((passo, indice) => `${indice + 1}. ${passo}`).join(' · ')}</dd></div> : null}
+              {plano.extraction.report_expected_result ? <div><dt>Resultado esperado no relato</dt><dd>{plano.extraction.report_expected_result}</dd></div> : null}
+              {plano.extraction.required_proof ? <div><dt>Prova exigida</dt><dd>{plano.extraction.required_proof}</dd></div> : null}
+              {plano.extraction.transcription_confirmed ? <div><dt>Transcrição</dt><dd>confirmada antes do envio</dd></div> : null}
+            </dl>
+            {plano.questions.length > 0 ? (
+              <div className="aviso" role="note">
+                <strong>Decisão humana necessária antes da ativação.</strong>
+                <ul>
+                  {plano.questions.map((pergunta) => <li key={pergunta.key}>{pergunta.text}</li>)}
+                </ul>
+              </div>
+            ) : <p>Nenhuma ambiguidade essencial detectada pelo extrator determinístico.</p>}
+          </details>
+
+          {plano.status === 'draft' ? (
+            <div className="plano-editor">
+              <label htmlFor={`intent-${plano.id}`}>Intenção do plano</label>
+              <input id={`intent-${plano.id}`} value={edicao.intent} onChange={(event) => setEdicao({ ...edicao, intent: event.target.value })} />
+              {edicao.steps.map((passo, indice) => (
+                <fieldset className="passo-editor" key={`${plano.id}-${indice}`}>
+                  <legend>Passo {indice + 1}</legend>
+                  <div className="duo">
+                    <label htmlFor={`passo-id-${plano.id}-${indice}`}>Identificador
+                      <input id={`passo-id-${plano.id}-${indice}`} value={passo.id} onChange={(event) => atualizarPasso(indice, 'id', event.target.value)} />
+                    </label>
+                    <label htmlFor={`passo-action-${plano.id}-${indice}`}>Ação
+                      <select id={`passo-action-${plano.id}-${indice}`} value={passo.action} onChange={(event) => atualizarPasso(indice, 'action', event.target.value)}>
+                        {['observe', 'propose', 'validate', 'act', 'verify', 'wait'].map((acao) => <option key={acao} value={acao}>{acao}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="duo">
+                    <label htmlFor={`passo-tool-${plano.id}-${indice}`}>Ferramenta
+                      <input id={`passo-tool-${plano.id}-${indice}`} value={passo.tool} onChange={(event) => atualizarPasso(indice, 'tool', event.target.value)} placeholder="project.read ou vazio" />
+                    </label>
+                    <label htmlFor={`passo-target-${plano.id}-${indice}`}>Destino
+                      <input id={`passo-target-${plano.id}-${indice}`} value={passo.target} onChange={(event) => atualizarPasso(indice, 'target', event.target.value)} />
+                    </label>
+                  </div>
+                  <div className="duo">
+                    <label htmlFor={`passo-units-${plano.id}-${indice}`}>Unidades máximas
+                      <input id={`passo-units-${plano.id}-${indice}`} type="number" min="0" value={passo.max_units} onChange={(event) => atualizarPasso(indice, 'max_units', Number(event.target.value))} />
+                    </label>
+                    <label htmlFor={`passo-wait-${plano.id}-${indice}`}>Condição de espera
+                      <input id={`passo-wait-${plano.id}-${indice}`} value={passo.wait_condition} onChange={(event) => atualizarPasso(indice, 'wait_condition', event.target.value)} />
+                    </label>
+                  </div>
+                  <label htmlFor={`passo-evidence-${plano.id}-${indice}`}>Evidências exigidas, separadas por vírgula
+                    <input id={`passo-evidence-${plano.id}-${indice}`} value={passo.required_evidence} onChange={(event) => atualizarPasso(indice, 'required_evidence', event.target.value)} />
+                  </label>
+                  <button type="button" className="danger" disabled={edicao.steps.length <= 1} onClick={() => setEdicao((atual) => ({ ...atual, steps: atual.steps.filter((_, posicao) => posicao !== indice) }))}>
+                    Remover passo
+                  </button>
+                </fieldset>
+              ))}
+              <div className="card-actions">
+                <button type="button" onClick={() => setEdicao((atual) => ({
+                  ...atual,
+                  steps: [...atual.steps, {
+                    id: `passo-${crypto.randomUUID().slice(0, 8)}`,
+                    action: 'observe',
+                    tool: 'project.read',
+                    target: 'projeto autorizado',
+                    wait_condition: '',
+                    max_units: 0,
+                    required_evidence: 'evidência verificável',
+                  }],
+                }))}>Adicionar passo</button>
+                <button type="button" className="primary" disabled={ocupado !== ''} onClick={salvarPlano}>{ocupado === 'salvando revisão' ? 'Salvando…' : `Salvar revisão ${plano.revision + 1}`}</button>
+              </div>
+
+              <div className="ativacao-plano">
+                <label className="confirmacao">
+                  <input type="checkbox" checked={reconhecePerguntas} onChange={(event) => setReconhecePerguntas(event.target.checked)} />
+                  Revisei extração, ambiguidades, passos e limites.
+                </label>
+                {plano.questions.map((pergunta) => (
+                  <label key={pergunta.key} htmlFor={`resposta-${plano.id}-${pergunta.key}`}>
+                    {pergunta.text}
+                    <textarea
+                      id={`resposta-${plano.id}-${pergunta.key}`}
+                      rows={2}
+                      value={respostasPerguntas[pergunta.key] || ''}
+                      onChange={(event) => setRespostasPerguntas((atual) => ({ ...atual, [pergunta.key]: event.target.value }))}
+                      placeholder="Resposta essencial limitada a esta revisão do plano"
+                    />
+                  </label>
+                ))}
+                <label htmlFor={`resolucao-${plano.id}`}>Nota adicional de resolução</label>
+                <textarea id={`resolucao-${plano.id}`} rows={2} value={notaResolucao} onChange={(event) => setNotaResolucao(event.target.value)} placeholder="Opcional; não substitui as respostas essenciais" />
+                <div className="duo">
+                  <label htmlFor={`duracao-${plano.id}`}>Duração máxima em minutos
+                    <input id={`duracao-${plano.id}`} type="number" min="1" max="60" value={duracaoMinutos} onChange={(event) => setDuracaoMinutos(Number(event.target.value))} />
+                  </label>
+                  <label htmlFor={`repeticoes-${plano.id}`}>Repetições máximas por passo
+                    <input id={`repeticoes-${plano.id}`} type="number" min="1" max="100" value={repeticoes} onChange={(event) => setRepeticoes(Number(event.target.value))} />
+                  </label>
+                </div>
+                {erro && <p className="erro erro-contextual" role="alert">{erro}</p>}
+                <button type="button" className="primary" disabled={ocupado !== ''} onClick={ativarPlano}>{ocupado === 'ativando plano' ? 'Ativando…' : 'Ativar plano revisado'}</button>
+              </div>
+            </div>
+          ) : (
+            <div className="execucao-plano">
+              <dl>
+                <div><dt>Cursor</dt><dd>{typeof plano.cursor.cycle === 'string' ? plano.cursor.cycle : 'inicial'} · passo {String(plano.cursor.seq ?? '—')} · revisão {plano.revision}</dd></div>
+                <div><dt>Limites</dt><dd>{Math.round(plano.max_duration_ms / 60000)} min · até {plano.max_repetitions} repetições por passo</dd></div>
+                {typeof plano.activation_notes.resolution_note === 'string' && plano.activation_notes.resolution_note && <div><dt>Resolução</dt><dd>{plano.activation_notes.resolution_note}</dd></div>}
+                {respostasAtivacao(plano.activation_notes).map(([chave, resposta]) => (
+                  <div key={chave}><dt>Resposta {chave}</dt><dd>{resposta}</dd></div>
+                ))}
+                {plano.interruption.reason && <div><dt>Interrupção/cancelamento</dt><dd>{plano.interruption.reason}{plano.interruption.resumed === true ? ' · retomado' : ''}</dd></div>}
+              </dl>
+              {cicloControlavel && (
+                <div className="ciclo-vida-plano">
+                  <label htmlFor={`ciclo-${plano.id}`}>Motivo da interrupção, retomada ou cancelamento</label>
+                  <textarea id={`ciclo-${plano.id}`} rows={2} value={motivoCiclo} onChange={(event) => setMotivoCiclo(event.target.value)} />
+                  <div className="card-actions">
+                    {plano.status === 'active' && (
+                      <button type="button" disabled={ocupado !== '' || !motivoCiclo.trim()} onClick={interromperPlano}>
+                        {ocupado === 'interrompendo plano' ? 'Interrompendo…' : 'Interromper plano'}
+                      </button>
+                    )}
+                    {interrompidoManual && (
+                      <button type="button" className="primary" disabled={ocupado !== ''} onClick={retomarPlano}>
+                        {ocupado === 'retomando plano' ? 'Retomando…' : 'Retomar plano interrompido'}
+                      </button>
+                    )}
+                    <button type="button" className="danger" disabled={ocupado !== '' || !motivoCiclo.trim()} onClick={cancelarPlano}>
+                      {ocupado === 'cancelando plano' ? 'Cancelando…' : 'Cancelar plano'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {esperando && (
+                <div className="retomada-espera">
+                  <p className="aviso">Plano aguardando evento/decisão sem consumir inferência.</p>
+                  <label htmlFor={`retomada-${plano.id}`}>Motivo da retomada</label>
+                  <textarea id={`retomada-${plano.id}`} rows={2} value={motivoRetomada} onChange={(event) => setMotivoRetomada(event.target.value)} />
+                  <button type="button" className="primary" disabled={ocupado !== ''} onClick={retomarPlano}>{ocupado === 'retomando espera' ? 'Retomando…' : 'Retomar espera autorizada'}</button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <ol className="passos-execucao" aria-label="Passos persistidos do plano">
+            {plano.steps.map((passo) => (
+              <li key={passo.id} className={`passo-${passo.status}`}>
+                <strong>{passo.seq}. {passo.step_key}</strong>
+                <span>{passo.action}{passo.tool ? ` · ${passo.tool}` : ''} · {passo.status} · tentativas {passo.attempts}</span>
+                <small>{passo.last_error || resumoResultadoPasso(passo.result)}</small>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+    </section>
+  );
+}
+
 const areas: Array<{ id: Area; titulo: string; descricao: string }> = [
   { id: 'conversa', titulo: 'Conversa', descricao: 'Defina a entrega, os limites e o nível de autonomia.' },
   { id: 'projetos', titulo: 'Projetos', descricao: 'Acompanhe fontes, revisões e o próximo passo verificável.' },
@@ -301,6 +863,8 @@ function App() {
   const [objetivos, setObjetivos] = useState<Objetivo[]>([]);
   const [custos, setCustos] = useState<Record<string, CustosObjetivo>>({});
   const [projecoes, setProjecoes] = useState<Record<string, ProjecaoEntrega>>({});
+  const [planos, setPlanos] = useState<Record<string, Plano[]>>({});
+  const [invocacoes, setInvocacoes] = useState<Record<string, InvocacaoModelo[]>>({});
   const projecaoCursorRef = useRef<Record<string, string>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const ultimaMensagemSeqRef = useRef(0);
@@ -411,6 +975,26 @@ function App() {
         });
         return proximas;
       });
+      const planoEntries = await Promise.all(
+        goals.slice(0, 30).map(async (objetivo) => {
+          try {
+            return [objetivo.id, await api<Plano[]>(`/v1/goals/${objetivo.id}/plans`)] as const;
+          } catch {
+            return [objetivo.id, []] as const;
+          }
+        }),
+      );
+      setPlanos(Object.fromEntries(planoEntries));
+      const invocacaoEntries = await Promise.all(
+        goals.slice(0, 30).map(async (objetivo) => {
+          try {
+            return [objetivo.id, await api<InvocacaoModelo[]>(`/v1/goals/${objetivo.id}/model-invocations`)] as const;
+          } catch {
+            return [objetivo.id, []] as const;
+          }
+        }),
+      );
+      setInvocacoes(Object.fromEntries(invocacaoEntries));
       setReconexao((estado) => (estado === 'reconectando' ? 'conectado' : estado));
     } catch {
       setReconexao('erro');
@@ -647,7 +1231,12 @@ function App() {
                 <div className="mensagens" aria-label="Mensagens">
                   {mensagens.length === 0 && objetivos.length === 0 ? <div className="empty"><strong>Nenhuma atividade ainda.</strong><span>Use a criação guiada para registrar o primeiro objetivo real.</span></div> : null}
                   {mensagens.map((mensagem) => <article className="mensagem" key={mensagem.id}><strong>Você</strong><p>{mensagem.body}</p></article>)}
-                  {objetivos.map((objetivo) => <BlocoEntrega key={objetivo.id} objetivo={objetivo} projecao={projecoes[objetivo.id]} onTransicao={transicao} />)}
+                  {objetivos.map((objetivo) => (
+                    <React.Fragment key={objetivo.id}>
+                      <BlocoEntrega objetivo={objetivo} projecao={projecoes[objetivo.id]} onTransicao={transicao} />
+                      <SecaoPlanoObjetivo objetivo={objetivo} planos={planos[objetivo.id] ?? []} invocacoes={invocacoes[objetivo.id] ?? []} onMudou={() => carregar(true)} />
+                    </React.Fragment>
+                  ))}
                 </div>
                 <form onSubmit={enviarMensagem} className="composer">
                   <label htmlFor="mensagem">Mensagem para o histórico</label>

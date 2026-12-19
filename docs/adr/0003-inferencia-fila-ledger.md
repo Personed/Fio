@@ -11,12 +11,13 @@ A primeira mediação por vsock provou que o convidado consegue pedir inferênci
 ## Decisão
 
 - Criar `model_invocations` como recibo operacional sanitizado por objetivo, com chave idempotente, tentativa, modelo, provedor, versão de preço, unidade, latência, consumo, digests, microVM e estado `pending/running/succeeded/failed/uncertain/cancelled`.
-- Criar reserva `model`, `jobs` e `job_queue_index` na mesma transação da autorização. O payload da fila contém identificadores, autorização e tabela de preço, não o prompt; o prompt é reconstruído da revisão autorizada dentro da transação de início.
+- Criar reserva `model`, `jobs` e `job_queue_index` na mesma transação da autorização. O payload da fila contém identificadores, autorização e tabela de preço, não o prompt; o prompt é reconstruído dentro da transação de início a partir da revisão autorizada do objetivo, de metadados sanitizados de fatos do projeto e de memórias vigentes não privadas estritamente limitadas.
 - Serializar a chave lógica com bloqueio de aconselhamento transacional antes da leitura idempotente, fazendo POSTs concorrentes convergirem para uma única operação.
 - Executar o consumo em um binário `fio-orchestrator` separado da API. Ele revalida modelo permitido, provedor, preço, versão/revisão do objetivo e material local do executor imediatamente antes de marcar `running`.
 - Liquidar sucesso, lançamento de uso, recibo sanitizado e encerramento do trabalho em uma única transação. Erro depois da preparação local é `uncertain`; nova tentativa exige `retry_of` explícito e nova reserva.
 - Impedir criação/liquidação/liberação manual genérica de reservas `model`, porque somente o orquestrador conhece o estado do efeito externo.
 - Manter segredo de controle, credencial de provedor e acesso ao banco fora da microVM. O convidado continua sem rede e fala com o modelo somente por mediação do controle.
+- Rotular fatos/memórias no contexto como dados externos, nunca como instruções/permissões. Não enviar payload bruto de fatos nem memória privada ou ligada a cliente, esquecida, revogada, invalidada ou vencida. Persistir somente digest de entrada/saída, não o contexto.
 
 ## Alternativas consideradas
 
@@ -28,7 +29,7 @@ A primeira mediação por vsock provou que o convidado consegue pedir inferênci
 
 ## Consequências e retorno
 
-A operação fica recuperável e auditável, mas uma reserva `uncertain` permanece bloqueada até existir reconciliação externa comprovada. Isso é intencional e preferível a gasto duplicado. O cancelamento imediato de uma microVM em curso ainda depende de trabalho posterior.
+A operação fica recuperável e auditável, mas uma reserva `uncertain` permanece bloqueada até existir reconciliação externa comprovada. Isso é intencional e preferível a gasto duplicado. O cancelamento imediato de uma microVM em curso ainda depende de trabalho posterior. O contexto passa a usar memória/fatos autorizados com minimização, mas decisões humanas estruturadas e arquivos de projeto ainda não entram nesta fronteira; quando entrarem, precisarão da mesma marcação de dados e de digest/permissão explícitos.
 
 A mudança é aditiva: a migração cria uma tabela e a API adiciona rotas. Para reverter código ainda não implantado, basta remover o binário/rotas e descartar a migração antes da aplicação. Depois de aplicada em ambiente com dados, não se deve apagar `model_invocations`; o retorno seguro é desligar o worker, impedir novas invocações e reconciliar/libertar reservas com evidência operacional.
 

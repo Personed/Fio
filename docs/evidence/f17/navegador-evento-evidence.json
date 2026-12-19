@@ -1,0 +1,107 @@
+{
+  "fresh_run": true,
+  "database": "fio_plan_check_ui",
+  "artifacts": "/tmp/fio-check-artifacts",
+  "worktree": "/tmp/fio-plan-worker",
+  "browser": "Chrome real em 127.0.0.1:4300; observação das transições por polling, sem clique em retomar",
+  "goal_id": "7c8ff2eb-58a3-4768-83be-7a57d14f8026",
+  "success": {
+    "plan_id": "8cdd0a77-75fc-4be0-966e-b1743c972c5f",
+    "activated_via": "UI",
+    "wait_condition": {
+      "type": "event",
+      "event": "github.check_run",
+      "project_id": "abababab-abab-abab-abab-abababababab",
+      "check_name": "validacao-plano",
+      "sha": "abc123def"
+    },
+    "wait_worker": {
+      "outcome": "waiting",
+      "plan_id": "8cdd0a77-75fc-4be0-966e-b1743c972c5f",
+      "processed": true,
+      "reason": "",
+      "step_id": "d455701b-a84e-4055-9f6b-920e41ea9e55",
+      "step_status": "waiting"
+    },
+    "webhook_duplicate_delivery": "check-ui-success enviada duas vezes; ambas aceitas 202 pelo endpoint durável",
+    "after_webhook_db": "succeeded:event_resume jobs=1",
+    "final_worker": {
+      "outcome": "completed",
+      "plan_id": "8cdd0a77-75fc-4be0-966e-b1743c972c5f",
+      "processed": true,
+      "reason": "",
+      "step_id": "3a03f4df-ed45-4bcd-bd31-74f8181102e1",
+      "step_status": "succeeded"
+    },
+    "final_status": "completed",
+    "final_cursor": {
+      "cycle": "completed",
+      "revision": 2
+    },
+    "steps": [
+      {
+        "seq": 1,
+        "action": "wait",
+        "tool": null,
+        "status": "succeeded",
+        "attempts": 1,
+        "result_kind": "event_resume",
+        "result_summary": "check validacao-plano concluído com sucesso em abc123def"
+      },
+      {
+        "seq": 2,
+        "action": "verify",
+        "tool": "project.read",
+        "status": "succeeded",
+        "attempts": 1,
+        "result_kind": "project_read",
+        "result_summary": "leitura persistida autorizada; nenhuma escrita executada"
+      }
+    ]
+  },
+  "failure": {
+    "plan_id": "eae96e12-cc3c-4fbc-ad8b-f4bff2766dd3",
+    "activated_via": "API após montagem sintética autorizada",
+    "wait_worker": {
+      "outcome": "waiting",
+      "plan_id": "eae96e12-cc3c-4fbc-ad8b-f4bff2766dd3",
+      "processed": true,
+      "reason": "",
+      "step_id": "91fa66f0-3c6f-479a-9aa5-448eb6ce9b4a",
+      "step_status": "waiting"
+    },
+    "webhook_delivery": "check-ui-failure",
+    "after_webhook_db": "blocked:event_check_failed:paused:event_check_failed:pending=0",
+    "after_noop_worker": {
+      "processed": false
+    },
+    "final_status": "paused",
+    "interruption": {
+      "check_name": "validacao-plano",
+      "kind": "event_check_failed",
+      "reason": "check validacao-plano concluído como failure; decisão humana necessária",
+      "resumed": false,
+      "sha": "def456abc"
+    },
+    "steps": [
+      {
+        "seq": 1,
+        "action": "wait",
+        "status": "blocked",
+        "attempts": 1,
+        "result_kind": "event_check_failed",
+        "last_error": "check validacao-plano concluído como failure; decisão humana necessária"
+      }
+    ]
+  },
+  "screenshots": {
+    "espera_sucesso": "/tmp/fio-check-artifacts/espera-check-aguardando.png",
+    "cursor_avancou_sem_clique": "/tmp/fio-check-artifacts/webhook-cursor-avancou.png",
+    "sucesso_event_resume": "/tmp/fio-check-artifacts/sucesso-event-resume-completed.png",
+    "falha_antes_webhook": "/tmp/fio-check-artifacts/falha-espera-antes-webhook.png",
+    "falha_plano_pausado": "/tmp/fio-check-artifacts/falha-plano-pausado.png",
+    "falha_sem_acao_automatica": "/tmp/fio-check-artifacts/falha-sem-acao-automatica.png"
+  },
+  "video": "/home/ubuntu/screencasts/rec-f17-check-wait/rec-f17-check-wait-edited.mp4",
+  "limitations": "Escopo focado: sem ciclo completo, mobile, temas ou acessibilidade; console não avaliado formalmente."
+}

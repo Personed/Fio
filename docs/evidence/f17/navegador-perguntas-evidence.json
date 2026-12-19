@@ -1,0 +1,97 @@
+{
+  "fresh_run": true,
+  "database": "fio_plan_questions_ui",
+  "artifacts": "/tmp/fio-questions-artifacts",
+  "worktree": "/tmp/fio-plan-worker",
+  "browser": "Chrome real em 127.0.0.1:4300, desktop",
+  "workers": {
+    "amb": {
+      "destroyed_at": 1797510349,
+      "microvm_id": "a58fe81d-4af3-4a4a-bb26-a78959e0134c",
+      "outcome": "succeeded",
+      "processed": true
+    },
+    "missing": {
+      "destroyed_at": 1797510357,
+      "microvm_id": "2d5d6bc3-a52d-4665-96d6-6810de5de6c3",
+      "outcome": "succeeded",
+      "processed": true
+    }
+  },
+  "ambiguity_case": {
+    "goal_id": "0dc5d484-a936-4560-83a0-cd8b4f719892",
+    "plan_id": "b76349e4-66b9-4a48-bf22-9a5108458495",
+    "questions": [
+      {
+        "essential": true,
+        "input": "text",
+        "key": "ambiguidade-do-pedido",
+        "kind": "human_decision",
+        "text": "Confirmar a condição ambígua do relato antes de autorizar ações."
+      }
+    ],
+    "empty_answer_blocked_ui": "erro visível: Responda a pergunta essencial antes de ativar",
+    "typed_answer": "condição confirmada <script>alert(1)</script><button type=\"button\">invadir</button>",
+    "execution_status": "active",
+    "activation_notes": {
+      "answer_schema_version": 1,
+      "answered_by_user_id": "d7f4fe18-6d89-40ea-8d68-1ede732c8c53",
+      "question_answers": {
+        "ambiguidade-do-pedido": "condição confirmada <script>alert(1)</script><button type=\"button\">invadir</button>"
+      },
+      "resolution_note": ""
+    },
+    "dom_injection_check": {
+      "answerText": "condição confirmada <script>alert(1)</script><button type=\"button\">invadir</button>",
+      "answerHtml": "condição confirmada &lt;script&gt;alert(1)&lt;/script&gt;&lt;button type=\"button\"&gt;invadir&lt;/button&gt;",
+      "scriptCount": 0,
+      "invaderButtons": 0,
+      "renderedAs": "DD"
+    }
+  },
+  "missing_criteria_deadline_case": {
+    "goal_id": "c2e90c3a-9df2-4c82-a34e-8087c78ee4a6",
+    "plan_id": "c068449e-b32b-4449-9136-a9fa597ec2be",
+    "questions": [
+      {
+        "essential": true,
+        "input": "text",
+        "key": "criterio-aceite-ausente",
+        "kind": "missing_essential",
+        "text": "Informe ao menos um critério de aceite verificável."
+      },
+      {
+        "essential": true,
+        "input": "text",
+        "key": "prazo-ambiguo",
+        "kind": "missing_essential",
+        "text": "Informe o prazo real ou confirme explicitamente que não há prazo."
+      }
+    ],
+    "one_answer_blocked_ui": "erro visível sobre prazo após preencher somente critério",
+    "answers": {
+      "criterio-aceite-ausente": "relatório igual ao checkout em homologação",
+      "prazo-ambiguo": "sem prazo fixo; urgência significa prioridade alta"
+    },
+    "execution_status": "active",
+    "activation_notes": {
+      "answer_schema_version": 1,
+      "answered_by_user_id": "d7f4fe18-6d89-40ea-8d68-1ede732c8c53",
+      "question_answers": {
+        "criterio-aceite-ausente": "relatório igual ao checkout em homologação",
+        "prazo-ambiguo": "sem prazo fixo; urgência significa prioridade alta"
+      },
+      "resolution_note": ""
+    }
+  },
+  "backend_db": "amb=active schema=1 by=d7f4fe18-6d89-40ea-8d68-1ede732c8c53 answers={\"ambiguidade-do-pedido\": \"condição confirmada <script>alert(1)</script><button type=\\\"button\\\">invadir</button>\"}\nmissing=active schema=1 by=d7f4fe18-6d89-40ea-8d68-1ede732c8c53 answers={\"prazo-ambiguo\": \"sem prazo fixo; urgência significa prioridade alta\", \"criterio-aceite-ausente\": \"relatório igual ao checkout em homologação\"}\n",
+  "screenshots": {
+    "ambiguidade_vazia_erro": "/tmp/fio-questions-artifacts/ambiguidade-vazia-erro.png",
+    "resposta_ambiguidade_injecao_texto": "/tmp/fio-questions-artifacts/resposta-ambiguidade-injecao-texto.png",
+    "dois_campos_essenciais": "/tmp/fio-questions-artifacts/dois-campos-essenciais.png",
+    "uma_resposta_erro": "/tmp/fio-questions-artifacts/uma-resposta-erro.png",
+    "duas_respostas_execucao": "/tmp/fio-questions-artifacts/duas-respostas-execucao.png"
+  },
+  "video": "/home/ubuntu/screencasts/rec-f17-question-answers/rec-f17-question-answers-edited.mp4",
+  "limitations": "Escopo focado desktop; não repetido ciclo completo, eventos, mobile, temas ou acessibilidade; não testado corte de 240 chars nem chave desconhecida pela UI/backend neste reteste."
+}

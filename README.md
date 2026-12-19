@@ -55,6 +55,7 @@ O agente compara as mudanças com o plano, consulta a revisão do CodeRabbit qua
 | [Capacidade](docs/adr/0001-dados-e-capacidade.md) | Como dimensionar o controle e o banco sem presumir escala? |
 | [Execução](docs/adr/0002-execucao-firecracker-kvm.md) | Onde o agente e o código dos clientes serão executados? |
 | [Inferência durável](docs/adr/0003-inferencia-fila-ledger.md) | Como inferência, fila, reserva e recibo permanecem consistentes após falhas? |
+| [Plano e próximo passo](docs/adr/0004-plano-proximo-passo.md) | Como propostas do modelo viram execução revisável sem inferência ociosa? |
 | [Assinaturas](docs/ASSINATURAS.md) | Como conciliar franquias, minutos, mensagens e custo por entrega aceita? |
 | [Vínculos da entrega](docs/VINCULOS_ENTREGA.md) | Como pedido, cliente, fontes, critérios e PRs são versionados e corrigidos? |
 | [Projeção da entrega](docs/PROJECAO_ENTREGA.md) | Como o bloco tipado, cursor, prévia privada e fallback da entrega funcionam? |

@@ -1,0 +1,6 @@
+goals=2
+invocations=1:states=uncertain:invalid_plan:attempt1
+plans=0
+step_jobs=0
+model_jobs=1
+reservations=uncertain

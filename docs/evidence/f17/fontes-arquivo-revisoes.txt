@@ -1,0 +1,4 @@
+1|arquivo-antigo|file|old0001|ffffffffffff|ARQUIVO_ANTIGO_PROIBIDO: condição substituída
+1|arquivo-checkout|file|abc1234|aaaaaaaaaaaa|ARQUIVO_CONDICAO_CUPOM: aplicar cupom antes do c
+2|arquivo-checkout|file|abc1234|aaaaaaaaaaaa|ARQUIVO_CONDICAO_CUPOM: aplicar cupom antes do c
+2|arquivo-legado|file|legacy|<null>|ARQUIVO_LEGADO_PROIBIDO: sem digest

@@ -5,7 +5,8 @@ use fio_guest_protocol::{
     compute_proposal_auth, encode_frame, frame_payload_length,
 };
 use fio_model::{
-    ModelAdapter, ModelRequest as ProviderModelRequest, PriceBook, invoke_model, validate_plan_json,
+    ModelAdapter, ModelPlan, ModelRequest as ProviderModelRequest, PriceBook, invoke_model,
+    validate_plan_json,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -44,6 +45,7 @@ pub struct AgentRunOutput {
     pub microvm_id: Uuid,
     pub proposal: AgentProposal,
     pub model_receipt: Option<serde_json::Value>,
+    pub model_plan: Option<ModelPlan>,
     pub boot_config_ms: u128,
     pub channel_ms: u128,
     pub total_ms: u128,
@@ -110,7 +112,12 @@ async fn exchange_with_agent<A: ModelAdapter + Sync>(
     model_adapter: &A,
     price_book: &PriceBook,
     known_tools: &BTreeSet<String>,
-) -> Result<(AgentProposal, u128, Option<serde_json::Value>)> {
+) -> Result<(
+    AgentProposal,
+    u128,
+    Option<serde_json::Value>,
+    Option<ModelPlan>,
+)> {
     let started = Instant::now();
     let mut stream =
         crate::connect_control_channel(vm.jail_root(), CONTROL_VSOCK_PORT, Duration::from_secs(15))
@@ -119,6 +126,7 @@ async fn exchange_with_agent<A: ModelAdapter + Sync>(
     write_frame(&mut stream, &HostFrame::WorkContext(context.clone())).await?;
 
     let mut model_receipt = None;
+    let mut model_plan = None;
     let mut answered_requests = BTreeSet::new();
     for _ in 0..6 {
         let frame: GuestFrame = tokio::time::timeout(
@@ -176,13 +184,14 @@ async fn exchange_with_agent<A: ModelAdapter + Sync>(
                         "modelo selecionado indisponível ou inválido: {error}"
                     ))
                 })?;
-                validate_plan_json(invocation.content.as_bytes(), known_tools).map_err(
+                let plan = validate_plan_json(invocation.content.as_bytes(), known_tools).map_err(
                     |error| {
                         FirecrackerError::InvalidApiResponse(format!(
                             "modelo retornou plano inválido: {error}"
                         ))
                     },
                 )?;
+                model_plan = Some(plan);
                 model_receipt = Some(invocation.sanitized_receipt());
                 write_frame(
                     &mut stream,
@@ -195,7 +204,12 @@ async fn exchange_with_agent<A: ModelAdapter + Sync>(
                 .await?;
             }
             GuestFrame::Proposal(proposal) => {
-                return Ok((proposal, started.elapsed().as_millis(), model_receipt));
+                return Ok((
+                    proposal,
+                    started.elapsed().as_millis(),
+                    model_receipt,
+                    model_plan,
+                ));
             }
         }
     }
@@ -264,7 +278,7 @@ pub async fn run_agent_once<A: ModelAdapter + Sync>(
     let log_tail = crate::tail_text(&vm.jail_root().join("firecracker.log"), 12000).await;
     let microvm_id = vm.id();
     let receipt: DestroyReceipt = vm.destroy().await?;
-    let (proposal, channel_ms, model_receipt) = exchange.map_err(|error| {
+    let (proposal, channel_ms, model_receipt, model_plan) = exchange.map_err(|error| {
         if log_tail.trim().is_empty() {
             error
         } else {
@@ -277,6 +291,7 @@ pub async fn run_agent_once<A: ModelAdapter + Sync>(
         microvm_id,
         proposal,
         model_receipt,
+        model_plan,
         boot_config_ms,
         channel_ms,
         total_ms: started.elapsed().as_millis(),

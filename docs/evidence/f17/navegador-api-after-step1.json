@@ -1,0 +1,1 @@
+{"id": "dade756e-9678-43ed-a9a9-87712876c0bc", "status": "active", "cursor": {"cycle": "propose", "revision": 1, "seq": 2, "step_id": "2f4c7d50-c29c-46ed-8fea-d868de60339c", "step_key": "propor"}, "steps": [[1, "observe", "succeeded", 1], [2, "propose", "pending", 0], [3, "validate", "pending", 0], [4, "act", "pending", 0], [5, "verify", "pending", 0], [6, "wait", "pending", 0]]}

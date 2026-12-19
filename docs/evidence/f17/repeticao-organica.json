@@ -1,0 +1,25 @@
+{
+    "plan": {
+        "id": "3fe25c0d-7358-4342-a122-08b63a3c8cf6",
+        "step": {
+            "seq": 1,
+            "result": {},
+            "status": "blocked",
+            "last_error": "limite de repeti\u00e7\u00f5es sem avan\u00e7o atingido",
+            "step_attempts": 1
+        },
+        "status": "paused",
+        "max_repetitions": 1
+    },
+    "queue": {
+        "state": "done",
+        "job_id": "7afb8461-8dfe-4367-ad91-b9bcb4a1b032",
+        "attempts": 2,
+        "lease_owner": null,
+        "max_attempts": 1,
+        "lease_generation": 2
+    },
+    "scenario": "travar plano com FOR UPDATE, worker real reivindica e morre com SIGKILL antes de progresso; aguardar expira\u00e7\u00e3o real do lease; reivindicar o mesmo job e bloquear antes da leitura",
+    "same_kind_jobs_for_plan": 1,
+    "read_audit_rows_for_plan": 0
+}

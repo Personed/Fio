@@ -1,0 +1,31 @@
+{
+  "scope": "reteste focado F17 após correções não commitadas",
+  "database": "fio_plan_ui_test",
+  "browser": "Chrome real 127.0.0.1:4300 com proxy para API Rust 127.0.0.1:4100",
+  "results": {
+    "cost_visible": "passed — Inferência succeeded · modelo-teste-v1 · tentativa 1 · custo 1 após worker KVM",
+    "activation_error_visible": "passed — erro aparece imediatamente acima de Ativar plano revisado",
+    "waiting_warning_contrast": {
+      "result": "passed",
+      "fg": "rgb(146, 64, 14)",
+      "bg": "rgba(255, 255, 255, 0.72)",
+      "ratio": "7.09"
+    },
+    "new_draft_after_terminal_plan": "passed — completed plan ff31395a; new inference 74241101 succeeded; new draft 47bb38c7 revision 1 uses new invocation",
+    "viewport_360": {
+      "result": "passed",
+      "innerWidth": 360,
+      "scrollWidth": 360,
+      "bodyScrollWidth": 360,
+      "overflowCount": 0
+    },
+    "console": "sem erros críticos; apenas ruído Vite/React DevTools"
+  },
+  "workers": {
+    "step1": "/tmp/fio-f17-reteste-worker-step1.json",
+    "step2": "/tmp/fio-f17-reteste-worker-step2.json",
+    "model": "/tmp/fio-f17-reteste-worker-model.json"
+  },
+  "database_evidence": "/tmp/fio-f17-reteste-plan-db.jsonl",
+  "remaining_problems": []
+}

@@ -1,0 +1,17 @@
+BEGIN
+              set_config              
+--------------------------------------
+ f83d8fe9-86a2-4caf-ab08-a5b223209a13
+(1 row)
+
+ locked 
+--------
+      1
+(1 row)
+
+ pg_sleep 
+----------
+ 
+(1 row)
+
+COMMIT

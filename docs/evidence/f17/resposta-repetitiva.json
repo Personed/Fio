@@ -1,0 +1,15 @@
+{
+    "scenario": "provedor determin\u00edstico respondeu dois passos semanticamente repetidos; valida\u00e7\u00e3o recusou antes de criar plano ou executar ferramenta",
+    "invocation": {
+        "id": "eac7c5a6-ce94-4f49-87f3-a0bad592df31",
+        "plan": {},
+        "status": "uncertain",
+        "attempt": 1,
+        "error_kind": "invalid_plan",
+        "selected_model": "modelo-teste-v1",
+        "reservation_state": "uncertain"
+    },
+    "model_error": "resultado da infer\u00eancia incerto; reserva preservada para reconcilia\u00e7\u00e3o",
+    "plans_for_goal": 0,
+    "plan_step_jobs_for_goal": 0
+}

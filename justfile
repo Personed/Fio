@@ -59,7 +59,11 @@ test-model-invocation-api:
 test-model-invocation-kvm:
     ./scripts/test_model_invocation_kvm.sh
 
+test-goal-plan:
+    ./scripts/test_goal_plan_flow.sh
+
 test-kvm:
     ./scripts/test_kvm_agent.sh
     ./scripts/test_kvm_project.sh
     ./scripts/test_model_invocation_kvm.sh
+    ./scripts/test_goal_plan_flow.sh

@@ -2,7 +2,7 @@ use fio_firecracker::contract::{
     CommandSpec, NetworkPolicy, OutputPolicy, ResourceLimits, WorkKind, WorkRequest,
     microvm_spec_from_work, now_unix, sha256_file_hex,
 };
-use fio_firecracker::project::{ProjectRunInput, run_project_once};
+use fio_firecracker::project::{ProjectRunCommand, ProjectRunInput, run_project_once};
 use fio_firecracker::{FirecrackerConfig, FirecrackerOrchestrator};
 use fio_guest_protocol::ProjectPackageFormat;
 use sha2::{Digest, Sha256};
@@ -71,6 +71,7 @@ fn work_request(
             program: entry_name.to_string(),
             args: command_args,
             working_dir: "/work".into(),
+            package_entry: Some(entry_name.to_string()),
             allowed_env_keys: vec![],
         }],
         limits: ResourceLimits {
@@ -127,7 +128,15 @@ async fn run_probe(
     ))?;
     let payload_digest = hex::encode(Sha256::digest(&payload));
     let workspace_id = Uuid::new_v4();
-    let entry_name = if runtime_script {
+    let pipeline_entries = match probe {
+        "runtime_pipeline" => vec!["prepare.js", "test.js", "report.js"],
+        "runtime_pipeline_failure" => vec!["prepare.js", "fail.js", "never.js"],
+        "runtime_pipeline_timeout" => vec!["wait.js", "slow.js", "after.js"],
+        _ => vec![],
+    };
+    let entry_name = if let Some(first) = pipeline_entries.first() {
+        (*first).to_string()
+    } else if runtime_script {
         "test.js".to_string()
     } else if probe.starts_with("package") {
         "package_success.bin".to_string()
@@ -162,19 +171,47 @@ async fn run_probe(
         work.output.max_artifacts = if probe == "v29_offline" { 20 } else { 12 };
         work.output.max_total_bytes = 4 * 1024 * 1024;
     }
+    if !pipeline_entries.is_empty() {
+        work.commands = pipeline_entries
+            .iter()
+            .map(|entry| CommandSpec {
+                program: "runtime:node22".into(),
+                args: vec![],
+                working_dir: "/work".into(),
+                package_entry: Some((*entry).to_string()),
+                allowed_env_keys: vec![],
+            })
+            .collect();
+    }
     if probe == "artifact_denied" {
         work.output
             .allowed_artifact_kinds
             .retain(|kind| kind != "file");
     }
+    let input_entries = if pipeline_entries.is_empty() {
+        vec![entry_name.clone()]
+    } else {
+        pipeline_entries
+            .iter()
+            .map(|entry| (*entry).to_string())
+            .collect::<Vec<_>>()
+    };
+    let input_commands = input_entries
+        .into_iter()
+        .zip(work.commands.iter())
+        .map(|(entry_name, command)| ProjectRunCommand {
+            entry_name,
+            args: command.args.clone(),
+        })
+        .collect::<Vec<_>>();
     Ok(run_project_once(
         orchestrator,
         ProjectRunInput {
             workspace_id,
+            commands: input_commands,
             work,
             control_secret: b"project-runtime-proof-secret".to_vec(),
             payload,
-            entry_name,
             package_format: if runtime_script {
                 ProjectPackageFormat::Node22Script
             } else if probe.starts_with("package") {
@@ -262,6 +299,56 @@ fn validate_runtime_output(
             .ok_or("vídeo webm ausente")?;
         if !video.bytes.starts_with(b"\x1a\x45\xdf\xa3") || video.bytes.len() < 1000 {
             return Err("vídeo não é WebM válido".into());
+        }
+    }
+    if probe == "runtime_pipeline" {
+        if output.result.commands.len() != 3
+            || output.result.commands[0].stdout != "pipeline-prepare-ok\n"
+            || output.result.commands[1].stdout != "pipeline-test-ok\n"
+            || output.result.commands[2].stdout != "pipeline-report-ok\n"
+            || output.result.exit_code != Some(53)
+        {
+            return Err("pipeline de três comandos não produziu resultados separados".into());
+        }
+        if !output
+            .artifact_files
+            .iter()
+            .any(|file| file.path == "pipeline-report.json")
+        {
+            return Err("artefato final do pipeline ausente".into());
+        }
+    }
+    if probe == "runtime_pipeline_failure" {
+        if output.result.commands.len() != 2
+            || output.result.commands[0].exit_code != Some(0)
+            || output.result.commands[1].exit_code != Some(7)
+            || output.result.exit_code != Some(7)
+        {
+            return Err("pipeline não parou na primeira falha contratada".into());
+        }
+        if output
+            .artifact_files
+            .iter()
+            .any(|file| file.path == "never.txt")
+        {
+            return Err("comando posterior à falha executou indevidamente".into());
+        }
+    }
+    if probe == "runtime_pipeline_timeout" {
+        if output.result.commands.len() != 2
+            || output.result.commands[0].exit_code != Some(0)
+            || !output.result.commands[1].timed_out
+            || output.result.exit_code.is_some()
+            || !output.result.timed_out
+        {
+            return Err("pipeline não aplicou o prazo total compartilhado".into());
+        }
+        if output
+            .artifact_files
+            .iter()
+            .any(|file| file.path == "after-timeout.txt")
+        {
+            return Err("comando posterior ao timeout do pipeline executou indevidamente".into());
         }
     }
     if probe == "v29_offline" {
@@ -359,9 +446,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "success".into());
     let orchestrator = orchestrator();
     match mode.as_str() {
-        "success" | "large" | "args" | "package" | "package-bad" | "package-link"
-        | "package-checksum" | "artifact" | "artifact-link" | "artifact-denied" | "runtime"
-        | "runtime-browser" | "v29" | "timeout" | "cpu" | "memory" | "disk" | "network"
+        "success"
+        | "large"
+        | "args"
+        | "package"
+        | "package-bad"
+        | "package-link"
+        | "package-checksum"
+        | "artifact"
+        | "artifact-link"
+        | "artifact-denied"
+        | "runtime"
+        | "runtime-browser"
+        | "runtime-pipeline"
+        | "runtime-pipeline-failure"
+        | "runtime-pipeline-timeout"
+        | "v29"
+        | "timeout"
+        | "cpu"
+        | "memory"
+        | "disk"
+        | "network"
         | "fork" => {
             let (probe, wall, cpu_seconds) = match mode.as_str() {
                 "large" => ("large_success", Duration::from_secs(2), 5),
@@ -375,6 +480,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "artifact-denied" => ("artifact_denied", Duration::from_secs(2), 5),
                 "runtime" => ("runtime_success", Duration::from_secs(5), 10),
                 "runtime-browser" => ("runtime_browser", Duration::from_secs(15), 20),
+                "runtime-pipeline" => ("runtime_pipeline", Duration::from_secs(6), 10),
+                "runtime-pipeline-failure" => {
+                    ("runtime_pipeline_failure", Duration::from_secs(6), 10)
+                }
+                "runtime-pipeline-timeout" => {
+                    ("runtime_pipeline_timeout", Duration::from_millis(1500), 10)
+                }
                 "v29" => ("v29_offline", Duration::from_secs(25), 20),
                 "timeout" => ("loop", Duration::from_millis(500), 5),
                 "cpu" => ("loop", Duration::from_secs(5), 1),

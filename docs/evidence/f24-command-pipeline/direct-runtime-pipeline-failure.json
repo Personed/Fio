@@ -1,0 +1,50 @@
+{
+  "operation_id": "8383a31f-aecc-4cb3-b94d-bca1db6226fc",
+  "microvm_id": "8383a31f-aecc-4cb3-b94d-bca1db6226fc",
+  "result": {
+    "operation_id": "8383a31f-aecc-4cb3-b94d-bca1db6226fc",
+    "lease_generation": 1,
+    "exit_code": 7,
+    "timed_out": false,
+    "stdout": "pipeline-failing\n",
+    "stderr": "",
+    "truncated": false,
+    "stdout_digest": "05a8c6b178e634d88d2fd385fdb0edfd63cc1e50cfb25f8fd2dbaeeb798f4000",
+    "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "artifact_bytes": 0,
+    "artifact_count": 0,
+    "artifact_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "commands": [
+      {
+        "index": 0,
+        "entry_name": "prepare.js",
+        "exit_code": 0,
+        "timed_out": false,
+        "stdout": "pipeline-prepare-ok\n",
+        "stderr": "",
+        "truncated": false,
+        "stdout_digest": "8f7978028de52dc204688fed2b1414a628743403a7c478ab635c12d8aba1314f",
+        "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "duration_ms": 142
+      },
+      {
+        "index": 1,
+        "entry_name": "fail.js",
+        "exit_code": 7,
+        "timed_out": false,
+        "stdout": "pipeline-failing\n",
+        "stderr": "",
+        "truncated": false,
+        "stdout_digest": "05a8c6b178e634d88d2fd385fdb0edfd63cc1e50cfb25f8fd2dbaeeb798f4000",
+        "stderr_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "duration_ms": 40
+      }
+    ],
+    "response_auth": "ee346936f674233e0aa5390639f6a880974daca5bd692fb8f07206c552a927b3"
+  },
+  "artifact_files": [],
+  "boot_config_ms": 46,
+  "channel_ms": 1501,
+  "total_ms": 1575,
+  "destroyed_at_epoch_seconds": 1797675445
+}

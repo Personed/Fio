@@ -2,10 +2,11 @@ use crate::contract::{WorkKind, WorkRequest, issue_credential, microvm_spec_from
 use crate::{DestroyReceipt, FirecrackerError, FirecrackerOrchestrator, MicroVm, Result};
 use fio_guest_protocol::{
     PROJECT_ARTIFACT_CHUNK_BYTES, PROJECT_ARTIFACT_MAX_BYTES, PROJECT_ARTIFACT_MAX_FILE_BYTES,
-    PROJECT_ARTIFACT_MAX_FILES, PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES,
-    PROJECT_PROTOCOL_VERSION, PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame,
-    ProjectPackageFormat, ProjectResult, ProjectResultAuthFields, ProjectWorkContext,
-    compute_project_auth, encode_frame, frame_payload_length,
+    PROJECT_ARTIFACT_MAX_FILES, PROJECT_MAX_COMMANDS, PROJECT_PAYLOAD_CHUNK_BYTES,
+    PROJECT_PAYLOAD_MAX_BYTES, PROJECT_PROTOCOL_VERSION, PROJECT_VSOCK_PORT, ProjectCommandContext,
+    ProjectGuestFrame, ProjectHostFrame, ProjectPackageFormat, ProjectResult,
+    ProjectResultAuthFields, ProjectWorkContext, compute_project_auth, encode_frame,
+    frame_payload_length,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -25,12 +26,18 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
             == 0
 }
 
+#[derive(Debug, Clone)]
+pub struct ProjectRunCommand {
+    pub entry_name: String,
+    pub args: Vec<String>,
+}
+
 pub struct ProjectRunInput {
     pub workspace_id: Uuid,
     pub work: WorkRequest,
     pub control_secret: Vec<u8>,
     pub payload: Vec<u8>,
-    pub entry_name: String,
+    pub commands: Vec<ProjectRunCommand>,
     pub package_format: ProjectPackageFormat,
     pub wall_timeout: Duration,
     pub cpu_seconds: u64,
@@ -56,18 +63,85 @@ pub struct ProjectRunOutput {
     pub destroyed_at_epoch_seconds: u64,
 }
 
-fn validate_result(
-    result: &ProjectResult,
+#[derive(Clone, Copy)]
+struct ProjectResultValidation<'a> {
     operation_id: Uuid,
     lease_generation: u32,
-    credential_token: &str,
+    credential_token: &'a str,
     output_bytes: u64,
-    artifacts_tar: &[u8],
+    artifacts_tar: &'a [u8],
     artifact_file_count: u32,
-) -> Result<()> {
+    expected_commands: &'a [ProjectCommandContext],
+}
+
+fn validate_result(result: &ProjectResult, validation: ProjectResultValidation<'_>) -> Result<()> {
+    let ProjectResultValidation {
+        operation_id,
+        lease_generation,
+        credential_token,
+        output_bytes,
+        artifacts_tar,
+        artifact_file_count,
+        expected_commands,
+    } = validation;
     if result.operation_id != operation_id || result.lease_generation != lease_generation {
         return Err(FirecrackerError::InvalidApiResponse(
             "resultado retornou operação ou lease divergente".into(),
+        ));
+    }
+    if result.commands.is_empty()
+        || result.commands.len() > expected_commands.len()
+        || result.commands.len() > PROJECT_MAX_COMMANDS
+    {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "quantidade de comandos executados diverge do pipeline contratado".into(),
+        ));
+    }
+    for (index, command) in result.commands.iter().enumerate() {
+        let Some(expected) = expected_commands.get(index) else {
+            return Err(FirecrackerError::InvalidApiResponse(
+                "comando executado fora da sequência contratada".into(),
+            ));
+        };
+        if command.index as usize != index
+            || command.entry_name != expected.entry_name
+            || command.stdout.len() as u64 > output_bytes
+            || command.stderr.len() as u64 > output_bytes
+            || hex::encode(Sha256::digest(command.stdout.as_bytes())) != command.stdout_digest
+            || hex::encode(Sha256::digest(command.stderr.as_bytes())) != command.stderr_digest
+        {
+            return Err(FirecrackerError::InvalidApiResponse(
+                "resultado separado de comando diverge do contrato".into(),
+            ));
+        }
+    }
+    let first_failure_index = result
+        .commands
+        .iter()
+        .position(|command| command.timed_out || command.exit_code != Some(0));
+    if first_failure_index.is_some_and(|index| index + 1 != result.commands.len()) {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "pipeline continuou após a primeira falha".into(),
+        ));
+    }
+    let outcome_index = first_failure_index.unwrap_or(result.commands.len().saturating_sub(1));
+    let outcome = &result.commands[outcome_index];
+    if result.exit_code != outcome.exit_code
+        || result.timed_out != outcome.timed_out
+        || result.stdout != outcome.stdout
+        || !result.stderr.starts_with(&outcome.stderr)
+        || result.truncated != result.commands.iter().any(|command| command.truncated)
+    {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "resultado agregado diverge dos comandos executados".into(),
+        ));
+    }
+    if result.commands.len() < expected_commands.len()
+        && !outcome.timed_out
+        && outcome.exit_code == Some(0)
+    {
+        return Err(FirecrackerError::InvalidApiResponse(
+            "pipeline parou antes do contratado sem falha".into(),
         ));
     }
     if result.stdout.len() as u64 > output_bytes || result.stderr.len() as u64 > output_bytes {
@@ -103,6 +177,7 @@ fn validate_result(
             artifact_bytes: result.artifact_bytes,
             artifact_count: result.artifact_count,
             artifact_digest: result.artifact_digest.clone(),
+            commands: result.commands.iter().map(Into::into).collect(),
         },
     );
     if !constant_time_eq(&expected_auth, &result.response_auth) {
@@ -449,32 +524,53 @@ pub async fn run_project_once(
             "payload de projeto fora do limite contratado".into(),
         ));
     }
-    if !valid_entry_for_format(&input.entry_name, input.package_format) {
+    if input.commands.is_empty()
+        || input.commands.len() > PROJECT_MAX_COMMANDS
+        || input.commands.len() != input.work.commands.len()
+        || (input.package_format == ProjectPackageFormat::Executable && input.commands.len() != 1)
+    {
         return Err(FirecrackerError::InvalidSpec(
-            "nome de entrada inseguro".into(),
+            "pipeline de projeto fora do limite contratado".into(),
         ));
     }
-    if input.work.commands.len() != 1 {
+    if input
+        .commands
+        .iter()
+        .flat_map(|command| command.args.iter())
+        .map(String::len)
+        .sum::<usize>()
+        > 2048
+    {
         return Err(FirecrackerError::InvalidSpec(
-            "execução inicial de projeto exige exatamente um comando contratado".into(),
+            "argumentos agregados do pipeline excedem o contrato".into(),
         ));
     }
-    let command = &input.work.commands[0];
-    let contracted_program_match = match input.package_format {
-        ProjectPackageFormat::Executable | ProjectPackageFormat::TarStatic => {
-            command.program == input.entry_name
+    for (run_command, contracted) in input.commands.iter().zip(input.work.commands.iter()) {
+        if !valid_entry_for_format(&run_command.entry_name, input.package_format) {
+            return Err(FirecrackerError::InvalidSpec(
+                "nome de entrada inseguro".into(),
+            ));
         }
-        ProjectPackageFormat::Node22Script => command.program == "runtime:node22",
-    };
-    if !contracted_program_match || command.working_dir != "/work" {
-        return Err(FirecrackerError::InvalidSpec(
-            "comando contratado diverge da entrada confinada".into(),
-        ));
-    }
-    if !valid_command_args(&command.args) {
-        return Err(FirecrackerError::InvalidSpec(
-            "argumentos do comando fora do limite contratado".into(),
-        ));
+        let contracted_program_match = match input.package_format {
+            ProjectPackageFormat::Executable | ProjectPackageFormat::TarStatic => {
+                contracted.program == run_command.entry_name
+            }
+            ProjectPackageFormat::Node22Script => contracted.program == "runtime:node22",
+        };
+        if !contracted_program_match
+            || contracted.working_dir != "/work"
+            || contracted.args != run_command.args
+            || contracted.package_entry.as_deref() != Some(run_command.entry_name.as_str())
+        {
+            return Err(FirecrackerError::InvalidSpec(
+                "comando contratado diverge da entrada confinada".into(),
+            ));
+        }
+        if !valid_command_args(&run_command.args) {
+            return Err(FirecrackerError::InvalidSpec(
+                "argumentos do comando fora do limite contratado".into(),
+            ));
+        }
     }
     let payload_digest = hex::encode(Sha256::digest(&input.payload));
     if payload_digest != input.work.input_package_digest {
@@ -527,9 +623,15 @@ pub async fn run_project_once(
         workspace_opaque: input.work.workspace_opaque.clone(),
         credential_token: credential.token.clone(),
         credential_expires_at_unix: credential.expires_at_unix,
-        entry_name: input.entry_name,
         package_format: input.package_format,
-        command_args: command.args.clone(),
+        commands: input
+            .commands
+            .iter()
+            .map(|command| ProjectCommandContext {
+                entry_name: command.entry_name.clone(),
+                args: command.args.clone(),
+            })
+            .collect(),
         payload_digest: payload_digest.clone(),
         payload_bytes: input.payload.len() as u64,
         protocol_version: PROJECT_PROTOCOL_VERSION,
@@ -577,12 +679,15 @@ pub async fn run_project_once(
     }
     validate_result(
         &result,
-        operation_id,
-        1,
-        &credential.token,
-        context.output_bytes,
-        &artifacts_tar,
-        artifact_files.len() as u32,
+        ProjectResultValidation {
+            operation_id,
+            lease_generation: 1,
+            credential_token: &credential.token,
+            output_bytes: context.output_bytes,
+            artifacts_tar: &artifacts_tar,
+            artifact_file_count: artifact_files.len() as u32,
+            expected_commands: &context.commands,
+        },
     )?;
     Ok(ProjectRunOutput {
         operation_id,
@@ -649,6 +754,22 @@ mod tests {
         let token = "token-sintetico";
         let stdout_digest = hex::encode(Sha256::digest(b"saida"));
         let stderr_digest = hex::encode(Sha256::digest(b""));
+        let command_result = fio_guest_protocol::ProjectCommandResult {
+            index: 0,
+            entry_name: "test.js".into(),
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "saida".into(),
+            stderr: String::new(),
+            truncated: false,
+            stdout_digest: stdout_digest.clone(),
+            stderr_digest: stderr_digest.clone(),
+            duration_ms: 1,
+        };
+        let expected_commands = vec![ProjectCommandContext {
+            entry_name: "test.js".into(),
+            args: vec![],
+        }];
         let auth = compute_project_auth(
             token,
             &ProjectResultAuthFields {
@@ -662,6 +783,7 @@ mod tests {
                 artifact_bytes: 0,
                 artifact_count: 0,
                 artifact_digest: hex::encode(Sha256::digest(b"")),
+                commands: vec![(&command_result).into()],
             },
         );
         let mut result = ProjectResult {
@@ -677,10 +799,20 @@ mod tests {
             artifact_bytes: 0,
             artifact_count: 0,
             artifact_digest: hex::encode(Sha256::digest(b"")),
+            commands: vec![command_result],
             response_auth: auth,
         };
-        validate_result(&result, operation_id, 1, token, 4096, b"", 0).unwrap();
+        let validation = ProjectResultValidation {
+            operation_id,
+            lease_generation: 1,
+            credential_token: token,
+            output_bytes: 4096,
+            artifacts_tar: b"",
+            artifact_file_count: 0,
+            expected_commands: &expected_commands,
+        };
+        validate_result(&result, validation).unwrap();
         result.stdout.push('!');
-        assert!(validate_result(&result, operation_id, 1, token, 4096, b"", 0).is_err());
+        assert!(validate_result(&result, validation).is_err());
     }
 }

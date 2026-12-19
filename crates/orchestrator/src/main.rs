@@ -8,7 +8,7 @@ use fio_firecracker::contract::{
     CommandSpec, NetworkPolicy, OutputPolicy, ResourceLimits, WorkKind, WorkRequest, now_unix,
     sha256_file_hex,
 };
-use fio_firecracker::project::{ProjectRunInput, run_project_once};
+use fio_firecracker::project::{ProjectRunCommand, ProjectRunInput, run_project_once};
 use fio_firecracker::{FirecrackerConfig, FirecrackerOrchestrator};
 use fio_guest_protocol::ProjectPackageFormat;
 use fio_model::{
@@ -699,6 +699,7 @@ fn work_request(
             program: "fio-agent".into(),
             args: vec![],
             working_dir: "/".into(),
+            package_entry: None,
             allowed_env_keys: vec![],
         }],
         limits: ResourceLimits {
@@ -1994,6 +1995,11 @@ async fn process_plan_claim(
     }))
 }
 
+struct ProjectExecutionCommandStart {
+    entry_name: String,
+    command_args: Vec<String>,
+}
+
 struct ProjectExecutionStart {
     execution_id: Uuid,
     goal_id: Uuid,
@@ -2007,11 +2013,26 @@ struct ProjectExecutionStart {
     package_format: String,
     entry_name: String,
     command_args: Vec<String>,
+    commands: Vec<ProjectExecutionCommandStart>,
     package: Vec<u8>,
     package_digest: String,
     policy_revision: i32,
     grant_revision: i32,
     execution_metering: serde_json::Value,
+}
+
+fn persisted_string_array(value: &serde_json::Value, error: &str) -> Result<Vec<String>, String> {
+    let Some(items) = value.as_array() else {
+        return Err(error.to_string());
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| error.to_string())
+        })
+        .collect()
 }
 
 async fn load_project_execution_start(
@@ -2026,7 +2047,7 @@ async fn load_project_execution_start(
     let row = sqlx::query(
         "SELECT execution.status, execution.tool_key, execution.project_id, execution.goal_id,
                 execution.reservation_key, execution.grant_id,
-                package.package_format, package.entry_name, package.command_args,
+                package.package_format, package.entry_name, package.command_args, package.commands,
                 package.package, package.package_digest
          FROM tool_executions execution
          JOIN project_execution_packages package
@@ -2232,16 +2253,49 @@ async fn load_project_execution_start(
         tx.rollback().await?;
         return Ok(Err("execução de projeto já estava em andamento".into()));
     }
-    let command_args = row
-        .get::<serde_json::Value, _>("command_args")
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_string))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let command_args = match persisted_string_array(
+        &row.get::<serde_json::Value, _>("command_args"),
+        "argumentos persistidos fora do contrato",
+    ) {
+        Ok(args) => args,
+        Err(error) => {
+            tx.rollback().await?;
+            return Ok(Err(error));
+        }
+    };
+    let commands_value = row.get::<serde_json::Value, _>("commands");
+    let Some(command_items) = commands_value.as_array() else {
+        tx.rollback().await?;
+        return Ok(Err("pipeline persistida fora do contrato".into()));
+    };
+    let mut commands = Vec::new();
+    for item in command_items {
+        let Some(entry_name) = item.get("entry_name").and_then(|entry| entry.as_str()) else {
+            tx.rollback().await?;
+            return Ok(Err("pipeline persistida sem entrada válida".into()));
+        };
+        let Some(args_value) = item.get("command_args") else {
+            tx.rollback().await?;
+            return Ok(Err("pipeline persistida sem argumentos válidos".into()));
+        };
+        let args =
+            match persisted_string_array(args_value, "pipeline persistida com argumento inválido")
+            {
+                Ok(args) => args,
+                Err(error) => {
+                    tx.rollback().await?;
+                    return Ok(Err(error));
+                }
+            };
+        commands.push(ProjectExecutionCommandStart {
+            entry_name: entry_name.to_string(),
+            command_args: args,
+        });
+    }
+    if commands.is_empty() || commands.len() > 4 {
+        tx.rollback().await?;
+        return Ok(Err("pipeline persistido fora do contrato".into()));
+    }
     let start = ProjectExecutionStart {
         execution_id,
         goal_id,
@@ -2255,6 +2309,7 @@ async fn load_project_execution_start(
         package_format: row.get("package_format"),
         entry_name: row.get("entry_name"),
         command_args,
+        commands,
         package: row.get("package"),
         package_digest: row.get("package_digest"),
         policy_revision,
@@ -2280,6 +2335,20 @@ fn project_work_request(
     workspace_id: Uuid,
 ) -> Result<WorkRequest, String> {
     let package_format = project_package_format(&start.package_format)?;
+    let first_command = start
+        .commands
+        .first()
+        .ok_or_else(|| "pipeline persistido sem comandos".to_string())?;
+    if first_command.entry_name != start.entry_name
+        || first_command.command_args != start.command_args
+    {
+        return Err("primeiro comando persistido diverge dos campos legados".into());
+    }
+    if start.commands.len() > 4
+        || (package_format == ProjectPackageFormat::Executable && start.commands.len() != 1)
+    {
+        return Err("pipeline persistido fora do contrato".into());
+    }
     let now = now_unix();
     let revision_digest = digest_text(&format!(
         "{}:{}:{}:{}:{}:{}",
@@ -2302,16 +2371,21 @@ fn project_work_request(
             .map_err(|error| format!("digest do kernel: {error}"))?,
         rootfs_digest: sha256_file_hex(&config.project_rootfs)
             .map_err(|error| format!("digest da rootfs de projeto: {error}"))?,
-        commands: vec![CommandSpec {
-            program: if package_format == ProjectPackageFormat::Node22Script {
-                "runtime:node22".into()
-            } else {
-                start.entry_name.clone()
-            },
-            args: start.command_args.clone(),
-            working_dir: "/work".into(),
-            allowed_env_keys: vec![],
-        }],
+        commands: start
+            .commands
+            .iter()
+            .map(|command| CommandSpec {
+                program: if package_format == ProjectPackageFormat::Node22Script {
+                    "runtime:node22".into()
+                } else {
+                    command.entry_name.clone()
+                },
+                args: command.command_args.clone(),
+                working_dir: "/work".into(),
+                package_entry: Some(command.entry_name.clone()),
+                allowed_env_keys: vec![],
+            })
+            .collect(),
         limits: ResourceLimits {
             vcpu_count: if package_format == ProjectPackageFormat::Node22Script {
                 2
@@ -2529,6 +2603,25 @@ async fn finish_project_execution_success(
         execution_context.get::<Uuid, _>("created_by_user_id"),
     )
     .await?;
+    let command_results = output
+        .result
+        .commands
+        .iter()
+        .map(|command| {
+            serde_json::json!({
+                "index": command.index,
+                "entry_name": command.entry_name,
+                "exit_code": command.exit_code,
+                "timed_out": command.timed_out,
+                "stdout_digest": command.stdout_digest,
+                "stderr_digest": command.stderr_digest,
+                "stdout_excerpt": command.stdout.chars().take(1000).collect::<String>(),
+                "stderr_excerpt": command.stderr.chars().take(1000).collect::<String>(),
+                "truncated": command.truncated,
+                "duration_ms": command.duration_ms,
+            })
+        })
+        .collect::<Vec<_>>();
     let result = serde_json::json!({
         "schema": "fio-project-test-result-v1",
         "outcome": if output.result.timed_out { "timed_out" } else if output.result.exit_code == Some(0) { "passed" } else { "failed" },
@@ -2539,6 +2632,12 @@ async fn finish_project_execution_success(
         "stdout_excerpt": output.result.stdout.chars().take(1000).collect::<String>(),
         "stderr_excerpt": output.result.stderr.chars().take(1000).collect::<String>(),
         "output_truncated": output.result.truncated,
+        "commands": command_results,
+        "pipeline": {
+            "command_count": output.result.commands.len(),
+            "stop_on_failure": true,
+            "shared_workdir": "/work",
+        },
         "artifact_digest": output.result.artifact_digest,
         "artifact_count": output.result.artifact_count,
         "artifact_files": artifact_files,
@@ -3168,7 +3267,14 @@ async fn process_project_test_claim(
         work,
         control_secret,
         payload: start.package.clone(),
-        entry_name: start.entry_name.clone(),
+        commands: start
+            .commands
+            .iter()
+            .map(|command| ProjectRunCommand {
+                entry_name: command.entry_name.clone(),
+                args: command.command_args.clone(),
+            })
+            .collect(),
         package_format,
         wall_timeout: Duration::from_secs(30),
         cpu_seconds: 20,

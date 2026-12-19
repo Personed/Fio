@@ -1,6 +1,6 @@
 # Contrato controle ↔ orquestrador ↔ microVM
 
-Este documento fixa a versão 2 do contrato implementado em `crates/firecracker/src/contract.rs`. Ele separa três planos:
+Este documento fixa a versão 3 do contrato implementado em `crates/firecracker/src/contract.rs`. Ele separa três planos:
 
 1. **Controle Rust**: sessões, autorização, custos, fila, estado durável e reconciliação. Nunca executa código de cliente e nunca envia credenciais permanentes ao executor.
 2. **Orquestrador Rust no nó KVM**: confere disponibilidade, digest de kernel/rootfs, capacidade e ciclo de vida Firecracker/Jailer. Não tem acesso direto ao banco nem credenciais de clientes.
@@ -10,14 +10,14 @@ Não existe fallback para execução de código de cliente no host. Se KVM, Fire
 
 ## Pedido versionado
 
-`WorkRequest` usa `contract_version = 2` e contém:
+`WorkRequest` usa `contract_version = 3` e contém:
 
 - `operation_id` UUID e `operation_key` estável;
 - `workspace_opaque`, sempre digest opaco, nunca o UUID interno do espaço;
 - tipo separado `agent_runtime`, `project_code` ou `media_job`;
 - `revision_set_digest` e `input_package_digest`;
 - digest SHA-256 de kernel e rootfs;
-- lista fechada de comandos com programa, argumentos, diretório e nomes de variáveis permitidas — sem valores secretos;
+- lista fechada de comandos com programa, entrada confinada de pacote quando aplicável, argumentos, diretório e nomes de variáveis permitidas — sem valores secretos;
 - limites de vCPU, RAM, disco, processos, tempo total, inatividade e bytes de saída;
 - rede negada por padrão e canais de controle explícitos;
 - política de artefatos permitidos;
@@ -26,7 +26,11 @@ Não existe fallback para execução de código de cliente no host. Se KVM, Fire
 
 A serialização de assinatura é JSON canônico com chaves ordenadas. Digitais têm 64 caracteres hexadecimais. Pedido vencido, versão divergente, limite ausente, imagem sem digest ou variável com nome de segredo/token é recusado antes do aceite.
 
-No contrato v2, o transporte inicial de código de projeto não exige que todo o payload caiba no quadro de contexto. O contexto declara `payload_digest`, `payload_bytes` e `protocol_version = 4`; o controle envia chunks ordenados de até 16 KiB por vsock até 1 MiB. O convidado rejeita sequência divergente, tamanho excedente e digest final divergente antes de executar. Isso amplia pacotes sem abrir rede, montar diretório do host ou persistir resíduo. O formato `tar_static` aceita somente diretórios e arquivos regulares sem links, com até 64 entradas, caminhos confinados sem absoluto/`..`, checksum tar válido e conteúdo total dentro do teto digestado. Dependências assim ficam fixadas pelo digest do pacote autorizado; fontes externas/gerenciadores ainda exigem política própria. Na execução inicial, exatamente um comando do pedido é admitido; seu programa precisa corresponder à entrada confinada, o diretório é `/work`, argumentos são tipados/limitados e nenhum shell ou variável de ambiente controlada pelo cliente é usado. Na versão 4, o formato `node22_script` pode executar um `.js`/`.mjs` digestado com o runtime Node 22 fixado na rootfs, sem aceitar `node_modules` do payload; variáveis de runtime são somente valores fixos da plataforma, não segredos nem dados do cliente. Dependências de navegador/teste são pré-instaladas por versão e digest; bibliotecas de sistema vêm de snapshot Ubuntu assinado e pacotes `.deb` fixados por versão/SHA-256, nunca do estado variável do builder. Arquivos produzidos pelo comando somente em `/work/out` podem retornar como artefatos: o convidado monta tar sem compressão, rejeita links/tipos especiais/caminhos inseguros, limita quantidade e bytes, envia chunks ordenados de até 16 KiB e autentica digest/quantidade/tamanho no resultado HMAC. O host valida novamente o tar antes de disponibilizar arquivos, sem extrair fora do confinamento nem confiar em stdout como manifesto. Execuções de navegador que ultrapassam cinco segundos precisam de teto de inatividade compatível com o teto máximo da execução; o encerramento por inatividade não pode matar uma execução ativa dentro do prazo contratado.
+No contrato v3, o transporte inicial de código de projeto não exige que todo o payload caiba no quadro de contexto. O contexto declara `payload_digest`, `payload_bytes` e `protocol_version = 5`; o controle envia chunks ordenados de até 16 KiB por vsock até 1 MiB. O convidado rejeita sequência divergente, tamanho excedente e digest final divergente antes de executar. Isso amplia pacotes sem abrir rede, montar diretório do host ou persistir resíduo. O formato `tar_static` aceita somente diretórios e arquivos regulares sem links, com até 64 entradas, caminhos confinados sem absoluto/`..`, checksum tar válido e conteúdo total dentro do teto digestado. Dependências assim ficam fixadas pelo digest do pacote autorizado; fontes externas/gerenciadores ainda exigem política própria.
+
+Na versão 5, uma execução pode conter uma pipeline sequencial de até quatro comandos. Cada comando do `WorkRequest` precisa declarar `package_entry` relativa e confinada; para `tar_static`/executável o programa é a entrada confinada e para `node22_script` o programa é `runtime:node22`, com a entrada `.js`/`.mjs` executada pelo Node 22 fixado na rootfs. O diretório é `/work`, argumentos são tipados/limitados e nenhum shell ou variável de ambiente controlada pelo cliente é usado. O convidado extrai uma única vez o pacote digestado, executa os comandos em ordem compartilhando somente o disco efêmero da execução e para na primeira saída não zero, erro de execução ou timeout. Não há continuação implícita, paralelismo nem comandos condicionais. O tempo de parede é total da pipeline; o orçamento de CPU restante é recalculado entre comandos a partir do consumo de processos filhos já encerrados. Cada comando retorna índice, entrada, código, timeout, saídas limitadas, digests, truncamento e duração. O resultado agregado preserva compatibilidade operacional: aponta o comando que determinou o resultado — a primeira falha/timeout ou o último comando bem-sucedido — sem substituir os resultados separados. Variáveis de runtime são somente valores fixos da plataforma, não segredos nem dados do cliente.
+
+Dependências de navegador/teste são pré-instaladas por versão e digest; bibliotecas de sistema vêm de snapshot Ubuntu assinado e pacotes `.deb` fixados por versão/SHA-256, nunca do estado variável do builder. Arquivos produzidos pelos comandos somente em `/work/out` podem retornar como artefatos ao final da pipeline: o convidado monta tar sem compressão, rejeita links/tipos especiais/caminhos inseguros, limita quantidade e bytes, envia chunks ordenados de até 16 KiB e autentica digest/quantidade/tamanho no resultado HMAC, que também cobre os digests/metadados dos comandos executados. O host valida novamente o tar antes de disponibilizar arquivos, confere a sequência de comandos contra o contrato e não confia em stdout como manifesto. Execuções de navegador que ultrapassam cinco segundos precisam de teto de inatividade compatível com o teto máximo da execução; o encerramento por inatividade não pode matar uma execução ativa dentro do prazo contratado.
 
 ## Credencial e canal
 

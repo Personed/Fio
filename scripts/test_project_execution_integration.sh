@@ -92,18 +92,33 @@ def req(method,path,payload=None):
     return response.status,parsed
 
 def package_for(script):
+    return package_for_scripts({'test.js': script})
+
+def package_for_scripts(scripts):
     stream=io.BytesIO()
     with tarfile.open(fileobj=stream,mode='w',format=tarfile.USTAR_FORMAT) as tar:
-        content=script.encode()
-        info=tarfile.TarInfo('test.js')
-        info.size=len(content)
-        info.mode=0o644
-        tar.addfile(info,io.BytesIO(content))
+        for name,script in scripts.items():
+            content=script.encode()
+            info=tarfile.TarInfo(name)
+            info.size=len(content)
+            info.mode=0o644
+            tar.addfile(info,io.BytesIO(content))
     return base64.b64encode(stream.getvalue()).decode()
 
-script=r'''
+prepare_script=r'''
+const fs = require('fs');
+fs.writeFileSync('/work/pipeline-state.json', JSON.stringify({ prepared: true }));
+console.log('prepare-ok');
+'''
+
+test_script=r'''
 const fs = require('fs');
 const net = require('net');
+const state = JSON.parse(fs.readFileSync('/work/pipeline-state.json', 'utf8'));
+if (!state.prepared) {
+  console.error('estado_da_preparacao_ausente');
+  process.exit(7);
+}
 fs.mkdirSync('/work/out', { recursive: true });
 const runtimeManifest = JSON.parse(fs.readFileSync('/opt/fio/runtime-manifest.json', 'utf8'));
 const systemPackageRows = fs.readFileSync('/opt/fio/system-packages.tsv', 'utf8')
@@ -111,6 +126,7 @@ const systemPackageRows = fs.readFileSync('/opt/fio/system-packages.tsv', 'utf8'
 fs.writeFileSync('/work/out/result.json', JSON.stringify({
   ok: true,
   args: process.argv.slice(2),
+  prepared: state.prepared,
   runtime: {
     ubuntu_snapshot: runtimeManifest.ubuntu_snapshot,
     system_package_rows: systemPackageRows,
@@ -119,18 +135,39 @@ fs.writeFileSync('/work/out/result.json', JSON.stringify({
   },
 }));
 fs.writeFileSync('/work/out/secret.txt', 'token=abc123456789');
-console.log('artefato escrito');
+console.log('test-ok');
 let network_blocked = false;
 const socket = net.connect({ host: '1.1.1.1', port: 80 });
 socket.on('connect', () => { console.error('network_open'); });
 socket.on('error', () => { network_blocked = true; console.log('network_error'); });
 setTimeout(() => { process.exit(network_blocked ? 0 : 1); }, 1200);
 '''
+
+report_script=r'''
+const fs = require('fs');
+const result = JSON.parse(fs.readFileSync('/work/out/result.json', 'utf8'));
+if (!result.prepared || !result.ok) {
+  console.error('resultado_intermediario_invalido');
+  process.exit(8);
+}
+fs.writeFileSync('/work/out/report.json', JSON.stringify({ report: true, prepared: result.prepared }));
+console.log('report-ok');
+'''
+
 package={
  'format':'node22_script',
- 'entry_name':'test.js',
- 'command_args':['--teste-sintetico'],
- 'content_base64':package_for(script),
+ 'entry_name':'prepare.js',
+ 'command_args':[],
+ 'commands':[
+   {'entry_name':'prepare.js','command_args':[]},
+   {'entry_name':'test.js','command_args':['--teste-sintetico']},
+   {'entry_name':'report.js','command_args':[]},
+ ],
+ 'content_base64':package_for_scripts({
+   'prepare.js':prepare_script,
+   'test.js':test_script,
+   'report.js':report_script,
+ }),
 }
 goal_payload={
  'idempotency_key':'execucao-projeto-goal','title':'Executar teste isolado','action':'validar pacote sintético',
@@ -155,6 +192,20 @@ assert status==201,(status,execution)
 assert execution['status']=='queued',execution
 status,repeat=req('POST','/v1/tool-executions',execute_payload)
 assert status==200 and repeat['id']==execution['id'],(status,repeat)
+mismatched_pipeline=dict(execute_payload)
+mismatched_pipeline['idempotency_key']='project-test-mismatched-pipeline'
+mismatched_package=dict(package)
+mismatched_package['entry_name']='test.js'
+mismatched_pipeline['package']=mismatched_package
+status,mismatched=req('POST','/v1/tool-executions',mismatched_pipeline)
+assert status==400 and mismatched.get('error')=='invalid_execution_pipeline',(status,mismatched)
+oversized_pipeline=dict(execute_payload)
+oversized_pipeline['idempotency_key']='project-test-oversized-pipeline'
+oversized_package=dict(package)
+oversized_package['commands']=package['commands']+[{'entry_name':'report.js','command_args':[]},{'entry_name':'report.js','command_args':[]}]
+oversized_pipeline['package']=oversized_package
+status,oversized=req('POST','/v1/tool-executions',oversized_pipeline)
+assert status==400 and oversized.get('error')=='invalid_execution_pipeline',(status,oversized)
 invalid_criterion_payload=dict(execute_payload)
 invalid_criterion_payload['idempotency_key']='project-test-invalid-criterion'
 invalid_criterion_payload['arguments']={'kind':'node_test','criterion_key':'criterio-inexistente'}
@@ -187,7 +238,7 @@ db_at_workspace() {
 }
 queued_state=$(db_at_workspace "SELECT queue.state || ':' || execution.status FROM job_queue_index queue JOIN jobs job ON job.workspace_id=queue.workspace_id AND job.id=queue.id JOIN tool_executions execution ON execution.workspace_id=queue.workspace_id AND execution.id=(job.payload->>'execution_id')::uuid WHERE execution.id='$execution_id'")
 usage_before=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
-invalid_criterion_rows=$(db_at_workspace "SELECT count(*) FROM tool_executions WHERE idempotency_key IN ('project-test-invalid-criterion','project-test-nonstring-criterion')")
+invalid_criterion_rows=$(db_at_workspace "SELECT count(*) FROM tool_executions WHERE idempotency_key IN ('project-test-invalid-criterion','project-test-nonstring-criterion','project-test-mismatched-pipeline','project-test-oversized-pipeline')")
 [[ "$queued_state" == "pending:queued" ]]
 [[ "$usage_before" == "0:0" ]]
 [[ "$invalid_criterion_rows" == "0" ]]
@@ -263,20 +314,30 @@ assert result['outcome']=='passed',result
 assert result['exit_code']==0 and result['timed_out'] is False,result
 assert result['microvm_id'] and result['destroyed_at_epoch_seconds']>0,result
 assert result['network']=='default_deny',result
-assert 'network_error' in result['stdout_excerpt'],result
-assert 'network_open' not in result['stdout_excerpt'] + result['stderr_excerpt'],result
-assert result['artifact_count']>=2,result
+assert result['pipeline']=={'command_count':3,'stop_on_failure':True,'shared_workdir':'/work'},result
+commands=result['commands']
+assert [command['entry_name'] for command in commands]==['prepare.js','test.js','report.js'],commands
+assert all(command['exit_code']==0 and not command['timed_out'] for command in commands),commands
+assert 'prepare-ok' in commands[0]['stdout_excerpt'],commands
+assert 'test-ok' in commands[1]['stdout_excerpt'],commands
+assert 'network_error' in commands[1]['stdout_excerpt'],commands
+assert 'report-ok' in commands[2]['stdout_excerpt'],commands
+assert 'network_open' not in commands[1]['stdout_excerpt'] + commands[1]['stderr_excerpt'],commands
+assert result['stdout_excerpt']=='report-ok\n',result
+assert result['artifact_count']>=3,result
 assert any(file['path']=='result.json' and len(file['sha256'])==64 for file in result['artifact_files']),result
+assert any(file['path']=='report.json' and len(file['sha256'])==64 for file in result['artifact_files']),result
 assert any(file['path']=='secret.txt' for file in result['artifact_files']),result
 assert result['charge_amount']==1,result
 artifact_import=result['artifact_import']
 assert artifact_import['state']=='completed_with_rejections',artifact_import
-assert artifact_import['imported_count']==1 and artifact_import['rejected_count']==1 and artifact_import['pending_count']==0,artifact_import
+assert artifact_import['imported_count']==2 and artifact_import['rejected_count']==1 and artifact_import['pending_count']==0,artifact_import
 assert artifact_import['manifest_id'],artifact_import
 objects={item['path']:item for item in artifact_import['objects']}
 assert objects['result.json']['state']=='imported' and objects['result.json']['evidence_object_id'],objects
 assert objects['secret.txt']['state']=='rejected' and 'segredo' in objects['secret.txt']['error'],objects
 PY
+cp /tmp/fio-project-exec-body /tmp/fio-project-exec-pipeline.json
 curl -sS -o /tmp/fio-project-exec-body-2 -H "Cookie: fio_session=$owner_session" "$base/v1/tool-executions/$execution2_id"
 python3 - <<'PY'
 import json
@@ -297,8 +358,8 @@ job2_after=$(db_at_workspace "SELECT state FROM job_queue_index queue JOIN jobs 
 
 artifact_db=$(db_at_workspace "SELECT count(*) FILTER (WHERE state='imported') || ':' || count(*) FILTER (WHERE state='rejected') || ':' || count(*) FILTER (WHERE state='pending_import') || ':' || COALESCE(sum(octet_length(content)),0) FROM project_execution_artifact_staging WHERE execution_id IN ('$execution_id','$execution2_id')")
 evidence_db=$(db_at_workspace "SELECT (SELECT count(*) FROM evidence_manifests) || ':' || (SELECT count(*) FROM evidence_objects WHERE state='active') || ':' || (SELECT count(*) FROM evidence_objects WHERE file_name='secret.txt')")
-[[ "$artifact_db" == "2:2:0:0" ]]
-[[ "$evidence_db" == "2:2:0" ]]
+[[ "$artifact_db" == "4:2:0:0" ]]
+[[ "$evidence_db" == "2:4:0" ]]
 artifact_storage_key=$(db_at_workspace "SELECT object_row.storage_key FROM evidence_objects object_row JOIN project_execution_artifact_staging staging ON staging.workspace_id=object_row.workspace_id AND staging.evidence_object_id=object_row.id WHERE staging.execution_id='$execution_id' AND staging.artifact_path='result.json'")
 [[ -n "$artifact_storage_key" ]]
 [[ -f "ops/evidence-objects/$artifact_storage_key" ]]
@@ -323,10 +384,12 @@ for manifest in manifests:
     assert manifest['origin']=='kvm' and manifest['environment']=='firecracker-kvm',manifest
     assert manifest['criterion_key']=='c1',manifest
     assert manifest['test_result']=='passed' and manifest['retention_days']>=1,manifest
-    assert len(manifest['objects'])==1,manifest
-    object_row=manifest['objects'][0]
-    assert object_row['file_name']=='result.json' and object_row['state']=='active',object_row
-    assert object_row['artifact_format']=='json' and object_row['sanitization_status']=='restricted_original',object_row
+    assert len(manifest['objects'])==2,manifest
+    objects_by_name={object_row['file_name']:object_row for object_row in manifest['objects']}
+    assert set(objects_by_name)=={'result.json','report.json'},objects_by_name
+    for object_row in objects_by_name.values():
+        assert object_row['state']=='active',object_row
+        assert object_row['artifact_format']=='json' and object_row['sanitization_status']=='restricted_original',object_row
 assert all('secret' not in object_row['file_name'] for manifest in manifests for object_row in manifest['objects']),manifests
 PY
 
@@ -509,4 +572,4 @@ login test-github-user-other
 other_status=$(curl -sS -o /tmp/fio-project-exec-body -w '%{http_code}' -H "Cookie: fio_session=$session_cookie" "$base/v1/tool-executions/$execution_id")
 [[ "$other_status" == "404" ]]
 
-echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva com runtime de sistema por snapshot autorizado, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"
+echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva com runtime de sistema por snapshot autorizado, pipeline de três comandos com estado efêmero compartilhado/resultados separados, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"

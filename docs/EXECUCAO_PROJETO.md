@@ -4,11 +4,11 @@ Este documento descreve a primeira implementação executável da F24. Ela usa u
 
 ## Componentes
 
-- `crates/guest-project`: PID 1 estático da microVM de projeto. Monta `procfs` e, quando presente, o disco efêmero `/dev/vdb` em `/work` com `/tmp` ligado a esse disco; só então remove privilégios para UID/GID 65534. Recebe contexto e chunks de payload por vsock, valida sequência/tamanho/digest no convidado, aplica rlimits e executa o único comando contratado com argumentos tipados, sem shell e sem variáveis de ambiente controladas pelo cliente. O formato `tar_static` extrai somente arquivos/diretórios regulares, sem links, com caminhos confinados, até 64 entradas e digest/versão fixados pelo contrato. O formato `node22_script` aceita somente `.js`/`.mjs` no pacote digestado, impede `node_modules` fornecido pelo payload e executa o runtime fixado `/opt/node/bin/node` com dependências pré-instaladas somente por referência controlada.
+- `crates/guest-project`: PID 1 estático da microVM de projeto. Monta `procfs` e, quando presente, o disco efêmero `/dev/vdb` em `/work` com `/tmp` ligado a esse disco; só então remove privilégios para UID/GID 65534. Recebe contexto e chunks de payload por vsock, valida sequência/tamanho/digest no convidado, aplica rlimits e executa uma pipeline sequencial de até quatro comandos contratados com argumentos tipados, sem shell e sem variáveis de ambiente controladas pelo cliente. Os comandos compartilham somente o disco efêmero `/work` da mesma execução, param na primeira falha/timeout e produzem resultado separado por comando; o tempo de parede é total da pipeline e o orçamento de CPU restante é recalculado entre comandos. O formato `tar_static` extrai somente arquivos/diretórios regulares, sem links, com caminhos confinados, até 64 entradas e digest/versão fixados pelo contrato. O formato `node22_script` aceita somente `.js`/`.mjs` no pacote digestado, impede `node_modules` fornecido pelo payload e executa cada entrada contratada no runtime fixado `/opt/node/bin/node` com dependências pré-instaladas somente por referência controlada.
 - `crates/firecracker/src/project.rs`: valida o contrato F23 e o digest do payload, cria a microVM com rede desabilitada, media o canal, recebe artefatos em chunks, valida tar/caminhos/tipos/limites no host, confere operação/lease/digest/HMAC do resultado e destrói o ambiente.
 - `scripts/build_project_probes.sh`: monta sondas sintéticas x86-64 estáticas para saída controlada, CPU, memória, processos, rede e órfãos. Elas não são executadas no host.
 - `scripts/prepare_project_runtime_rootfs.sh`: monta rootfs de projeto somente leitura com Node 22.12.0, `playwright-core` 1.66.1, Chrome headless shell 161.0.8219.4, ffmpeg revision 1013, DejaVu 2.37 fixado por digest e configuração fontconfig mínima controlada. As bibliotecas de sistema não vêm do builder: `scripts/project-runtime-system-packages.tsv` fixa 53 pacotes `.deb` do snapshot Ubuntu assinado `20261218T000000Z` por versão/SHA-256/tamanho, com closure `Depends`/`Pre-Depends` validada, módulos NSS/GIO/GCONV, dados runtime X11/ALSA/GLib/DRM e copyrights preservados na imagem.
-- `scripts/test_kvm_project.sh`: prova operacional real em KVM.
+- `scripts/test_kvm_project.sh`: prova operacional real em KVM, incluindo pipeline de três comandos e parada na primeira falha.
 
 ## Isolamento aplicado nesta fatia
 
@@ -20,7 +20,7 @@ Este documento descreve a primeira implementação executável da F24. Ela usa u
 - processo do payload executa como `nobody`, com `env_clear`, grupo de processo próprio, `RLIMIT_CPU`, `RLIMIT_NPROC` e `RLIMIT_FSIZE`; `RLIMIT_AS` permanece em sondas/executáveis simples, mas é substituído no formato Node/Chromium pelo limite real de memória do cgroup da microVM, porque V8/Chromium reservam espaço de endereçamento virtual muito maior que o consumo físico permitido;
 - saída e artefatos são limitados e tratados como dados não confiáveis; o host revalida o tar antes de usar qualquer arquivo;
 - descritor do canal vsock é aberto com `CLOEXEC`, impedindo herança direta pelo payload;
-- o PID 1 convidado monta `procfs` sem dispositivos/execução antes de perder privilégios; ao encerrar o comando, encerra processos restantes da microVM antes de coletar artefatos, reduzindo corrida de escrita tardia; a destruição da microVM continua obrigatória mesmo em timeout, erro, payload inválido ou saída inesperada.
+- o PID 1 convidado monta `procfs` sem dispositivos/execução antes de perder privilégios; ao encerrar cada comando, encerra processos restantes da microVM antes de coletar artefatos, reduzindo corrida de escrita tardia; a destruição da microVM continua obrigatória mesmo em timeout, erro, payload inválido ou saída inesperada.
 
 ## Prova automatizada
 
@@ -32,23 +32,24 @@ Este documento descreve a primeira implementação executável da F24. Ela usa u
 4. sonda `runtime_success` executa Node 22.12.0 sem rede, confirma `/` ext4 somente leitura, `/tmp` gravável no disco efêmero e ausência de resíduo em duas microVMs sequenciais; sonda `runtime_browser` executa Playwright 1.66.1 com Chrome headless shell 161.0.8219.4, interage com página sintética offline, comprova bloqueio de rede externa e retorna `assertions.json`, PNG e WebM válidos;
 5. sonda `v29_offline` executa a demonstração sintética F55/V29 em duas sessões independentes de navegador, com relógio Playwright controlado, rede controlada por rotas interceptadas, restauração inicial digestada entre base/candidata, persistência de R$ 920 offline, duas reconexões com uma mutação efetiva, mescla de campos distintos, conflito no mesmo campo e escolha explícita convergindo nas duas sessões; a base legacy serve como teste negativo por critério e os artefatos contêm manifesto, asserções, descrição, dois vídeos e oito screenshots;
 6. sonda `args_echo` recebendo argumentos contratados `alpha beta`, com código 45 somente quando argc e conteúdo inicial conferem; pacote tar contendo executável e dependência `data/answer.txt`, com código 44 somente após leitura real da dependência; pacote com `../evil`, symlink e checksum corrompido rejeitados antes da execução;
-7. duas execuções sucessivas com microVMs distintas;
-8. timeout de parede com destruição;
-9. limite de CPU antes do timeout de parede;
-10. tentativa de mmap acima do teto, resultando em `memory-blocked`;
-11. escrita acima do limite de arquivo, encerrada antes do timeout de parede;
-12. tentativa de conexão TCP, resultando em `network-blocked` por ausência de dispositivo de rede;
-13. saturação controlada de processos com contenção e destruição;
-14. payload cujo digest diverge do contrato, rejeitado antes da criação;
-15. órfão deixado sem destruição e reconciliado com validação de ID/cgroup;
-16. KVM inválido, rejeitado sem fallback no host.
+7. pipeline `runtime_pipeline` com três comandos Node contratados na mesma microVM: `prepare.js` grava estado efêmero, `test.js` o consome, `report.js` produz artefato final e cada comando retorna saída/código/digest/duração separados; a pipeline de falha executa `prepare.js` e `fail.js`, para no código 7 e não executa `never.js`; a pipeline de prazo faz o segundo comando estourar o tempo restante e não executa o terceiro;
+8. duas execuções sucessivas com microVMs distintas;
+9. timeout de parede com destruição;
+10. limite de CPU antes do timeout de parede;
+11. tentativa de mmap acima do teto, resultando em `memory-blocked`;
+12. escrita acima do limite de arquivo, encerrada antes do timeout de parede;
+13. tentativa de conexão TCP, resultando em `network-blocked` por ausência de dispositivo de rede;
+14. saturação controlada de processos com contenção e destruição;
+15. payload cujo digest diverge do contrato, rejeitado antes da criação;
+16. órfão deixado sem destruição e reconciliado com validação de ID/cgroup;
+17. KVM inválido, rejeitado sem fallback no host.
 
 A evidência sanitizada desta etapa de artefatos fica em `docs/evidence/f24-artifacts/`; a demonstração F55/V29 fica em `docs/evidence/f55-v29/`; a proveniência da rootfs de sistema fica em `docs/evidence/f24-runtime-provenance/`; evidências anteriores da execução inicial ficam em `docs/evidence/f24/`.
 
 ## Limites desta fatia
 
 - O pacote `tar_static` e o pacote de script aceitam arquivos fixados pelo digest até 1 MiB; Node/Playwright/Chrome/ffmpeg e bibliotecas de sistema ficam fixados na rootfs por versão/digest/fonte autorizada, mas ainda não há manifesto de fontes autorizadas do projeto, gerenciador de dependências, cache ou importação real de repositório.
-- Apenas um comando por execução é suportado nesta fatia; pipelines, múltiplos comandos e resultados separados por comando continuam pendentes. Artefatos saem da microVM, têm metadados/digests no resultado operacional e bytes dos formatos cobertos pelo ADR 0042 são persistidos em F26 por fila interna sanitizada; demais formatos/visibilidade seguem limitados.
+- A pipeline é sequencial e limitada a quatro comandos por execução, sempre no mesmo `/work` efêmero e com parada na primeira falha/timeout; não há execução paralela, pipelines condicionais nem continuação após falha nesta fatia. Artefatos saem da microVM, têm metadados/digests no resultado operacional e bytes dos formatos cobertos pelo ADR 0042 são persistidos em F26 por fila interna sanitizada; demais formatos/visibilidade seguem limitados.
 - `project.test_run` já é uma operação durável: admissão pela política tipada, pacote digestado/imutável sob RLS, fila separada reivindicada pelo `fio-orchestrator`, revalidação de concessão/plano/reserva antes do efeito, medição de microVM na conversão comercial, liquidação única e cancelamento de trabalho pendente ou em execução. A microVM recebe o ID da operação; cancelamento em execução destrói a instância homônima e reconcilia como cancelado antes do efeito ou incerto após possível efeito. Uma execução `running` recuperada após lease vencida vira incerta sem repetição/custo e a instância homônima validada é removida.
 - A prova usa binários, aplicativo e servidor sintéticos controlados, não código real de cliente. Ela demonstra isolamento, runtime, navegador, artefatos e o comportamento V29 em simulação explícita, mas não homologa um projeto externo nem um backend offline real. O controle de rede da demonstração usa interceptação de rotas Playwright, não TCP externo.
 - O controle e o executor ainda rodam no mesmo nó de desenvolvimento; separação física e capacidade/custos continuam pendentes. A imagem raiz compartilhada reduz cópia/boot; seu digest usa cache por caminho/dispositivo/inode/tamanho/mtime, sem ctime porque criar hard link altera ctime, e a densidade/custo por execução ainda precisa de benchmark dedicado.

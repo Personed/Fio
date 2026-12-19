@@ -554,3 +554,91 @@ with tarfile.open(out / 'v29_offline.tar', 'w', format=tarfile.USTAR_FORMAT) as 
     info.gname = ''
     tar.addfile(info, io.BytesIO(data))
 PYTAR
+
+python3 - <<'PYPIPELINE'
+import io
+import tarfile
+from pathlib import Path
+
+out = Path('ops/probes')
+
+def add_script(tar, name, source):
+    data = source.encode()
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o644
+    info.mtime = 0
+    info.uid = 65534
+    info.gid = 65534
+    info.uname = ''
+    info.gname = ''
+    tar.addfile(info, io.BytesIO(data))
+
+prepare = r'''
+const fs = require('fs');
+fs.writeFileSync('/work/pipeline-state.txt', 'prepared\n');
+console.log('pipeline-prepare-ok');
+'''
+
+test = r'''
+const fs = require('fs');
+if (fs.readFileSync('/work/pipeline-state.txt', 'utf8') !== 'prepared\n') {
+  console.error('pipeline-state-missing');
+  process.exit(6);
+}
+fs.mkdirSync('/work/out', { recursive: true });
+fs.writeFileSync('/work/out/intermediate.json', JSON.stringify({ prepared: true }));
+console.log('pipeline-test-ok');
+'''
+
+report = r'''
+const fs = require('fs');
+const state = fs.readFileSync('/work/pipeline-state.txt', 'utf8');
+const intermediate = JSON.parse(fs.readFileSync('/work/out/intermediate.json', 'utf8'));
+fs.writeFileSync('/work/out/pipeline-report.json', JSON.stringify({ state, intermediate }));
+console.log('pipeline-report-ok');
+process.exitCode = 53;
+'''
+
+fail = r'''
+console.log('pipeline-failing');
+process.exit(7);
+'''
+
+never = r'''
+const fs = require('fs');
+fs.mkdirSync('/work/out', { recursive: true });
+fs.writeFileSync('/work/out/never.txt', 'should-not-run\n');
+console.log('pipeline-never-ran');
+'''
+
+with tarfile.open(out / 'runtime_pipeline.tar', 'w', format=tarfile.USTAR_FORMAT) as tar:
+    add_script(tar, 'prepare.js', prepare)
+    add_script(tar, 'test.js', test)
+    add_script(tar, 'report.js', report)
+
+with tarfile.open(out / 'runtime_pipeline_failure.tar', 'w', format=tarfile.USTAR_FORMAT) as tar:
+    add_script(tar, 'prepare.js', prepare)
+    add_script(tar, 'fail.js', fail)
+    add_script(tar, 'never.js', never)
+
+wait = r"""
+setTimeout(() => console.log('pipeline-wait-ok'), 700);
+"""
+
+slow = r"""
+setTimeout(() => console.log('pipeline-slow-finished'), 1200);
+"""
+
+after_timeout = r"""
+const fs = require('fs');
+fs.mkdirSync('/work/out', { recursive: true });
+fs.writeFileSync('/work/out/after-timeout.txt', 'should-not-run\n');
+console.log('pipeline-after-timeout-ran');
+"""
+
+with tarfile.open(out / 'runtime_pipeline_timeout.tar', 'w', format=tarfile.USTAR_FORMAT) as tar:
+    add_script(tar, 'wait.js', wait)
+    add_script(tar, 'slow.js', slow)
+    add_script(tar, 'after.js', after_timeout)
+PYPIPELINE

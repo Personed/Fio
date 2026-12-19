@@ -37,4 +37,8 @@ A matriz KVM completa passou com boot real, artefatos confinados, reset de disco
 
 ## Limitações
 
-A aplicação e o servidor são sintéticos. O controle de rede usa rotas Playwright `fulfill/abort`, não TCP externo nem um backend real de cliente. A prova demonstra o comportamento offline/concorrente em microVM isolada, mas ainda não importa um repositório real, não executa código de cliente e não persiste automaticamente os artefatos em F26. Não há dados privados ou reais de TALOS nos artefatos.
+A aplicação e o servidor são sintéticos, como exigido para dados de demonstração sem TALOS. O controle de rede usa rotas Playwright `fulfill/abort`, não TCP externo nem um backend real de cliente. A prova demonstra o comportamento offline/concorrente em microVM isolada. Os artefatos são importados e verificados no armazenamento F26 por `./scripts/test_evidence_v29_import.sh`; essa importação ainda não é automática a partir de toda execução Firecracker, o que pertence à integração operacional posterior. Não há dados privados ou reais de TALOS nos artefatos; os vídeos contêm apenas a interface sintética gerada para o teste.
+
+## Auditoria de escopo F55
+
+O critério próprio de F55 pede uma demonstração funcional curta com Playwright em microVM de projeto, dados sintéticos, versões fixadas, duas sessões independentes, relógio/rede controlados, restauração entre base/candidata, os quatro comportamentos C1–C4, artefatos por critério, classificação de prova, manifesto base/candidata, teste negativo, vídeo e recibo de destruição. Esses pontos estão cobertos pelos artefatos acima e pela importação F26. Executar um repositório real de cliente ou automatizar a ingestão contínua não é critério oculto desta issue.

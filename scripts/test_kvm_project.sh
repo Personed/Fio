@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+outdir="${1:-reports/kvm-project}"
+mkdir -p "$outdir"
+
+if [ ! -e /dev/kvm ]; then
+  echo "KVM ausente; prova de projeto exige hardware real e não usa fallback" >&2
+  exit 2
+fi
+if [ "$(id -u)" -ne 0 ] && ! sudo -n true 2>/dev/null; then
+  echo "sudo sem senha ou root é necessário para o jailer Firecracker" >&2
+  exit 2
+fi
+run_as_root() {
+  if [ "$(id -u)" -eq 0 ]; then env "$@"; else sudo -n env "$@"; fi
+}
+
+./scripts/build_project_probes.sh >/dev/null
+mkdir -p ops/firecracker
+./scripts/fetch_firecracker_assets.sh >/dev/null
+./scripts/prepare_agent_rootfs.sh >/dev/null
+: > ops/firecracker/empty-package.bin
+cargo build -q -p fio-firecracker --example run_project_execution --example run_agent_runtime
+runner=target/debug/examples/run_project_execution
+work=ops/jailer-kvm-project
+
+
+sudo rm -rf ops/jailer-kvm-project ops/jailer-kvm-agent 2>/dev/null || true
+run_as_root FIO_FC_WORKDIR=ops/jailer-kvm-agent target/debug/examples/run_agent_runtime single >"$outdir/agent-concurrent.json" 2>"$outdir/agent-concurrent.err" &
+agent_pid=$!
+run_as_root FIO_FC_WORKDIR=ops/jailer-kvm-project "$runner" success >"$outdir/project-concurrent.json" 2>"$outdir/project-concurrent.err" &
+project_pid=$!
+wait "$agent_pid"
+wait "$project_pid"
+
+for mode in success large args package package-bad package-link package-checksum sequence timeout cpu memory disk network fork tamper; do
+  sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
+  run_as_root FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
+done
+
+sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
+run_as_root FIO_FC_WORKDIR="$work" "$runner" orphan-leave >"$outdir/orphan-leave.json" 2>"$outdir/orphan-leave.err"
+run_as_root FIO_FC_WORKDIR="$work" "$runner" reconcile >"$outdir/reconcile.json" 2>"$outdir/reconcile.err"
+
+sudo rm -rf "$work" 2>/dev/null || rm -rf "$work"
+if run_as_root FIO_KVM_PATH=/dev/null FIO_FC_WORKDIR="$work" "$runner" success >"$outdir/no-kvm.json" 2>"$outdir/no-kvm.err"; then
+  echo "falha: execução de projeto prosseguiu com KVM inválido" >&2
+  exit 1
+fi
+
+OUTDIR="$outdir" python3 - <<'PY'
+import json, os, pathlib
+out=pathlib.Path(os.environ['OUTDIR'])
+def load(name): return json.loads((out/name).read_text())
+success=load('success.json')
+assert success['result']['exit_code']==42
+assert success['result']['stdout']=='probe-ok\n'
+assert success['destroyed_at_epoch_seconds']>0
+large=load('large.json')
+assert large['result']['exit_code']==43
+assert large['result']['stdout']=='large-ok\n'
+assert large['destroyed_at_epoch_seconds']>0
+args=load('args.json')
+assert args['result']['exit_code']==45
+assert args['result']['stdout']=='args-ok\n'
+assert args['destroyed_at_epoch_seconds']>0
+package=load('package.json')
+assert package['result']['exit_code']==44
+assert package['result']['stdout']=='package-ok\n'
+assert package['destroyed_at_epoch_seconds']>0
+package_bad=load('package-bad.json')
+assert package_bad['result']['exit_code'] is None
+assert 'inseguro' in package_bad['result']['stderr']
+assert package_bad['destroyed_at_epoch_seconds']>0
+package_link=load('package-link.json')
+assert package_link['result']['exit_code'] is None
+assert 'tipo não permitido' in package_link['result']['stderr']
+assert package_link['destroyed_at_epoch_seconds']>0
+package_checksum=load('package-checksum.json')
+assert package_checksum['result']['exit_code'] is None
+assert 'checksum' in package_checksum['result']['stderr']
+assert package_checksum['destroyed_at_epoch_seconds']>0
+sequence=load('sequence.json')
+assert sequence['distinct_microvms'] is True
+assert sequence['first']['microvm_id']!=sequence['second']['microvm_id']
+timeout=load('timeout.json')
+assert timeout['result']['timed_out'] is True
+cpu=load('cpu.json')
+assert cpu['result']['timed_out'] is False
+assert cpu['result']['exit_code'] is None
+assert cpu['total_ms'] < 5000
+memory=load('memory.json')
+assert memory['result']['exit_code']==14
+assert memory['result']['stdout']=='memory-blocked\n'
+disk=load('disk.json')
+assert disk['result']['timed_out'] is False
+assert disk['result']['exit_code'] is None
+assert disk['result']['stdout']=='disk-start\n'
+assert disk['total_ms'] < 5000
+network=load('network.json')
+assert network['result']['exit_code']==13
+assert network['result']['stdout']=='network-blocked\n'
+fork=load('fork.json')
+assert fork['result']['timed_out'] is True
+tamper=load('tamper.json')
+assert tamper['rejected'] is True
+assert 'digest' in tamper['reason']
+orphan=load('orphan-leave.json')
+reconcile=load('reconcile.json')
+assert reconcile['recovered_orphans']>=1
+assert not pathlib.Path(orphan['workdir']).exists()
+agent_concurrent=load('agent-concurrent.json')
+project_concurrent=load('project-concurrent.json')
+assert agent_concurrent['microvm_id'] != project_concurrent['microvm_id']
+assert agent_concurrent['proposal']['proposal_kind']=='read_first'
+assert project_concurrent['result']['exit_code']==42
+err=(out/'no-kvm.err').read_text()
+assert 'KVM' in err or 'kvm' in err
+print(json.dumps({
+  'success_exit': success['result']['exit_code'],
+  'large_streamed_exit': large['result']['exit_code'],
+  'contract_args_exit': args['result']['exit_code'],
+  'package_exit': package['result']['exit_code'],
+  'package_traversal_rejected': package_bad['result']['exit_code'] is None,
+  'package_link_rejected': package_link['result']['exit_code'] is None,
+  'package_checksum_rejected': package_checksum['result']['exit_code'] is None,
+  'agent_project_concurrent_distinct': True,
+  'sequence_distinct_microvms': sequence['distinct_microvms'],
+  'timeout_destroyed': timeout['result']['timed_out'] and bool(timeout['destroyed_at_epoch_seconds']),
+  'cpu_limited': cpu['result']['timed_out'] is False and cpu['result']['exit_code'] is None,
+  'memory_blocked': memory['result']['stdout'].strip()=='memory-blocked',
+  'disk_limited': disk['result']['stdout'].strip()=='disk-start' and disk['result']['exit_code'] is None,
+  'network_blocked': network['result']['stdout'].strip()=='network-blocked',
+  'fork_saturation_contained': fork['result']['timed_out'] and bool(fork['destroyed_at_epoch_seconds']),
+  'tamper_rejected': tamper['rejected'],
+  'orphans_reconciled': reconcile['recovered_orphans'],
+  'no_kvm_fallback': False,
+}, indent=2))
+PY
+echo "prova KVM de projeto validada em $outdir"

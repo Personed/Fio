@@ -7,7 +7,7 @@ Este documento descreve a primeira implementação executável do runtime ativo 
 - `crates/guest-agent`: binário estático mínimo executado como `/fio-agent` dentro da microVM. Ele remove privilégios para UID/GID 65534 antes de escutar o canal, não acessa banco, rede, Docker, credenciais permanentes ou disco do host.
 - `crates/guest-protocol`: quadros JSON delimitados por comprimento, porta vsock e autenticação da proposta.
 - `crates/firecracker/src/agent.rs`: prepara a especificação a partir do contrato, cria a microVM exclusiva, troca o contexto mínimo por vsock, valida operação/lease/autenticação da resposta e destrói a microVM antes de retornar.
-- `scripts/prepare_agent_rootfs.sh`: cria uma rootfs ext4 mínima de 32 MiB contendo somente o agente estático e `/work`; não depende de imagem Docker nem de uma distribuição completa.
+- `scripts/prepare_agent_rootfs.sh`: cria uma rootfs ext4 mínima de 32 MiB contendo o agente estático, o executor inicial de projeto e `/work`; não depende de imagem Docker nem de uma distribuição completa.
 - `scripts/test_kvm_agent.sh`: prova operacional real em KVM.
 
 ## Canal e contexto
@@ -44,5 +44,5 @@ Os artefatos sanitizados ficam em `docs/evidence/f50/` no PR correspondente. As 
 - A execução ainda não é persistida na fila/banco nem ligada aos objetivos do servidor.
 - O orquestrador de prova roda no mesmo nó de desenvolvimento; a separação física controle/executor e o inventário de capacidade pertencem às próximas entregas.
 - O consumo tem recibo sanitizado do adaptador, mas ainda não é persistido/liquidado no ledger F14 nem medido no formato completo de recibo F23 de microVM; falta custo monetário da execução.
-- O convidado não executa código de projeto; essa separação é requisito posterior de F24.
+- O convidado do agente não executa código de projeto; a primeira microVM separada de projeto está em [EXECUCAO_PROJETO.md](EXECUCAO_PROJETO.md), ainda sem integração à fila.
 - A rootfs mínima atende este runtime inicial. Ferramentas futuras precisarão de perfis versionados por digest, sem reintroduzir Docker.

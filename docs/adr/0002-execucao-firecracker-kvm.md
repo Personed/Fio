@@ -1,6 +1,6 @@
 # ADR 0002 · Execução sob demanda em Firecracker/KVM
 
-**Decisão de arquitetura do Fio · 16 de dezembro de 2026 · Contrato v1 e runtime inicial implementados; inferência, integração durável e medições completas pendentes**
+**Decisão de arquitetura do Fio · 17 de dezembro de 2026 · Contrato v2, runtime do agente, transporte em chunks e pacotes tar estáticos de projeto implementados; integração durável e medições completas pendentes**
 
 [SDD](../../SDD.md) · [Capacidade](0001-dados-e-capacidade.md) · [Roteiro](../../ROADMAP.md) · [Validação](../VALIDACAO.md)
 
@@ -21,13 +21,13 @@ Sem Docker, Docker Compose, Docker Engine ou Kubernetes no produto, desenvolvime
 | VM do agente | Receber contexto mínimo, propor plano e solicitar ferramentas tipadas | Sem executar o código do projeto, acesso livre à rede, token da instalação ou escrita direta |
 | VM de trabalho | Uma tarefa delimitada de teste, compilação, edição, navegador ou mídia | Sem estado de outra execução, volume do host, socket de controle, credenciais duráveis ou acesso direto ao banco |
 
-O formato versionado, a autenticação de curta duração, os estados e os recibos estão detalhados no [contrato do executor](../CONTRATO_EXECUTOR.md). O runtime inicial executável está em [agente Firecracker](../AGENTE_FIRECRACKER.md).
+O formato versionado, a autenticação de curta duração, os estados e os recibos estão detalhados no [contrato do executor](../CONTRATO_EXECUTOR.md). O runtime inicial executável está em [agente Firecracker](../AGENTE_FIRECRACKER.md), e a primeira execução isolada de código de projeto está em [EXECUCAO_PROJETO](../EXECUCAO_PROJETO.md).
 
 ## Contrato e ciclo
 
 1. O controle grava intenção, reserva e versão. O pedido autenticado contém `operation_id`, tipo, identificador opaco do espaço, geração da posse, prazo, digest do pacote de entrada, versão do perfil, digest de kernel e rootfs, limites e destinos permitidos. IDs de objeto não são credenciais.
 2. O orquestrador confirma KVM, perfil, capacidade e unicidade da operação. Usa a API local do Firecracker em socket restrito, processo com `jailer` e limites de recursos. Cada execução recebe armazenamento gravável exclusivo e transitório. A imagem base é imutável. Proibir restauração de memória contendo dados de outro trabalho.
-3. Estabelecer canal autenticado por operação com validade curta. O convidado recebe só dados consentidos e solicita ao intermediário do controle acesso tipado. Rede bloqueada por padrão. Dependências fixadas e verificadas chegam por pacote ou origem expressamente permitida. O controle mantém as credenciais e valida de novo o destino.
+3. Estabelecer canal autenticado por operação com validade curta. O convidado recebe só dados consentidos e solicita ao intermediário do controle acesso tipado. Rede bloqueada por padrão. Dependências fixadas e verificadas chegam por pacote digestado ou origem expressamente permitida. A primeira forma implementada é um tar estático de até 1 MiB transportado em chunks vsock, sem links/tipos especiais e com caminhos confinados; ele não é um gerenciador de dependências nem substitui o manifesto de fontes autorizadas. O controle mantém as credenciais e valida de novo o destino.
 4. Limitar vCPU, RAM, processos, espaço, bytes de saída, rede, duração e inatividade. O controle verifica cada ação contra versão, seleção de modelo, autorização e reserva. Terminar a VM ao passar para espera, ao cancelar, ao exceder limites ou ao concluir. Persistir apenas estado lógico filtrado, resultados e evidências autorizadas.
 5. Ao encerrar, invalidar capacidades e remover processo, disco transitório, recursos de rede e canal. Registrar recibo com geração, consumo, motivo, horário, digest da saída e confirmação de descarte. Conciliar consumos tardios mesmo quando a resposta funcional for obsoleta. Descarte incerto retira o recurso de circulação até saneamento demonstrado.
 6. Após queda, comparar inventário do nó, operações duráveis e leases. Encerrar órfãos, procurar recibos, rejeitar resultado atrasado e reconciliar antes de repetir. O retorno de um evento cria nova VM a partir do estado lógico atual, sem reaproveitar o sistema de arquivos anterior.

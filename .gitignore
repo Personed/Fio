@@ -12,5 +12,6 @@ ops/postgres.log
 ops/firecracker/
 ops/microvms/
 ops/microvms-bench/
-ops/jailer/
-ops/jailer-bench/
+ops/jailer*/
+
+ops/probes/

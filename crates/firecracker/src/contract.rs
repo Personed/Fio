@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub const EXECUTOR_CONTRACT_VERSION: u16 = 1;
+pub const EXECUTOR_CONTRACT_VERSION: u16 = 2;
 const SHA256_HEX_LEN: usize = 64;
 
 #[derive(Debug, Error, PartialEq, Eq)]

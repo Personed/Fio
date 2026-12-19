@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod contract;
+pub mod project;
 
 use serde::Serialize;
 use std::ffi::CString;

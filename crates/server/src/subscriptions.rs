@@ -225,10 +225,17 @@ pub struct BillingTestEvent {
     pub provider_session_id: Option<String>,
     #[serde(default)]
     pub provider_subscription_id: Option<String>,
-    pub amount_minor: i64,
+    #[serde(default)]
+    pub amount_minor: Option<i64>,
     pub currency: String,
     #[serde(default)]
     pub period_start: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub effective_date: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub provider_refund_id: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1000,7 +1007,11 @@ pub async fn billing_test_webhook(
         || payload.environment.len() > 40
         || !matches!(
             payload.event_type.as_str(),
-            "checkout.completed" | "subscription.renewed" | "subscription.payment_failed"
+            "checkout.completed"
+                | "subscription.renewed"
+                | "subscription.payment_failed"
+                | "subscription.refunded"
+                | "subscription.closed"
         )
     {
         return StatusCode::BAD_REQUEST.into_response();
@@ -1013,6 +1024,12 @@ pub async fn billing_test_webhook(
         };
         if payload.schema != "fio-test-checkout-completed-v2"
             || provider_session_id.trim().is_empty()
+            || payload.amount_minor.is_none_or(|amount| amount <= 0)
+            || payload.provider_subscription_id.is_some()
+            || payload.period_start.is_some()
+            || payload.effective_date.is_some()
+            || payload.provider_refund_id.is_some()
+            || payload.reason.is_some()
         {
             return StatusCode::BAD_REQUEST.into_response();
         }
@@ -1035,14 +1052,60 @@ pub async fn billing_test_webhook(
         let Some(provider_subscription_id) = payload.provider_subscription_id.as_deref() else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        let expected_schema = if payload.event_type == "subscription.renewed" {
-            "fio-test-subscription-renewed-v2"
-        } else {
-            "fio-test-subscription-payment-failed-v2"
+        let expected_schema = match payload.event_type.as_str() {
+            "subscription.renewed" => "fio-test-subscription-renewed-v2",
+            "subscription.payment_failed" => "fio-test-subscription-payment-failed-v2",
+            "subscription.refunded" => "fio-test-subscription-refunded-v2",
+            "subscription.closed" => "fio-test-subscription-closed-v2",
+            _ => return StatusCode::BAD_REQUEST.into_response(),
         };
+        let closure_shape_invalid = payload.event_type == "subscription.closed"
+            && (payload.period_start.is_some() || payload.effective_date.is_none());
+        let period_shape_invalid = payload.event_type != "subscription.closed"
+            && (payload.period_start.is_none() || payload.effective_date.is_some());
         if payload.schema != expected_schema
             || provider_subscription_id.trim().is_empty()
-            || payload.period_start.is_none()
+            || period_shape_invalid
+            || closure_shape_invalid
+        {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        if payload.provider_session_id.is_some()
+            || (payload.event_type != "subscription.refunded"
+                && payload.provider_refund_id.is_some())
+            || (!matches!(
+                payload.event_type.as_str(),
+                "subscription.refunded" | "subscription.closed"
+            ) && payload.reason.is_some())
+        {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        if matches!(
+            payload.event_type.as_str(),
+            "subscription.renewed" | "subscription.payment_failed"
+        ) && payload.amount_minor.is_none_or(|amount| amount <= 0)
+        {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        if payload.event_type == "subscription.refunded"
+            && (payload
+                .provider_refund_id
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty() || value.len() > 120)
+                || payload
+                    .reason
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty() || value.len() > 240)
+                || payload.amount_minor.is_none_or(|amount| amount <= 0))
+        {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        if payload.event_type == "subscription.closed"
+            && (payload.amount_minor.is_some()
+                || payload
+                    .reason
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty() || value.len() > 240))
         {
             return StatusCode::BAD_REQUEST.into_response();
         }
@@ -1130,7 +1193,7 @@ pub async fn billing_test_webhook(
         let Some(checkout) = checkout else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        if payload.amount_minor != checkout.get::<i64, _>("amount_minor")
+        if payload.amount_minor != Some(checkout.get::<i64, _>("amount_minor"))
             || payload.currency != checkout.get::<String, _>("currency")
         {
             fail_billing_event(tx, workspace_id, event_row_id, "checkout_amount_mismatch").await;
@@ -1396,7 +1459,7 @@ pub async fn billing_test_webhook(
         .provider_subscription_id
         .as_deref()
         .unwrap_or_default();
-    let renewal_period_start = payload.period_start.unwrap();
+    let renewal_period_start = payload.period_start.or(payload.effective_date).unwrap();
     let subscription = sqlx::query(
         "SELECT * FROM billing_subscriptions WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
     )
@@ -1443,6 +1506,393 @@ pub async fn billing_test_webhook(
         .as_ref()
         .map(|change| change.get::<String, _>("currency"))
         .unwrap_or_else(|| subscription.get::<String, _>("currency"));
+    if payload.event_type == "subscription.refunded" {
+        let refund_period_start = renewal_period_start;
+        let provider_refund_id = payload.provider_refund_id.as_deref().unwrap_or_default();
+        let refund_reason = payload.reason.as_deref().unwrap_or_default();
+        let refund_amount_minor = payload.amount_minor.unwrap_or_default();
+        let existing_refund = sqlx::query(
+            "SELECT billing_subscription_id, amount_minor, currency, period_start, reason
+             FROM billing_payment_adjustments
+             WHERE provider='test-local' AND provider_refund_id=$1",
+        )
+        .bind(provider_refund_id)
+        .fetch_optional(&mut *tx)
+        .await;
+        let existing_refund = match existing_refund {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if let Some(existing) = existing_refund {
+            let same_effect = existing.get::<Uuid, _>("billing_subscription_id") == subscription_id
+                && existing.get::<i64, _>("amount_minor") == refund_amount_minor
+                && existing.get::<String, _>("currency") == payload.currency
+                && existing.get::<chrono::NaiveDate, _>("period_start") == refund_period_start
+                && existing.get::<String, _>("reason") == refund_reason;
+            if !same_effect {
+                fail_billing_event(
+                    tx,
+                    workspace_id,
+                    event_row_id,
+                    "refund_effect_payload_mismatch",
+                )
+                .await;
+                return invitation_error(
+                    StatusCode::CONFLICT,
+                    "refund_effect_payload_mismatch",
+                    "o identificador do estorno já possui efeito comercial divergente",
+                );
+            }
+            if mark_billing_event_processed(&mut tx, workspace_id, event_row_id)
+                .await
+                .is_err()
+                || tx.commit().await.is_err()
+            {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "schema": "fio-billing-refund-result-v1",
+                    "subscription_id": subscription_id,
+                    "subscription_status": subscription.get::<String, _>("status"),
+                    "provider_subscription_id": provider_subscription_id,
+                    "provider_refund_id": provider_refund_id,
+                    "period_start": refund_period_start,
+                    "amount_minor": refund_amount_minor,
+                    "currency": payload.currency,
+                    "event_replay": event_replay,
+                    "refund_replay": true,
+                    "adjustment_created": false,
+                    "commercial_effect": "existing_refund_without_retroactive_credit",
+                })),
+            )
+                .into_response();
+        }
+        let paid_period = sqlx::query(
+            "SELECT currency FROM usage_periods
+             WHERE workspace_id=$1 AND provider_subscription_id=$2 AND period_start=$3",
+        )
+        .bind(workspace_id)
+        .bind(provider_subscription_id)
+        .bind(refund_period_start)
+        .fetch_optional(&mut *tx)
+        .await;
+        let paid_period = match paid_period {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let Some(paid_period) = paid_period else {
+            fail_billing_event(tx, workspace_id, event_row_id, "refund_period_unknown").await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "refund_period_unknown",
+                "estorno não corresponde a um período confirmado da assinatura",
+            );
+        };
+        let renewal_paid_amount = sqlx::query_scalar::<_, i64>(
+            "SELECT (payload->>'amount_minor')::bigint AS amount_minor
+             FROM billing_webhook_events
+             WHERE workspace_id=$1 AND provider='test-local' AND event_type='subscription.renewed'
+               AND processed_at IS NOT NULL
+               AND payload->>'provider_subscription_id'=$2
+               AND payload->>'period_start'=$3::text
+             ORDER BY created_at LIMIT 1",
+        )
+        .bind(workspace_id)
+        .bind(provider_subscription_id)
+        .bind(refund_period_start.to_string())
+        .fetch_optional(&mut *tx)
+        .await;
+        let renewal_paid_amount = match renewal_paid_amount {
+            Ok(amount) => amount,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let mut paid_amount_minor = renewal_paid_amount;
+        if paid_amount_minor.is_none() {
+            let first_period_start = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
+                "SELECT min(period_start) FROM usage_periods
+                 WHERE workspace_id=$1 AND provider_subscription_id=$2",
+            )
+            .bind(workspace_id)
+            .bind(provider_subscription_id)
+            .fetch_one(&mut *tx)
+            .await;
+            let first_period_start = match first_period_start {
+                Ok(value) => value,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            if first_period_start == Some(refund_period_start) {
+                let checkout_amount = sqlx::query_scalar::<_, i64>(
+                    "SELECT cs.amount_minor FROM checkout_sessions cs
+                     WHERE cs.workspace_id=$1 AND cs.id=$2
+                       AND EXISTS(
+                         SELECT 1 FROM billing_webhook_events ev
+                         WHERE ev.workspace_id=cs.workspace_id AND ev.provider='test-local'
+                           AND ev.event_type='checkout.completed' AND ev.processed_at IS NOT NULL
+                           AND ev.payload->>'provider_session_id'=cs.provider_session_id
+                       )",
+                )
+                .bind(workspace_id)
+                .bind(subscription.get::<Uuid, _>("created_checkout_session_id"))
+                .fetch_optional(&mut *tx)
+                .await;
+                match checkout_amount {
+                    Ok(amount) => paid_amount_minor = amount,
+                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                }
+            }
+        }
+        let Some(paid_amount_minor) = paid_amount_minor else {
+            fail_billing_event(
+                tx,
+                workspace_id,
+                event_row_id,
+                "refund_payment_evidence_missing",
+            )
+            .await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "refund_payment_evidence_missing",
+                "não há evento processado que comprove o valor pago do período",
+            );
+        };
+        if payload.currency != paid_period.get::<String, _>("currency") {
+            fail_billing_event(tx, workspace_id, event_row_id, "refund_currency_mismatch").await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "refund_currency_mismatch",
+                "moeda do estorno diverge do período confirmado",
+            );
+        }
+        if refund_amount_minor > paid_amount_minor {
+            fail_billing_event(
+                tx,
+                workspace_id,
+                event_row_id,
+                "refund_amount_exceeds_paid_period",
+            )
+            .await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "refund_amount_exceeds_paid_period",
+                "estorno excede o valor comprovadamente pago no período; nenhum saldo retroativo foi criado",
+            );
+        }
+        let refunded_total = sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(sum(amount_minor),0)::bigint
+             FROM billing_payment_adjustments
+             WHERE workspace_id=$1 AND billing_subscription_id=$2 AND period_start=$3",
+        )
+        .bind(workspace_id)
+        .bind(subscription_id)
+        .bind(refund_period_start)
+        .fetch_one(&mut *tx)
+        .await;
+        let refunded_total = match refunded_total {
+            Ok(total) => total,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if refunded_total + refund_amount_minor > paid_amount_minor {
+            fail_billing_event(
+                tx,
+                workspace_id,
+                event_row_id,
+                "refund_amount_exceeds_paid_period",
+            )
+            .await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "refund_amount_exceeds_paid_period",
+                "estornos acumulados excedem a cobrança do período; nenhum saldo retroativo foi criado",
+            );
+        }
+        let adjustment_insert = sqlx::query(
+            "INSERT INTO billing_payment_adjustments
+             (workspace_id,id,billing_subscription_id,webhook_event_id,provider,provider_refund_id,adjustment_kind,amount_minor,currency,period_start,reason)
+             VALUES ($1,$2,$3,$4,'test-local',$5,'refund',$6,$7,$8,$9)",
+        )
+        .bind(workspace_id)
+        .bind(Uuid::new_v4())
+        .bind(subscription_id)
+        .bind(event_row_id)
+        .bind(provider_refund_id)
+        .bind(refund_amount_minor)
+        .bind(payload.currency.as_str())
+        .bind(refund_period_start)
+        .bind(refund_reason)
+        .execute(&mut *tx)
+        .await;
+        if adjustment_insert.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        if mark_billing_event_processed(&mut tx, workspace_id, event_row_id)
+            .await
+            .is_err()
+            || tx.commit().await.is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "schema": "fio-billing-refund-result-v1",
+                "subscription_id": subscription_id,
+                "subscription_status": subscription.get::<String, _>("status"),
+                "provider_subscription_id": provider_subscription_id,
+                "provider_refund_id": provider_refund_id,
+                "period_start": refund_period_start,
+                "amount_minor": refund_amount_minor,
+                "currency": payload.currency,
+                "event_replay": event_replay,
+                "refund_replay": false,
+                "adjustment_created": true,
+                "commercial_effect": "adjustment_recorded_without_retroactive_credit",
+            })),
+        )
+            .into_response();
+    }
+
+    if payload.event_type == "subscription.closed" {
+        let closure_effective_date = renewal_period_start;
+        let closure_reason = payload.reason.as_deref().unwrap_or_default();
+        let existing_closure = sqlx::query(
+            "SELECT effective_date, reason
+             FROM billing_subscription_closures
+             WHERE workspace_id=$1 AND billing_subscription_id=$2",
+        )
+        .bind(workspace_id)
+        .bind(subscription_id)
+        .fetch_optional(&mut *tx)
+        .await;
+        let existing_closure = match existing_closure {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        if let Some(existing) = existing_closure {
+            let same_effect = existing.get::<chrono::NaiveDate, _>("effective_date")
+                == closure_effective_date
+                && existing.get::<String, _>("reason") == closure_reason;
+            if !same_effect {
+                fail_billing_event(
+                    tx,
+                    workspace_id,
+                    event_row_id,
+                    "closure_effect_payload_mismatch",
+                )
+                .await;
+                return invitation_error(
+                    StatusCode::CONFLICT,
+                    "closure_effect_payload_mismatch",
+                    "a assinatura já possui encerramento terminal com vigência ou motivo divergente",
+                );
+            }
+            if mark_billing_event_processed(&mut tx, workspace_id, event_row_id)
+                .await
+                .is_err()
+                || tx.commit().await.is_err()
+            {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "schema": "fio-billing-closure-result-v1",
+                    "subscription_id": subscription_id,
+                    "subscription_status": "closed",
+                    "provider_subscription_id": provider_subscription_id,
+                    "effective_date": closure_effective_date,
+                    "event_replay": event_replay,
+                    "closure_replay": true,
+                    "state_changed": false,
+                    "commercial_effect": "terminal_state_without_period_or_credit_mutation",
+                })),
+            )
+                .into_response();
+        }
+        let period_bounds = sqlx::query(
+            "SELECT min(period_start) AS first_period_start, max(period_end) AS latest_period_end
+             FROM usage_periods
+             WHERE workspace_id=$1 AND provider_subscription_id=$2",
+        )
+        .bind(workspace_id)
+        .bind(provider_subscription_id)
+        .fetch_one(&mut *tx)
+        .await;
+        let period_bounds = match period_bounds {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let first_period_start =
+            period_bounds.get::<Option<chrono::NaiveDate>, _>("first_period_start");
+        let latest_period_end =
+            period_bounds.get::<Option<chrono::NaiveDate>, _>("latest_period_end");
+        let closure_within_vigency = first_period_start.is_some_and(|start| {
+            latest_period_end
+                .is_some_and(|end| closure_effective_date >= start && closure_effective_date <= end)
+        });
+        if !closure_within_vigency {
+            fail_billing_event(tx, workspace_id, event_row_id, "closure_period_unknown").await;
+            return invitation_error(
+                StatusCode::CONFLICT,
+                "closure_period_unknown",
+                "encerramento não corresponde à vigência de períodos confirmados da assinatura",
+            );
+        }
+        let updated = sqlx::query(
+            "UPDATE billing_subscriptions SET status='closed', updated_at=now()
+             WHERE workspace_id=$1 AND id=$2 AND status <> 'closed'",
+        )
+        .bind(workspace_id)
+        .bind(subscription_id)
+        .execute(&mut *tx)
+        .await;
+        match updated {
+            Ok(result) if result.rows_affected() == 1 => {}
+            Ok(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+        let closure_insert = sqlx::query(
+            "INSERT INTO billing_subscription_closures
+             (workspace_id,id,billing_subscription_id,webhook_event_id,provider,provider_subscription_id,effective_date,reason)
+             VALUES ($1,$2,$3,$4,'test-local',$5,$6,$7)",
+        )
+        .bind(workspace_id)
+        .bind(Uuid::new_v4())
+        .bind(subscription_id)
+        .bind(event_row_id)
+        .bind(provider_subscription_id)
+        .bind(closure_effective_date)
+        .bind(closure_reason)
+        .execute(&mut *tx)
+        .await;
+        if closure_insert.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        if mark_billing_event_processed(&mut tx, workspace_id, event_row_id)
+            .await
+            .is_err()
+            || tx.commit().await.is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "schema": "fio-billing-closure-result-v1",
+                "subscription_id": subscription_id,
+                "subscription_status": "closed",
+                "provider_subscription_id": provider_subscription_id,
+                "effective_date": closure_effective_date,
+                "event_replay": event_replay,
+                "closure_replay": false,
+                "state_changed": true,
+                "commercial_effect": "terminal_state_without_period_or_credit_mutation",
+            })),
+        )
+            .into_response();
+    }
+
     if payload.event_type == "subscription.payment_failed" {
         let subscription_status = subscription.get::<String, _>("status");
         if event_replay {
@@ -1492,7 +1942,7 @@ pub async fn billing_test_webhook(
                 );
             }
         }
-        if subscription_status == "cancelled" {
+        if matches!(subscription_status.as_str(), "cancelled" | "closed") {
             fail_billing_event(
                 tx,
                 workspace_id,
@@ -1503,10 +1953,12 @@ pub async fn billing_test_webhook(
             return invitation_error(
                 StatusCode::CONFLICT,
                 "subscription_not_recoverable",
-                "assinatura cancelada não pode registrar falha de pagamento",
+                "assinatura cancelada ou encerrada não pode registrar falha de pagamento",
             );
         }
-        if payload.amount_minor != expected_amount_minor || payload.currency != expected_currency {
+        if payload.amount_minor != Some(expected_amount_minor)
+            || payload.currency != expected_currency
+        {
             fail_billing_event(tx, workspace_id, event_row_id, "payment_amount_mismatch").await;
             return invitation_error(
                 StatusCode::CONFLICT,
@@ -1626,7 +2078,8 @@ pub async fn billing_test_webhook(
             "assinatura não está ativa para renovação",
         );
     }
-    if payload.amount_minor != expected_amount_minor || payload.currency != expected_currency {
+    if payload.amount_minor != Some(expected_amount_minor) || payload.currency != expected_currency
+    {
         fail_billing_event(tx, workspace_id, event_row_id, "renewal_amount_mismatch").await;
         return invitation_error(
             StatusCode::CONFLICT,
@@ -1883,6 +2336,7 @@ fn billing_subscription_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde
 enum CancelSubscriptionError {
     NotFound,
     PeriodMissing,
+    Closed,
     Database,
 }
 
@@ -2042,7 +2496,7 @@ async fn create_plan_change_tx(
     .fetch_one(&mut **tx)
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
-    let Some(effective_period_start) = effective else {
+    let Some(effective_date) = effective else {
         return Err(invitation_error(
             StatusCode::CONFLICT,
             "subscription_period_missing",
@@ -2101,7 +2555,7 @@ async fn create_plan_change_tx(
     .bind(catalog.get::<i64, _>("amount_minor"))
     .bind(catalog.get::<String, _>("currency"))
     .bind(catalog.get::<String, _>("periodicity"))
-    .bind(effective_period_start)
+    .bind(effective_date)
     .bind(user_id)
     .fetch_optional(&mut **tx)
     .await
@@ -2284,7 +2738,11 @@ async fn cancel_subscription_row(
     let Some(subscription) = subscription else {
         return Err(CancelSubscriptionError::NotFound);
     };
-    if subscription.get::<String, _>("status") == "cancelled" {
+    let subscription_status = subscription.get::<String, _>("status");
+    if subscription_status == "closed" {
+        return Err(CancelSubscriptionError::Closed);
+    }
+    if subscription_status == "cancelled" {
         return Ok((subscription, true));
     }
     let effective = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
@@ -2342,6 +2800,11 @@ fn cancel_subscription_error(error: CancelSubscriptionError) -> Response {
             StatusCode::CONFLICT,
             "subscription_period_missing",
             "assinatura sem período confirmado não pode ser cancelada",
+        ),
+        CancelSubscriptionError::Closed => invitation_error(
+            StatusCode::CONFLICT,
+            "subscription_closed",
+            "assinatura encerrada não admite novo cancelamento",
         ),
         CancelSubscriptionError::Database => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -2416,6 +2879,18 @@ pub async fn cancel_billing_subscription(
         .into_response()
 }
 
+fn billing_adjustment_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-billing-payment-adjustment-v1",
+        "adjustment_kind": row.get::<String, _>("adjustment_kind"),
+        "amount_minor": row.get::<i64, _>("amount_minor"),
+        "currency": row.get::<String, _>("currency"),
+        "period_start": row.get::<chrono::NaiveDate, _>("period_start"),
+        "reason": row.get::<String, _>("reason"),
+        "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
+    })
+}
+
 fn billing_portal_periods_json(rows: &[sqlx::postgres::PgRow]) -> Vec<serde_json::Value> {
     rows.iter()
         .enumerate()
@@ -2435,6 +2910,8 @@ fn billing_portal_json(
     session: &sqlx::postgres::PgRow,
     subscription: Option<&sqlx::postgres::PgRow>,
     periods: &[sqlx::postgres::PgRow],
+    closure: Option<&sqlx::postgres::PgRow>,
+    adjustments: &[sqlx::postgres::PgRow],
 ) -> serde_json::Value {
     serde_json::json!({
         "schema": "fio-test-billing-portal-v1",
@@ -2448,7 +2925,10 @@ fn billing_portal_json(
             "currency": row.get::<String, _>("currency"),
             "periodicity": row.get::<String, _>("periodicity"),
             "cancel_effective_date": row.get::<Option<chrono::NaiveDate>, _>("cancel_effective_date"),
+            "closure_effective_date": closure.map(|closure_row| closure_row.get::<chrono::NaiveDate, _>("effective_date")),
+            "closure_reason": closure.map(|closure_row| closure_row.get::<String, _>("reason")),
         })),
+        "payment_adjustments": adjustments.iter().map(billing_adjustment_json).collect::<Vec<_>>(),
         "periods": billing_portal_periods_json(periods),
     })
 }
@@ -2518,10 +2998,40 @@ async fn billing_portal_snapshot(
     } else {
         Vec::new()
     };
+    let closure = if let Some(subscription) = subscription.as_ref() {
+        sqlx::query(
+            "SELECT effective_date, reason FROM billing_subscription_closures
+             WHERE workspace_id=$1 AND billing_subscription_id=$2",
+        )
+        .bind(workspace_id)
+        .bind(subscription.get::<Uuid, _>("id"))
+        .fetch_optional(&mut **tx)
+        .await
+        .ok()?
+    } else {
+        None
+    };
+    let adjustments = if let Some(subscription) = subscription.as_ref() {
+        sqlx::query(
+            "SELECT adjustment_kind, amount_minor, currency, period_start, reason, created_at
+             FROM billing_payment_adjustments
+             WHERE workspace_id=$1 AND billing_subscription_id=$2
+             ORDER BY created_at DESC LIMIT 12",
+        )
+        .bind(workspace_id)
+        .bind(subscription.get::<Uuid, _>("id"))
+        .fetch_all(&mut **tx)
+        .await
+        .ok()?
+    } else {
+        Vec::new()
+    };
     Some(billing_portal_json(
         &session,
         subscription.as_ref(),
         &periods,
+        closure.as_ref(),
+        &adjustments,
     ))
 }
 
@@ -3049,6 +3559,40 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(row) => row,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let billing_closure = if let Some(subscription) = billing_subscription.as_ref() {
+        match sqlx::query(
+            "SELECT effective_date, reason FROM billing_subscription_closures
+             WHERE workspace_id=$1 AND billing_subscription_id=$2",
+        )
+        .bind(auth.workspace_id)
+        .bind(subscription.get::<Uuid, _>("id"))
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    } else {
+        None
+    };
+    let billing_adjustments = if let Some(subscription) = billing_subscription.as_ref() {
+        match sqlx::query(
+            "SELECT adjustment_kind, amount_minor, currency, period_start, reason, created_at
+             FROM billing_payment_adjustments
+             WHERE workspace_id=$1 AND billing_subscription_id=$2
+             ORDER BY created_at DESC LIMIT 12",
+        )
+        .bind(auth.workspace_id)
+        .bind(subscription.get::<Uuid, _>("id"))
+        .fetch_all(&mut *tx)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    } else {
+        Vec::new()
+    };
     let latest_plan_change = match sqlx::query(
         "SELECT * FROM billing_subscription_plan_changes
          WHERE workspace_id = $1
@@ -3066,6 +3610,23 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let catalog = catalog_rows.iter().map(catalog_json).collect::<Vec<_>>();
+    let mut billing_subscription_body = billing_subscription
+        .as_ref()
+        .map(|row| billing_subscription_json(row, false));
+    if let (Some(body), Some(closure)) =
+        (billing_subscription_body.as_mut(), billing_closure.as_ref())
+    {
+        if let Some(object) = body.as_object_mut() {
+            object.insert(
+                "closure_effective_date".into(),
+                serde_json::json!(closure.get::<chrono::NaiveDate, _>("effective_date")),
+            );
+            object.insert(
+                "closure_reason".into(),
+                serde_json::json!(closure.get::<String, _>("reason")),
+            );
+        }
+    }
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -3075,7 +3636,8 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             "catalog": catalog,
             "billing_customer": billing_customer.as_ref().map(|row| billing_customer_json(row, false, billing_customer_created_by_workspace_owner)),
             "commercial_roles": commercial_roles_json(billing_customer_created_by_workspace_owner),
-            "billing_subscription": billing_subscription.as_ref().map(|row| billing_subscription_json(row, false)),
+            "billing_subscription": billing_subscription_body,
+            "payment_adjustments": billing_adjustments.iter().map(billing_adjustment_json).collect::<Vec<_>>(),
             "latest_plan_change": latest_plan_change.as_ref().map(|row| billing_plan_change_json(row, false)),
             "latest_checkout": latest_checkout.as_ref().map(|row| checkout_session_json(row, false)),
             "support": {

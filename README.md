@@ -24,6 +24,7 @@ just test        # testes Rust, PostgreSQL/RLS, autenticação, GitHub App, fila
 just e2e         # PostgreSQL real e readiness do serviço
 just bench-small # coleta preliminar do ambiente
 just test-kvm    # benchmark inicial Firecracker/Jailer/KVM
+just bench-project-runtime # boot, memória, CPU e concorrência do runtime de projeto em KVM
 just bench-capacity-smoke # validação curta da automação de capacidade
 just bench-capacity       # campanha completa de controle/PostgreSQL em 1 e 2 GiB
 ```

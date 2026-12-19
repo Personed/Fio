@@ -48,6 +48,9 @@ bench-small:
 bench-firecracker:
     ./scripts/bench_firecracker.sh
 
+bench-project-runtime:
+    ./scripts/bench_project_runtime_fleet.sh
+
 bench-capacity-smoke:
     BENCH_ROUNDS=1 BENCH_PROFILES=1024 BENCH_SKIP_SEED=true BENCH_REST_SECONDS=2 BENCH_LOAD_SECONDS=5 BENCH_BURST_SECONDS=2 BENCH_RECOVERY_SECONDS=2 ./scripts/bench_control_capacity.sh
 

@@ -89,7 +89,9 @@ Implementado: primeira experiência Conversa/Projetos/Decisões ligada ao backen
 
 ### F14 · [#15](https://github.com/Personed/Fio/issues/15) · PR [#79](https://github.com/Personed/Fio/pull/79)
 
-Implementado: ledger de custos com período/limite do espaço, teto por objetivo, reservas, liquidação única, recibo tardio no ciclo original, incerteza sem liberação automática, ajustes imutáveis, cobertura externa, pausa de novas despesas e visibilidade na interface. Prova exigida: 10 disputas de 30 contra 100 produziram exatamente 3 autorizações; cinco liquidações concorrentes convergiram para um lançamento. Serviços pagos reais ainda não consomem reservas.
+Implementado: ledger de custos com período/limite do espaço, teto por objetivo, reservas, liquidação única, recibo tardio no ciclo original, incerteza sem liberação automática, ajustes imutáveis, cobertura externa, pausa de novas despesas e visibilidade na interface. Prova exigida: 10 disputas de 30 contra 100 produziram exatamente 3 autorizações; cinco liquidações concorrentes convergiram para um lançamento.
+
+Atualização de encerramento em `4ff7dc7`: auditoria na pilha cumulativa `f55f127` confirmou que os critérios de #15 estão cobertos, incluindo tipos `transcription`, `paid_review`, `microvm`, `media` e `message`, cobertura externa sem débito, incerteza/recibo tardio e pausa de novas despesas mantendo consulta/cancelamento. `./scripts/test_cost_flow.sh` passou novamente dentro de `just test`. O PR #79 agora usa `Closes #15`; a issue será fechada automaticamente quando a pilha for mergeada.
 
 ### F16 · [#17](https://github.com/Personed/Fio/issues/17) · PR [#80](https://github.com/Personed/Fio/pull/80)
 
@@ -97,7 +99,9 @@ Implementado: memória rastreável com fonte/revisão/escopo/validade/evidência
 
 ### F18 · [#19](https://github.com/Personed/Fio/issues/19) · PR [#81](https://github.com/Personed/Fio/pull/81)
 
-Implementado: registro tipado de ferramentas, concessões delimitadas por capacidade/projeto/objetivo/cliente/custo/uso/prazo, auditoria saneada, admissão idempotente, fila durável, reverificação antes do efeito, alocação única de reserva e cancelamento sem efeito após revogação. Teste real cobriu escopo divergente, comando em README, saldo insuficiente, disputa simultânea 5x por reserva, merge/publicação bloqueados e regressão. Adaptadores externos reais, microVM e plano comercial seguem pendentes.
+Implementado: registro tipado de ferramentas, concessões delimitadas por capacidade/projeto/objetivo/cliente/custo/uso/prazo, auditoria saneada, admissão idempotente, fila durável, reverificação antes do efeito, alocação única de reserva e cancelamento sem efeito após revogação. Teste real cobriu escopo divergente, comando em README, saldo insuficiente, disputa simultânea 5x por reserva, merge/publicação bloqueados e regressão.
+
+Atualização de encerramento em `6d40336`: auditoria na pilha cumulativa `f55f127` confirmou que os critérios de #19 estão cobertos pelo núcleo de política — registro tipado, leitura padrão, concessões delimitadas, reverificação antes do efeito, auditoria sem segredo, capacidades separadas e conteúdo externo como dado. `./scripts/test_tool_policy_flow.sh` passou novamente dentro de `just test`. O PR #81 agora usa `Closes #19`; a issue será fechada automaticamente quando a pilha for mergeada. Adaptadores externos completos permanecem nas issues dependentes, não como lacuna desta política.
 
 ### F23/F50 · [#24](https://github.com/Personed/Fio/issues/24) e [#51](https://github.com/Personed/Fio/issues/51) · PRs [#82](https://github.com/Personed/Fio/pull/82) e [#83](https://github.com/Personed/Fio/pull/83)
 

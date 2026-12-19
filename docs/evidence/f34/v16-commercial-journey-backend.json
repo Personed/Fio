@@ -1,0 +1,63 @@
+{
+  "schema": "f34-v16-commercial-journey-backend-v1",
+  "database": "postgresql-real",
+  "result": "passed",
+  "midcycle_clock": "2027-01-03",
+  "midcycle_account_plan": "pro",
+  "midcycle_portal_period_matches": true,
+  "downgrade_requires_selection": "plan_change_requires_selection",
+  "downgrade_selection_counts": [
+    4,
+    3
+  ],
+  "downgrade_effective_period_start": "2027-01-19",
+  "payment_failure_status": "past_due",
+  "recovery_status": "active",
+  "recovery_plan_change_applied": true,
+  "project_states_after_downgrade": "3|1|4",
+  "cancel_effective_date": "2027-02-19",
+  "cancellation_reversal_status": "active",
+  "cancellation_event_reversal_counts": "2|1",
+  "commercial_counts_around_reversal": [
+    "1|2|3|0",
+    "1|2|3|0"
+  ],
+  "expired_reversal_error": "cancellation_reversal_expired",
+  "after_end_reserve_error": "plan_not_entitled",
+  "refund_effect": "adjustment_recorded_without_retroactive_credit",
+  "refund_redelivery_replay": true,
+  "late_renewal_error": "subscription_not_active",
+  "commercial_counts_before_refund": "1|2|3|0",
+  "commercial_counts_after_refund": "1|2|3|1",
+  "adjustment_total": "1|1000",
+  "overlap_count": "0",
+  "data_preserved_counts": "1|4|1|3",
+  "portal_matches_account": true,
+  "final_account_current_absent": true,
+  "reactivation_required_after_effective_cancel": true,
+  "final_portal_temporal_states": [
+    "expired",
+    "expired"
+  ],
+  "portal_periods": [
+    {
+      "access_state": "active",
+      "period_end": "2027-01-19",
+      "period_kind": "initial",
+      "period_start": "2026-12-19",
+      "scheduled": false,
+      "temporal_state": "expired"
+    },
+    {
+      "access_state": "active",
+      "period_end": "2027-02-19",
+      "period_kind": "renewal",
+      "period_start": "2027-01-19",
+      "scheduled": false,
+      "temporal_state": "expired"
+    }
+  ],
+  "clock_events": 3,
+  "no_duplicate_charge_or_retroactive_balance": true,
+  "no_silent_project_removal": true
+}

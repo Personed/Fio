@@ -34,6 +34,7 @@ test:
     ./scripts/test_evidence_storage.sh
     ./scripts/test_evidence_v29_import.sh
     ./scripts/test_plan_catalog.sh
+    ./scripts/test_v16_commercial_journey.sh
     ./scripts/test_plan_projects.sh
     ./scripts/test_plan_messages.sh
     cd web && npm run build
@@ -79,6 +80,9 @@ test-evidence-v29:
 
 test-plan-catalog:
     ./scripts/test_plan_catalog.sh
+
+test-v16-commercial-journey:
+    ./scripts/test_v16_commercial_journey.sh
 
 test-plan-projects:
     ./scripts/test_plan_projects.sh

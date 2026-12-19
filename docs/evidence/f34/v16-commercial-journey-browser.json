@@ -1,0 +1,32 @@
+{
+  "schema": "f34-v16-commercial-journey-browser-v1",
+  "browser": "chromium-real",
+  "account": {
+    "cancelled_state_visible": true,
+    "effective_date_visible": true,
+    "reactivation_consent_required_visible": true,
+    "expired_reversal_hidden": true,
+    "refund_without_retroactive_credit_visible": true,
+    "cancellation_not_deletion_visible": true,
+    "excess_project_preserved_visible": true,
+    "mobile_no_horizontal_overflow": true
+  },
+  "portal": {
+    "cancelled_state_visible": true,
+    "effective_date_matches_account": true,
+    "expired_reversal_hidden": true,
+    "refund_without_retroactive_credit_visible": true,
+    "period_dates_visible": true,
+    "mobile_no_horizontal_overflow": true
+  },
+  "screenshots": {
+    "account_desktop": "docs/evidence/f34/v16-commercial-journey-account-desktop.png",
+    "projects_desktop": "docs/evidence/f34/v16-commercial-journey-projects-desktop.png",
+    "account_mobile": "docs/evidence/f34/v16-commercial-journey-account-mobile.png",
+    "portal_desktop": "docs/evidence/f34/v16-commercial-journey-portal-desktop.png",
+    "portal_mobile": "docs/evidence/f34/v16-commercial-journey-portal-mobile.png"
+  },
+  "console_errors": [],
+  "console_clean": true,
+  "result": "passed"
+}

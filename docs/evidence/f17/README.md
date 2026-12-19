@@ -2,7 +2,7 @@
 
 Todos os dados são sintéticos. `teste-fluxo.txt` é a saída final de `./scripts/test_goal_plan_flow.sh` na revisão com extração de relato/transcrição confirmada, respostas estruturadas às perguntas essenciais, retomada automática por check nomeado, contexto autorizado de arquivo/decisões/memória/fatos, ciclo multietapas e cursor por ação.
 
-- `fio-plan-created.json`: rascunho com extração, ambiguidade, critérios, projetos, passos explícitos de reprodução/resultado/prova/transcrição, trecho de fonte versionada e seis passos `observe/propose/validate/act/verify/wait` cujos alvos preservam a sequência autorizada.
+- `fio-plan-created.json`: rascunho com extração de resultado, prazo, projetos, dependência declarada, custo máximo, critérios, ambiguidade, bug observado separado de hipótese, passos explícitos de reprodução/resultado/prova/transcrição, trecho de fonte versionada e seis passos `observe/propose/validate/act/verify/wait` cujos alvos preservam a sequência autorizada.
 - `fio-plan-patched.json` e `fio-plan-active.json`: edição para revisão 2 e ativação com cursor inicial `observe`.
 - `fio-plan-worker-*.json`: workers separados processando inferência, passos do ciclo, espera, fronteira negada, política, repetição e expiração.
 - `contexto-memoria-fatos.json`, `fio-plan-memory-*.json` e `fio-plan-source-patch.json`: prova sanitizada de decisão vigente, memória autorizada e fato do projeto no contexto; exclusão de arquivo removido da revisão autorizada/legado sem digest, decisão de cliente/revogada/expirada e memória privada/de cliente; ferramentas por passo e mudança de digest após correção autorizada da memória.

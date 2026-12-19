@@ -328,8 +328,10 @@ ext=plan['extraction']
 assert ext['outcome']=='Checkout salva e confirma sem erro intermitente.', ext
 assert ext['deadline']=='sexta-feira.', ext
 assert ext['projects']==['octo-org/plano'], ext
+assert ext['dependencies']==['API de pagamento homologada.'], ext
 assert ext['max_cost']=={'amount':50,'currency':'USD'}, ext
 assert ext['acceptance_criteria']==['reproduzir e confirmar checkout'], ext
+assert ext['observed_bug']=='checkout falha às vezes após salvar o carrinho.', ext
 assert ext['cause_hypotheses']==['cache de estoque desatualizado.'], ext
 assert ext['reproduction_steps']==['Salvar carrinho com dois itens.','Aplicar cupom INTERMITENTE.','Confirmar checkout e observar o total.'], ext
 assert ext['report_expected_result']=='checkout aprovado com total estável.', ext

@@ -1,0 +1,37 @@
+{
+  "schema": "fio-billing-refund-closure-evidence-v1",
+  "command": "./scripts/test_plan_catalog.sh",
+  "result": "passed",
+  "refund": {
+    "rows_total": "2|9900",
+    "effect_dedupe": true,
+    "mismatch_error": "refund_effect_payload_mismatch",
+    "over_cap_error": "refund_amount_exceeds_paid_period",
+    "no_commercial_effect": "1|3|0",
+    "immutable": true,
+    "cross_workspace_hidden": true,
+    "payload_mismatch_covers_reason": true
+  },
+  "closure": {
+    "status": "closed",
+    "effective_date": "2027-03-18",
+    "dedupe": true,
+    "mismatch_error": "closure_effect_payload_mismatch",
+    "period_unknown_error": "closure_period_unknown",
+    "renewal_error": "subscription_not_active",
+    "cancel_error": "subscription_closed",
+    "no_commercial_effect": "1|3|0",
+    "immutable": true,
+    "cross_workspace_hidden": true,
+    "portal_matches": true,
+    "account_matches": true,
+    "amount_shape_rejected": true,
+    "contract_uses_effective_date": true
+  },
+  "scope_limits": [
+    "modo teste; provedor real ainda não integrado",
+    "estorno é trilha financeira e não reverte consumo nem cria saldo retroativo",
+    "encerramento não altera períodos/custos e ainda não aplica a retirada completa de acesso pago de F34",
+    "mudanças de plano agendadas e política de reativação continuam em F34"
+  ]
+}

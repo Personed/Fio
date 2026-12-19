@@ -290,6 +290,16 @@ def payment_failure_event(event_id,subscription,period_start,amount=2900,currenc
     raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
     signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
     return raw,signature
+def refund_event(event_id,subscription,period_start,refund_id,amount,currency='USD',reason='estorno_solicitado_teste'):
+    payload={'schema':'fio-test-subscription-refunded-v2','event_id':event_id,'event_type':'subscription.refunded','environment':'test','provider_subscription_id':subscription,'provider_refund_id':refund_id,'amount_minor':amount,'currency':currency,'period_start':period_start,'reason':reason}
+    raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
+    signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
+    return raw,signature
+def closure_event(event_id,subscription,effective_date,reason='encerramento_provedor_teste'):
+    payload={'schema':'fio-test-subscription-closed-v2','event_id':event_id,'event_type':'subscription.closed','environment':'test','provider_subscription_id':subscription,'currency':'USD','effective_date':effective_date,'reason':reason}
+    raw=json.dumps(payload,separators=(',',':'),sort_keys=True)
+    signature=hmac.new(b'test-billing-webhook-secret',raw.encode(),hashlib.sha256).hexdigest()
+    return raw,signature
 raw_event,event_signature=checkout_event('evt-checkout-1',checkout_created['provider_session_id'])
 status,unsigned_event=webhook_post(raw_event)
 assert status==401,(status,unsigned_event)
@@ -577,6 +587,48 @@ subscription_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkou
 assert subscription_update.returncode!=0 and 'imut' in subscription_update.stderr,subscription_update.stderr
 subscription_index_delete=sql(f"DELETE FROM billing_subscription_provider_index WHERE provider_subscription_id='{provider_subscription_id}'",check=False)
 assert subscription_index_delete.returncode!=0 and 'permission denied' in subscription_index_delete.stderr,subscription_index_delete.stderr
+# Estorno em modo teste: trilha imutável por efeito, sem saldo retroativo nem mutação de períodos.
+refund_period_start=renewal_completed['period_start']
+refund_commercial_before=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert refund_commercial_before.returncode==0,refund_commercial_before.stderr
+raw_refund_currency,refund_currency_signature=refund_event('evt-refund-moeda-divergente',provider_subscription_id,refund_period_start,'re_test_moeda',100,currency='BRL')
+status,refund_currency_result=webhook_post(raw_refund_currency,refund_currency_signature)
+assert status==409 and refund_currency_result.get('error')=='refund_currency_mismatch',(status,refund_currency_result)
+raw_refund_unknown,refund_unknown_signature=refund_event('evt-refund-periodo-desconhecido',provider_subscription_id,'1999-01-01','re_test_desconhecido',100)
+status,refund_unknown_result=webhook_post(raw_refund_unknown,refund_unknown_signature)
+assert status==409 and refund_unknown_result.get('error')=='refund_period_unknown',(status,refund_unknown_result)
+raw_refund_over,refund_over_signature=refund_event('evt-refund-excedente',provider_subscription_id,refund_period_start,'re_test_excedente',9901)
+status,refund_over_result=webhook_post(raw_refund_over,refund_over_signature)
+assert status==409 and refund_over_result.get('error')=='refund_amount_exceeds_paid_period',(status,refund_over_result)
+raw_refund_partial,refund_partial_signature=refund_event('evt-refund-parcial',provider_subscription_id,refund_period_start,'re_test_parcial',1000)
+status,refund_partial=webhook_post(raw_refund_partial,refund_partial_signature)
+assert status==200 and refund_partial['adjustment_created'] is True and refund_partial['refund_replay'] is False,(status,refund_partial)
+assert refund_partial['commercial_effect']=='adjustment_recorded_without_retroactive_credit' and refund_partial['subscription_status']=='active',refund_partial
+status,refund_partial_repeat=webhook_post(raw_refund_partial,refund_partial_signature)
+assert status==200 and refund_partial_repeat['event_replay'] is True and refund_partial_repeat['refund_replay'] is True and refund_partial_repeat['adjustment_created'] is False,(status,refund_partial_repeat)
+raw_refund_redelivery,refund_redelivery_signature=refund_event('evt-refund-parcela-redelivery',provider_subscription_id,refund_period_start,'re_test_parcial',1000)
+status,refund_redelivery=webhook_post(raw_refund_redelivery,refund_redelivery_signature)
+assert status==200 and refund_redelivery['refund_replay'] is True and refund_redelivery['adjustment_created'] is False,(status,refund_redelivery)
+raw_refund_mismatch,refund_mismatch_signature=refund_event('evt-refund-mesmo-id-motivo-divergente',provider_subscription_id,refund_period_start,'re_test_parcial',1000,reason='motivo_divergente')
+status,refund_mismatch_result=webhook_post(raw_refund_mismatch,refund_mismatch_signature)
+assert status==409 and refund_mismatch_result.get('error')=='refund_effect_payload_mismatch',(status,refund_mismatch_result)
+raw_refund_remainder,refund_remainder_signature=refund_event('evt-refund-restante',provider_subscription_id,refund_period_start,'re_test_restante',8900)
+status,refund_remainder=webhook_post(raw_refund_remainder,refund_remainder_signature)
+assert status==200 and refund_remainder['adjustment_created'] is True,(status,refund_remainder)
+raw_refund_extra,refund_extra_signature=refund_event('evt-refund-acima-total',provider_subscription_id,refund_period_start,'re_test_acima_total',1)
+status,refund_extra_result=webhook_post(raw_refund_extra,refund_extra_signature)
+assert status==409 and refund_extra_result.get('error')=='refund_amount_exceeds_paid_period',(status,refund_extra_result)
+refund_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) || '|' || coalesce(sum(amount_minor),0)::bigint::text FROM billing_payment_adjustments WHERE workspace_id='{checkout_workspace}' AND period_start='{refund_period_start}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert refund_rows.returncode==0 and refund_rows.stdout.strip()=='2|9900',refund_rows.stdout
+refund_commercial_after=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert refund_commercial_after.returncode==0 and refund_commercial_after.stdout==refund_commercial_before.stdout,(refund_commercial_before.stdout,refund_commercial_after.stdout)
+refund_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_payment_adjustments SET amount_minor=1 WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert refund_update.returncode!=0 and 'permission denied' in refund_update.stderr,refund_update.stderr
+refund_delete=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); DELETE FROM billing_payment_adjustments WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert refund_delete.returncode!=0 and 'permission denied' in refund_delete.stderr,refund_delete.stderr
+refund_cross=sql(f"SELECT set_config('app.workspace_id', '{os.environ['EXPIRED_WORKSPACE']}', false), set_config('app.user_id', '{os.environ['EXPIRED_USER']}', false); SELECT count(*) FROM billing_payment_adjustments WHERE workspace_id='{checkout_workspace}'")
+assert refund_cross.returncode==0 and refund_cross.stdout.strip().splitlines()[-1]=='0',refund_cross.stdout
+
 status,downgrade_before_cancel=checkout_req('POST','/v1/account/billing-subscription/plan-change',{'idempotency_key':'downgrade-antes-cancelamento','plan_key':'solo'})
 assert status==201 and downgrade_before_cancel['effective_period_start']==renewal_completed['period_end'],(status,downgrade_before_cancel)
 status,cancelled_subscription=checkout_req('POST','/v1/account/billing-subscription/cancel')
@@ -600,6 +652,60 @@ assert cancellation_reactivate.returncode!=0 and 'não permitida' in cancellatio
 raw_after_cancel,after_cancel_signature=renewal_event('evt-renewal-depois-cancelamento',provider_subscription_id,renewal_completed['period_end'])
 status,renewal_after_cancel=webhook_post(raw_after_cancel,after_cancel_signature)
 assert status==409 and renewal_after_cancel.get('error')=='subscription_not_active',(status,renewal_after_cancel)
+
+# Encerramento terminal informado pelo provedor: uma única vigência auditada, sem reescrever períodos/custos.
+closure_effective=cancelled_subscription['cancel_effective_date']
+malformed_closure_payload={'schema':'fio-test-subscription-closed-v2','event_id':'evt-closure-com-valor','event_type':'subscription.closed','environment':'test','provider_subscription_id':provider_subscription_id,'amount_minor':9900,'currency':'USD','effective_date':closure_effective,'reason':'encerramento_com_valor_indevido'}
+raw_malformed_closure=json.dumps(malformed_closure_payload,separators=(',',':'),sort_keys=True)
+malformed_closure_signature=hmac.new(b'test-billing-webhook-secret',raw_malformed_closure.encode(),hashlib.sha256).hexdigest()
+status,malformed_closure=webhook_post(raw_malformed_closure,malformed_closure_signature)
+malformed_closure_status=status
+assert status==400,(status,malformed_closure)
+raw_closure_unknown,closure_unknown_signature=closure_event('evt-closure-fora-vigencia',provider_subscription_id,'1999-01-01')
+status,closure_unknown=webhook_post(raw_closure_unknown,closure_unknown_signature)
+assert status==409 and closure_unknown.get('error')=='closure_period_unknown',(status,closure_unknown)
+raw_closure,closure_signature=closure_event('evt-closure-1',provider_subscription_id,closure_effective)
+status,closure_result=webhook_post(raw_closure,closure_signature)
+assert status==200 and closure_result['subscription_status']=='closed' and closure_result['state_changed'] is True,(status,closure_result)
+assert closure_result['effective_date']==closure_effective and closure_result['commercial_effect']=='terminal_state_without_period_or_credit_mutation',closure_result
+status,closure_repeat=webhook_post(raw_closure,closure_signature)
+assert status==200 and closure_repeat['event_replay'] is True and closure_repeat['closure_replay'] is True and closure_repeat['state_changed'] is False,(status,closure_repeat)
+raw_closure_redelivery,closure_redelivery_signature=closure_event('evt-closure-redelivery',provider_subscription_id,closure_effective)
+status,closure_redelivery=webhook_post(raw_closure_redelivery,closure_redelivery_signature)
+assert status==200 and closure_redelivery['closure_replay'] is True and closure_redelivery['state_changed'] is False,(status,closure_redelivery)
+raw_closure_mismatch,closure_mismatch_signature=closure_event('evt-closure-divergente',provider_subscription_id,'2099-01-01')
+status,closure_mismatch=webhook_post(raw_closure_mismatch,closure_mismatch_signature)
+assert status==409 and closure_mismatch.get('error')=='closure_effect_payload_mismatch',(status,closure_mismatch)
+closure_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(*) || '|' || max(effective_date::text) FROM billing_subscription_closures WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert closure_rows.returncode==0 and closure_rows.stdout.strip()=='1|'+closure_effective,closure_rows.stdout
+closed_status=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT status FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert closed_status.returncode==0 and closed_status.stdout.strip()=='closed',closed_status.stdout
+raw_after_closure,after_closure_signature=renewal_event('evt-renewal-depois-encerramento',provider_subscription_id,closure_effective,amount=9900)
+status,renewal_after_closure=webhook_post(raw_after_closure,after_closure_signature)
+assert status==409 and renewal_after_closure.get('error')=='subscription_not_active',(status,renewal_after_closure)
+raw_failure_after_closure,failure_after_closure_signature=payment_failure_event('evt-payment-failure-depois-encerramento',provider_subscription_id,closure_effective,amount=9900)
+status,payment_failure_after_closure=webhook_post(raw_failure_after_closure,failure_after_closure_signature)
+assert status==409 and payment_failure_after_closure.get('error')=='subscription_not_recoverable',(status,payment_failure_after_closure)
+status,cancel_after_closure=checkout_req('POST','/v1/account/billing-subscription/cancel')
+assert status==409 and cancel_after_closure.get('error')=='subscription_closed',(status,cancel_after_closure)
+closure_update=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscription_closures SET reason='alterado' WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert closure_update.returncode!=0 and 'permission denied' in closure_update.stderr,closure_update.stderr
+closure_delete=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); DELETE FROM billing_subscription_closures WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert closure_delete.returncode!=0 and 'permission denied' in closure_delete.stderr,closure_delete.stderr
+closure_cross=sql(f"SELECT set_config('app.workspace_id', '{os.environ['EXPIRED_WORKSPACE']}', false), set_config('app.user_id', '{os.environ['EXPIRED_USER']}', false); SELECT count(*) FROM billing_subscription_closures WHERE workspace_id='{checkout_workspace}'")
+assert closure_cross.returncode==0 and closure_cross.stdout.strip().splitlines()[-1]=='0',closure_cross.stdout
+closure_reactivate=sql(f"BEGIN; SELECT set_config('app.workspace_id', '{checkout_workspace}', true), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', true); UPDATE billing_subscriptions SET status='active' WHERE workspace_id='{checkout_workspace}'; COMMIT;",check=False)
+assert closure_reactivate.returncode!=0 and 'não permitida' in closure_reactivate.stderr,closure_reactivate.stderr
+closure_commercial_after=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM billing_subscriptions WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert closure_commercial_after.returncode==0 and closure_commercial_after.stdout==refund_commercial_before.stdout,(refund_commercial_before.stdout,closure_commercial_after.stdout)
+status,checkout_portal_closed=portal_public_get(checkout_portal_token)
+assert status==200 and checkout_portal_closed['subscription']['status']=='closed',(status,checkout_portal_closed)
+assert checkout_portal_closed['subscription']['closure_effective_date']==closure_effective,checkout_portal_closed
+assert sum(item['amount_minor'] for item in checkout_portal_closed['payment_adjustments'])==9900 and len(checkout_portal_closed['payment_adjustments'])==2,checkout_portal_closed.get('payment_adjustments')
+status,account_closed=checkout_req('GET','/v1/account/plan')
+assert status==200 and account_closed['billing_subscription']['status']=='closed',(status,account_closed.get('billing_subscription'))
+assert account_closed['billing_subscription']['closure_effective_date']==closure_effective,account_closed['billing_subscription']
+assert sum(item['amount_minor'] for item in account_closed['payment_adjustments'])==9900 and len(account_closed['payment_adjustments'])==2,account_closed.get('payment_adjustments')
 period_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || limit_amount::text || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_rows.returncode==0,period_rows.stderr
 period_lines=period_rows.stdout.strip().splitlines()
@@ -611,11 +717,11 @@ assert bounds[2].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='21',webhook_event_count
+assert webhook_event_count=='35',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
-assert unprocessed_event_count=='10',unprocessed_event_count
+assert unprocessed_event_count=='19',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
@@ -1156,7 +1262,7 @@ print(json.dumps({
  'renewal_unknown_status':unknown_renewal if isinstance(unknown_renewal,int) else 202,
  'subscription_terms_immutable':subscription_update.returncode!=0,
  'subscription_index_delete_denied':subscription_index_delete.returncode!=0,
- 'webhook_failed_events_audited':unprocessed_event_count=='9',
+ 'webhook_failed_events_audited':unprocessed_event_count=='19',
  'portal_customer_amounts':[portal_read['subscription']['amount_minor'],checkout_portal_read['subscription']['amount_minor']],
  'portal_invalid_status':404,
  'portal_expired_state':expired_portal.get('session_state'),
@@ -1210,6 +1316,26 @@ print(json.dumps({
  'webhook_environment_mismatch_audit':wrong_environment_audit.stdout.strip().splitlines()[-1],
  'webhook_environment_mismatch_commercial_counts':wrong_environment_commercial.stdout.strip(),
  'webhook_environment_legacy_status':legacy_http_status,
+ 'refund_rows_total':refund_rows.stdout.strip(),
+ 'refund_no_commercial_effect':refund_commercial_after.stdout.strip(),
+ 'refund_effect_dedupe':refund_redelivery['refund_replay'] is True and refund_redelivery['adjustment_created'] is False,
+ 'refund_mismatch_error':refund_mismatch_result.get('error'),
+ 'refund_over_cap_error':refund_extra_result.get('error'),
+ 'refund_adjustments_immutable':refund_update.returncode!=0 and refund_delete.returncode!=0,
+ 'refund_cross_workspace_hidden':refund_cross.stdout.strip().splitlines()[-1]=='0',
+ 'closure_status':closed_status.stdout.strip(),
+ 'closure_effective_date':closure_effective,
+ 'closure_dedupe':closure_redelivery['closure_replay'] is True and closure_redelivery['state_changed'] is False,
+ 'closure_mismatch_error':closure_mismatch.get('error'),
+ 'closure_period_unknown_error':closure_unknown.get('error'),
+ 'closure_amount_shape_rejected':malformed_closure_status==400,
+ 'closure_renewal_error':renewal_after_closure.get('error'),
+ 'closure_cancel_error':cancel_after_closure.get('error'),
+ 'closure_no_commercial_effect':closure_commercial_after.stdout.strip(),
+ 'closure_immutable':closure_update.returncode!=0 and closure_delete.returncode!=0,
+ 'closure_cross_workspace_hidden':closure_cross.stdout.strip().splitlines()[-1]=='0',
+ 'closure_portal_matches':checkout_portal_closed['subscription']['status']=='closed' and checkout_portal_closed['subscription']['closure_effective_date']==closure_effective and sum(item['amount_minor'] for item in checkout_portal_closed['payment_adjustments'])==9900,
+ 'closure_account_matches':account_closed['billing_subscription']['status']=='closed' and account_closed['billing_subscription']['closure_effective_date']==closure_effective and sum(item['amount_minor'] for item in account_closed['payment_adjustments'])==9900,
  'reconciliation_initial_scheduled':initial_reconciliation_schedule.stdout.strip()=='1',
  'reconciliation_first_status':first_reconciliation.stdout.strip(),
  'reconciliation_attention_count':latest_reconciliation['attention_count'],

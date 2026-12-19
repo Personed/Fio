@@ -128,6 +128,17 @@ type AssinaturaCobranca = {
   status: string;
   cancel_effective_date: string | null;
   cancellation_reason: string | null;
+  closure_effective_date?: string | null;
+  closure_reason?: string | null;
+};
+
+type AjustePagamento = {
+  adjustment_kind: 'refund';
+  amount_minor: number;
+  currency: string;
+  period_start: string;
+  reason: string;
+  created_at: string;
 };
 
 type MudancaPlano = {
@@ -151,6 +162,8 @@ type PortalAssinaturaTeste = {
   currency: string;
   periodicity: string;
   cancel_effective_date: string | null;
+  closure_effective_date?: string | null;
+  closure_reason?: string | null;
 };
 
 type PortalPeriodoTeste = {
@@ -167,6 +180,7 @@ type PortalCobrancaTesteDados = {
   provider_portal_session_id?: string;
   expires_at?: string;
   subscription: PortalAssinaturaTeste | null;
+  payment_adjustments?: AjustePagamento[];
   periods: PortalPeriodoTeste[];
 };
 
@@ -192,6 +206,7 @@ type ContaPlano = {
     };
   };
   billing_subscription: AssinaturaCobranca | null;
+  payment_adjustments?: AjustePagamento[];
   latest_checkout: CheckoutTeste | null;
   latest_plan_change: MudancaPlano | null;
   support: {
@@ -1821,6 +1836,7 @@ function PortalCobrancaTeste({ token }: { token: string }) {
   }
 
   const dataLocal = (data: string) => new Date(`${data}T00:00:00`).toLocaleDateString('pt-BR');
+  const rotuloAcesso = (estadoAcesso: string) => ({ active: 'ativa', read_only: 'somente leitura', suspended: 'suspensa', cancelled: 'cancelada', expired: 'vencida', trialing: 'avaliação' } as Record<string, string>)[estadoAcesso] ?? estadoAcesso;
   return (
     <main className="app portal-cobranca-teste">
       <header className="topo">
@@ -1834,14 +1850,25 @@ function PortalCobrancaTeste({ token }: { token: string }) {
           <h2>Assinatura de teste</h2>
           {portal.subscription ? (
             <>
-              <p>{portal.subscription.plan_key} · {portal.subscription.status === 'active' ? 'ativa' : portal.subscription.status === 'past_due' ? 'pagamento pendente' : 'cancelada'} · {(portal.subscription.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: portal.subscription.currency })} / {portal.subscription.periodicity === 'monthly' ? 'mês' : 'período'}</p>
-              {portal.subscription.cancel_effective_date && <p>Renovação cancelada; o acesso confirmado continua até {dataLocal(portal.subscription.cancel_effective_date)}.</p>}
+              <p>{portal.subscription.plan_key} · {portal.subscription.status === 'active' ? 'ativa' : portal.subscription.status === 'past_due' ? 'pagamento pendente' : portal.subscription.status === 'closed' ? 'encerrada' : 'cancelada'} · {(portal.subscription.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: portal.subscription.currency })} / {portal.subscription.periodicity === 'monthly' ? 'mês' : 'período'}</p>
+              {portal.subscription.status !== 'closed' && portal.subscription.cancel_effective_date && <p>Renovação cancelada; o acesso confirmado continua até {dataLocal(portal.subscription.cancel_effective_date)}.</p>}
+              {portal.subscription.closure_effective_date && <p>Assinatura encerrada pelo provedor de teste com vigência registrada em {dataLocal(portal.subscription.closure_effective_date)}; períodos e ajustes não foram reescritos.</p>}
+              {(portal.payment_adjustments?.length ?? 0) > 0 && (
+                <details>
+                  <summary>Ajustes de cobrança de teste</summary>
+                  <ul>
+                    {portal.payment_adjustments!.map((ajuste) => (
+                      <li key={`${ajuste.period_start}-${ajuste.amount_minor}-${ajuste.created_at}`}>Estorno de {(ajuste.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: ajuste.currency })} no período iniciado em {dataLocal(ajuste.period_start)}; não gera crédito retroativo de uso.</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               <ul>
                 {portal.periods.map((periodo) => (
-                  <li key={`${periodo.period_start}-${periodo.period_end}`}>{dataLocal(periodo.period_start)}–{dataLocal(periodo.period_end)}: {periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : periodo.access_state}</li>
+                  <li key={`${periodo.period_start}-${periodo.period_end}`}>{dataLocal(periodo.period_start)}–{dataLocal(periodo.period_end)}: {periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : rotuloAcesso(periodo.access_state)}</li>
                 ))}
               </ul>
-              {portal.subscription.status !== 'cancelled' && (
+              {!['cancelled', 'closed'].includes(portal.subscription.status) && (
                 <div className="card-actions">
                   {confirmar ? (
                     <>
@@ -2926,7 +2953,7 @@ function App() {
                       </div>
                     )}
                     {contaPlano.billing_subscription && (
-                      <p>Assinatura de teste: {contaPlano.billing_subscription.status === 'active' ? 'ativa' : contaPlano.billing_subscription.status === 'past_due' ? 'pagamento pendente' : 'cancelada'}.</p>
+                      <p>Assinatura de teste: {contaPlano.billing_subscription.status === 'active' ? 'ativa' : contaPlano.billing_subscription.status === 'past_due' ? 'pagamento pendente' : contaPlano.billing_subscription.status === 'closed' ? 'encerrada' : 'cancelada'}.</p>
                     )}
                     {mudancaPlanoAgendada && (
                       <section className="mudanca-plano" aria-label="Mudança de plano agendada">
@@ -2956,7 +2983,20 @@ function App() {
                     {contaPlano.billing_subscription?.status === 'cancelled' && contaPlano.billing_subscription.cancel_effective_date && (
                       <p>Renovação cancelada em modo teste; o acesso pago continua até {formatarData(contaPlano.billing_subscription.cancel_effective_date)}. Leitura, histórico e exportação permanecem após o fim.</p>
                     )}
-                    {contaPlano.billing_subscription && contaPlano.billing_subscription.status !== 'cancelled' && contaPlano.current && (
+                    {contaPlano.billing_subscription?.status === 'closed' && (
+                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; a retirada de acesso pago ainda depende da política completa de encerramento.</p>
+                    )}
+                    {(contaPlano.payment_adjustments?.length ?? 0) > 0 && (
+                      <details>
+                        <summary>Ajustes de cobrança de teste</summary>
+                        <ul>
+                          {contaPlano.payment_adjustments!.map((ajuste) => (
+                            <li key={`${ajuste.period_start}-${ajuste.amount_minor}-${ajuste.created_at}`}><small>Estorno de {(ajuste.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: ajuste.currency })} no período iniciado em {formatarData(ajuste.period_start)}; não gera crédito retroativo de uso.</small></li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                    {contaPlano.billing_subscription && !['cancelled', 'closed'].includes(contaPlano.billing_subscription.status) && contaPlano.current && (
                       <div className="card-actions">
                         {confirmarCancelamentoAssinatura ? (
                           <>

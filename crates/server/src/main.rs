@@ -358,7 +358,7 @@ async fn openapi() -> Json<serde_json::Value> {
                 "post": { "summary": "Cancela renovação pelo portal de teste somente na assinatura do cliente vinculado ao token", "responses": { "200": { "description": "Cancelamento registrado ou repetido" }, "404": { "description": "Token inválido" }, "410": { "description": "Token expirado" } } }
             },
             "/v1/billing/test-provider/events": {
-                "post": { "summary": "Recebe confirmação/renovação HMAC do provedor de teste com ambiente test, persiste evento e aplica efeito atomicamente", "responses": { "200": { "description": "Evento confirmado ou reconciliado" }, "202": { "description": "Sessão desconhecida" }, "401": { "description": "Assinatura inválida" }, "409": { "description": "Valor, ambiente, evento ou estado divergente" } } }
+                "post": { "summary": "Recebe confirmação, renovação, falha, estorno ou encerramento HMAC do provedor de teste com ambiente test, persiste evento e aplica efeito auditado atomicamente", "responses": { "200": { "description": "Evento confirmado ou reconciliado" }, "202": { "description": "Sessão desconhecida" }, "401": { "description": "Assinatura inválida" }, "409": { "description": "Valor, ambiente, evento ou estado divergente" } } }
             },
             "/v1/account/trial-invitations/accept": {
                 "post": {

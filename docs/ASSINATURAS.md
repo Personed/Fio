@@ -119,8 +119,8 @@ O vencimento do lease do trabalhador não prova ausência de gasto. Manter a res
 | Renovação | Abrir novo período uma vez. Não acumular sobra. Reservas já despachadas liquidam no período original |
 | Renovação atrasada | Manter o acesso já pago até o fim da vigência. Após ela, suspender novas despesas, oferecer regularização, histórico e exportação |
 | Mudança de plano | No piloto entra no próximo ciclo, sem prorrateio imediato. Informar data e limites. Se houver projetos excedentes, permitir selecionar os ativos e manter os demais pausados |
-| Cancelamento normal | Suspender renovação e confirmar data final. Permitir reversão antes do fim se o provedor confirmar. Ao término interromper novos trabalhos pagos |
-| Estorno ou contestação | Conciliar com a fatura original, impedir crédito repetido e encaminhar caso parcial ou ambíguo para revisão. Ajustes são novos lançamentos com motivo |
+| Cancelamento normal | Suspender renovação e confirmar data final. Permitir reversão antes do fim se o provedor confirmar. Ao término interromper novos trabalhos pagos. Encerramento terminal informado pelo provedor é único, auditado e não reabre |
+| Estorno ou contestação | Conciliar com a cobrança comprovada do período, impedir efeito repetido e limitar o acumulado ao valor pago. Ajustes são imutáveis, com motivo, e não criam crédito ou saldo retroativo de consumo |
 | Evento perdido, duplicado ou invertido | Consultar estado oficial e vigência. Um evento antigo não concede saldo atual nem reabre período encerrado |
 | Exclusão da conta | Confirmar encerramento da renovação, revogar acessos, permitir exportação conforme política, purgar dados e registrar exceções justificadas |
 

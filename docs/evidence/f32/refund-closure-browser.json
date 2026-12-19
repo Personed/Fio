@@ -1,0 +1,29 @@
+{
+  "schema": "fio-refund-closure-browser-evidence-v1",
+  "browser": "Chromium headless shell real via Playwright",
+  "account_closed_status_visible": true,
+  "account_closure_visible": true,
+  "account_refund_adjustments_visible": true,
+  "account_cancel_hidden_after_closure": true,
+  "account_mobile_360_no_horizontal_overflow": true,
+  "portal_closure_visible": true,
+  "portal_refund_adjustments_visible": true,
+  "portal_cancel_hidden_after_closure": true,
+  "portal_mobile_360_no_horizontal_overflow": true,
+  "keyboard_activation_used": true,
+  "console_errors": [],
+  "closure_effective_date": "2027-01-19",
+  "initial_period_refund_total_minor": 2900,
+  "initial_period_refund_parts_minor": [
+    1000,
+    1900
+  ],
+  "screenshots": [
+    "docs/evidence/f32/refund-closure-account-desktop.webp",
+    "docs/evidence/f32/refund-closure-account-mobile.webp",
+    "docs/evidence/f32/refund-closure-portal-desktop.webp",
+    "docs/evidence/f32/refund-closure-portal-mobile.webp"
+  ],
+  "scenario": "checkout solo em modo teste, estorno parcial+restante do período inicial, cancelamento, encerramento terminal por effective_date e leitura na conta/portal",
+  "data": "sintético; sem cartão, segredo, telefone ou token em evidência"
+}

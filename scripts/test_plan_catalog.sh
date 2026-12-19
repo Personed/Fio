@@ -706,6 +706,62 @@ status,account_closed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_closed['billing_subscription']['status']=='closed',(status,account_closed.get('billing_subscription'))
 assert account_closed['billing_subscription']['closure_effective_date']==closure_effective,account_closed['billing_subscription']
 assert sum(item['amount_minor'] for item in account_closed['payment_adjustments'])==9900 and len(account_closed['payment_adjustments'])==2,account_closed.get('payment_adjustments')
+
+# Dois espaços atendem contatos homônimos com os mesmos UUIDs locais; a titularidade comercial continua vindo apenas do vínculo verificado.
+hom_install='51515151-5151-4511-8511-515151515151'
+hom_project='52525252-5252-4522-8522-525252525252'
+hom_client='53535353-5353-4533-8533-535353535353'
+hom_recipient='54545454-5454-4544-8544-545454545454'
+hom_delivery='55555555-5555-4555-8555-555555555555'
+hom_fixture_sql=f"""INSERT INTO installations (workspace_id,id,provider,external_id,status) VALUES
+('{checkout_workspace}','{hom_install}','github','inst-homonimo','active'),
+('{portal_workspace}','{hom_install}','github','inst-homonimo','active');
+INSERT INTO projects (workspace_id,id,installation_id,external_id,name,default_branch,sync_state,status) VALUES
+('{checkout_workspace}','{hom_project}','{hom_install}','repo-homonimo','octo-org/homonimo','main','ready','active'),
+('{portal_workspace}','{hom_project}','{hom_install}','repo-homonimo','octo-org/homonimo','main','ready','active');
+INSERT INTO clients (workspace_id,id,external_ref,display_name,responsible_user_id) VALUES
+('{checkout_workspace}','{hom_client}','cliente-homonimo','Cliente Homônimo','{os.environ['CHECKOUT_USER']}'),
+('{portal_workspace}','{hom_client}','cliente-homonimo','Cliente Homônimo','{os.environ['PORTAL_USER']}');
+INSERT INTO recipients (workspace_id,id,client_id,display_name,email,channel) VALUES
+('{checkout_workspace}','{hom_recipient}','{hom_client}','Contato Homônimo','contato.homonimo@example.test','email'),
+('{portal_workspace}','{hom_recipient}','{hom_client}','Contato Homônimo','contato.homonimo@example.test','email');
+INSERT INTO deliveries (workspace_id,id,project_id,source,client_id,recipient_id,title,status) VALUES
+('{checkout_workspace}','{hom_delivery}','{hom_project}','manual','{hom_client}','{hom_recipient}','entrega homônima','pending'),
+('{portal_workspace}','{hom_delivery}','{hom_project}','manual','{hom_client}','{hom_recipient}','entrega homônima','pending');"""
+hom_fixture=subprocess.run(['sudo','-n','-u','postgres','psql','-d','fio_plan_catalog_test','-v','ON_ERROR_STOP=1','-c',hom_fixture_sql],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert hom_fixture.returncode==0,hom_fixture.stderr
+hom_identity_counts=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM clients WHERE id='{hom_client}') || '|' || (SELECT count(*) FROM recipients WHERE id='{hom_recipient}' AND display_name='Contato Homônimo' AND email='contato.homonimo@example.test') || '|' || (SELECT count(*) FROM deliveries WHERE id='{hom_delivery}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert hom_identity_counts.returncode==0 and hom_identity_counts.stdout.strip()=='2|2|2',hom_identity_counts.stdout
+hom_checkout_rls=sql(f"SELECT set_config('app.workspace_id', '{checkout_workspace}', false), set_config('app.user_id', '{os.environ['CHECKOUT_USER']}', false); SELECT count(*) FROM recipients WHERE id='{hom_recipient}'")
+assert hom_checkout_rls.returncode==0 and hom_checkout_rls.stdout.strip().splitlines()[-1]=='1',hom_checkout_rls.stdout
+hom_portal_rls=sql(f"SELECT set_config('app.workspace_id', '{portal_workspace}', false), set_config('app.user_id', '{os.environ['PORTAL_USER']}', false); SELECT count(*) FROM recipients WHERE id='{hom_recipient}'")
+assert hom_portal_rls.returncode==0 and hom_portal_rls.stdout.strip().splitlines()[-1]=='1',hom_portal_rls.stdout
+hom_binding_count=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT count(DISTINCT workspace_id) FROM billing_subscription_provider_index WHERE provider_subscription_id IN ('{provider_subscription_id}','{portal_provider_subscription_id}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert hom_binding_count.returncode==0 and hom_binding_count.stdout.strip()=='2' and provider_subscription_id!=portal_provider_subscription_id,(hom_binding_count.stdout,provider_subscription_id,portal_provider_subscription_id)
+portal_commercial_before_homonym=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM usage_periods WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM outbox_messages WHERE workspace_id='{portal_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+checkout_commercial_before_homonym=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM outbox_messages WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_commercial_before_homonym.returncode==0 and checkout_commercial_before_homonym.returncode==0,(portal_commercial_before_homonym.stderr,checkout_commercial_before_homonym.stderr)
+portal_latest_end=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT max(period_end)::text FROM usage_periods WHERE workspace_id='{portal_workspace}' AND provider_subscription_id='{portal_provider_subscription_id}'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_latest_end.returncode==0 and portal_latest_end.stdout.strip(),portal_latest_end.stderr
+forged_contact_payload={'schema':'fio-test-subscription-renewed-v2','event_id':'evt-renewal-homonimo-campo-desconhecido','event_type':'subscription.renewed','environment':'test','provider_subscription_id':portal_provider_subscription_id,'amount_minor':2900,'currency':'USD','period_start':portal_latest_end.stdout.strip(),'workspace_id':checkout_workspace,'billing_customer_id':checkout_billing['id'],'recipient_email':'contato.homonimo@example.test','recipient_display_name':'Contato Homônimo'}
+raw_forged_contact=json.dumps(forged_contact_payload,separators=(',',':'),sort_keys=True)
+forged_contact_signature=hmac.new(b'test-billing-webhook-secret',raw_forged_contact.encode(),hashlib.sha256).hexdigest()
+status,forged_contact_result=webhook_post(raw_forged_contact,forged_contact_signature)
+hom_forged_status=status
+assert status==400,(status,forged_contact_result)
+raw_portal_cancel_redelivery,portal_cancel_redelivery_signature=renewal_event('evt-renewal-homonimo-apos-cancelamento',portal_provider_subscription_id,portal_latest_end.stdout.strip(),amount=2900)
+status,portal_cancel_redelivery=webhook_post(raw_portal_cancel_redelivery,portal_cancel_redelivery_signature)
+assert status==409 and portal_cancel_redelivery.get('error')=='subscription_not_active',(status,portal_cancel_redelivery)
+status,portal_exact_invoice_redelivery=webhook_post(raw_downgrade,downgrade_signature)
+assert status==200 and portal_exact_invoice_redelivery['event_replay'] is True and portal_exact_invoice_redelivery['subscription_replay'] is True and portal_exact_invoice_redelivery['subscription_status']=='cancelled',(status,portal_exact_invoice_redelivery)
+portal_commercial_after_homonym=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM usage_periods WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{portal_workspace}') || '|' || (SELECT count(*) FROM outbox_messages WHERE workspace_id='{portal_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+checkout_commercial_after_homonym=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT (SELECT count(*) FROM usage_periods WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM usage_entries WHERE workspace_id='{checkout_workspace}') || '|' || (SELECT count(*) FROM outbox_messages WHERE workspace_id='{checkout_workspace}')"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert portal_commercial_after_homonym.returncode==0 and checkout_commercial_after_homonym.returncode==0,(portal_commercial_after_homonym.stderr,checkout_commercial_after_homonym.stderr)
+assert portal_commercial_after_homonym.stdout==portal_commercial_before_homonym.stdout,(portal_commercial_before_homonym.stdout,portal_commercial_after_homonym.stdout)
+assert checkout_commercial_after_homonym.stdout==checkout_commercial_before_homonym.stdout,(checkout_commercial_before_homonym.stdout,checkout_commercial_after_homonym.stdout)
+hom_status_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT workspace_id || ':' || status FROM billing_subscriptions WHERE workspace_id IN ('{checkout_workspace}','{portal_workspace}') ORDER BY workspace_id"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+assert hom_status_rows.returncode==0 and len(hom_status_rows.stdout.strip().splitlines())==2,hom_status_rows.stdout
+
 period_rows=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',f"SELECT plan_key || ':' || access_state || ':' || limit_amount::text || ':' || period_start::text || ':' || period_end::text FROM usage_periods WHERE workspace_id='{checkout_workspace}' ORDER BY period_start"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert period_rows.returncode==0,period_rows.stderr
 period_lines=period_rows.stdout.strip().splitlines()
@@ -717,11 +773,11 @@ assert bounds[2].split('/')[1]==renewal_completed['period_end'],(bounds,renewal_
 webhook_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local'"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert webhook_event_result.returncode==0,webhook_event_result.stderr
 webhook_event_count=webhook_event_result.stdout.strip()
-assert webhook_event_count=='35',webhook_event_count
+assert webhook_event_count=='36',webhook_event_count
 unprocessed_event_result=subprocess.run(['sudo','-n','-u','postgres','psql','-At','-d','fio_plan_catalog_test','-c',"SELECT count(*) FROM billing_webhook_events WHERE provider='test-local' AND processed_at IS NULL AND processing_error IS NOT NULL"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 assert unprocessed_event_result.returncode==0,unprocessed_event_result.stderr
 unprocessed_event_count=unprocessed_event_result.stdout.strip()
-assert unprocessed_event_count=='19',unprocessed_event_count
+assert unprocessed_event_count=='20',unprocessed_event_count
 status,account_completed=checkout_req('GET','/v1/account/plan')
 assert status==200 and account_completed['current']['plan_key']=='solo' and account_completed['current']['access_state']=='active',(status,account_completed.get('current'))
 assert account_completed['latest_checkout']['status']=='completed',account_completed['latest_checkout']
@@ -1262,7 +1318,7 @@ print(json.dumps({
  'renewal_unknown_status':unknown_renewal if isinstance(unknown_renewal,int) else 202,
  'subscription_terms_immutable':subscription_update.returncode!=0,
  'subscription_index_delete_denied':subscription_index_delete.returncode!=0,
- 'webhook_failed_events_audited':unprocessed_event_count=='19',
+ 'webhook_failed_events_audited':unprocessed_event_count=='20',
  'portal_customer_amounts':[portal_read['subscription']['amount_minor'],checkout_portal_read['subscription']['amount_minor']],
  'portal_invalid_status':404,
  'portal_expired_state':expired_portal.get('session_state'),
@@ -1323,6 +1379,14 @@ print(json.dumps({
  'refund_over_cap_error':refund_extra_result.get('error'),
  'refund_adjustments_immutable':refund_update.returncode!=0 and refund_delete.returncode!=0,
  'refund_cross_workspace_hidden':refund_cross.stdout.strip().splitlines()[-1]=='0',
+ 'homonym_identity_counts':hom_identity_counts.stdout.strip(),
+ 'homonym_rls_visible_counts':[hom_checkout_rls.stdout.strip().splitlines()[-1],hom_portal_rls.stdout.strip().splitlines()[-1]],
+ 'homonym_binding_workspace_count':hom_binding_count.stdout.strip(),
+ 'homonym_unknown_contact_status':hom_forged_status,
+ 'homonym_cancel_redelivery_error':portal_cancel_redelivery.get('error'),
+ 'homonym_exact_invoice_replay':portal_exact_invoice_redelivery['event_replay'] is True and portal_exact_invoice_redelivery['subscription_replay'] is True and portal_exact_invoice_redelivery['subscription_status']=='cancelled',
+ 'homonym_no_commercial_effect':portal_commercial_after_homonym.stdout.strip(),
+ 'homonym_checkout_unaffected':checkout_commercial_after_homonym.stdout.strip(),
  'closure_status':closed_status.stdout.strip(),
  'closure_effective_date':closure_effective,
  'closure_dedupe':closure_redelivery['closure_replay'] is True and closure_redelivery['state_changed'] is False,

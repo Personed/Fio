@@ -2,9 +2,9 @@
 
 Este arquivo é o ponto de retomada operacional da missão. Ele registra o que já foi implementado, o que está provado, o que ainda falta e a próxima tarefa elegível. Atualize-o sempre que uma entrega relevante mudar o estado do produto.
 
-**Atualizado em:** 18 de dezembro de 2026
+**Atualizado em:** 19 de dezembro de 2026
 **Base obrigatória:** `710aa74d35f8774677a3be3854886ce148c39a00` — planejamento v0.2
-**Pilha atual:** PR #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115 → #116 → #117 → #118 → #119 → #120 → #121 sobre `main`
+**Pilha atual:** PR #66 → #67 → #69 → #70 → #71 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #82 → #83 → #84 → #85 → #86 → #87 → #88 → #89 → #90 → #91 → #92 → #93 → #94 → #95 → #96 → #97 → #98 → #99 → #100 → #101 → #102 → #103 → #104 → #105 → #106 → #107 → #108 → #109 → #110 → #111 → #112 → #113 → #114 → #115 → #116 → #117 → #118 → #119 → #120 → #121 → #122 → #123 → #124 → #125 → #126 → #127 → #128 → #129 → #130 → #131 → #132 → #133 sobre `main`
 **Estado geral:** fundação M0, primeira experiência M1, infraestrutura de execução/evidências e grande parte do piloto comercial em modo teste em revisão; nenhuma issue encerrada; nenhuma homologação externa declarada; campanha completa de capacidade concluída e versionada.
 
 ## Regras operacionais em vigor
@@ -313,9 +313,9 @@ No último estado observado, os PRs #66–#110 estavam abertos na pilha; o PR #9
 
 ## Próximas tarefas elegíveis
 
-1. Corrigir qualquer falha de CI ou revisão na pilha #66–#110.
-2. Continuar F31 com webhook autenticado/conclusão/concessão pós-confirmação/portal e F30 com renovação/upgrade/downgrade/minutos; persistir artefatos F24/F55 em F26 e integrar geração/importação de evidências às execuções F17/F24 e à projeção/ciclo de revisão; depois continuar F21 com resumo multi-projeto mais completo, memória/categorias de capacidade, catálogo de eventos/fontes desatualizadas e integração futura ao envio consentido; continuar F20/F17/F24 com correções entre revisões, execução real de reteste/preparação em microVM e compromissos por cliente; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; depois retomar lacunas de F17/extração/triagem pré-inferência e homologar provedor/GitHub real quando houver credencial.
-3. Evoluir F55 para aplicativo/repositório real e persistência/manifestos em objetivos; evoluir F24 para pacotes/dependências por fonte autorizada e integração com fila/objetivos/políticas/custos; documentar a restrição Vertra/KVM na implantação.
+1. Corrigir qualquer falha de CI ou revisão na pilha #66–#133.
+2. Continuar F24 com cancelamento cooperativo de microVM em execução, persistência automática de artefatos em F26, importação real de repositório/pacotes, manifesto completo de dependências autorizadas, separação física/capacidade medida do executor e integração de reteste/preparação ao ciclo F17/F28; documentar a restrição Vertra/KVM na implantação.
+3. Retomar F34/F38 com pedido/orquestração real de exclusão e mapeamento completo de retenção; continuar F19/F63 com adaptador real de envio, consentimento/janela/preferências, mídia binária e recibos; homologar provedor/GitHub real quando houver credencial.
 4. Repetir evidência visual integrada quando houver alteração relevante de interface.
 5. Atualizar este checkpoint e comentar a issue central #1 após cada entrega relevante.
 
@@ -525,3 +525,11 @@ Implementado em `7fb63c7`; CI verde (`verify` job 155663147250): consolidação 
 Evidência local antes do CI: o cenário específico passou em PostgreSQL real e Chromium real. O backend terminou com downgrade `4 -> 3`, projetos `3|1|4`, reversão `active`, eventos/reversões `2|1`, contagens em torno da reversão `1|2|3|0` antes/depois, estorno único `1000`, contagens finais `1|2|3|1`, overlap `0`, dados preservados `1|4|1`, reativação exigida e períodos finais `expired/expired`. O navegador validou Conta/portal cancelados com a mesma data efetiva, estorno sem saldo retroativo, períodos vencidos, reversão expirada oculta, reativação consentida necessária, excedente visível e 360 px sem overflow. `just check`, `just test`, `just e2e` e `just test-kvm` passaram no SHA final, com boot KVM de 59 ms. Evidências em `docs/evidence/f34/v16-commercial-journey-*`; o alvo dedicado `just test-v16-commercial-journey` entrou na regressão e em `AGENTS.md`.
 
 Limitações explícitas: pedido/orquestração real de exclusão e mapeamento F38, emissão/portal público de prévias, homologação com provedor externo real e fechamento econômico de F35 continuam abertos. A jornada usa provedor `test-local`, HMAC de teste e dados sintéticos; não representa cobrança real. Não fechar #35.
+
+### F24 · [#25](https://github.com/Personed/Fio/issues/25) · PR [#133](https://github.com/Personed/Fio/pull/133)
+
+Implementado em `e2ee65b`; CI ainda pendente no momento deste checkpoint: primeira fatia operacional de execução de projeto em fila/política/custo com Firecracker real. `project.test_run` agora exige pacote digestado/imutável sob RLS, entra em fila separada reivindicada pelo `fio-orchestrator`, revalida concessão/projeto/objetivo/reserva/contrato/conversão/capacidade antes do efeito e executa em microVM KVM exclusiva com rootfs Node/Playwright somente leitura, disco efêmero, rede negada e recibo de destruição. Inferência de modelo e execução de projeto compartilham a franquia de simultaneidade, serializada por lock transacional do espaço. O resultado grava metadados/digests/artefatos por caminho e liquida custo uma única vez pela medição real; falha antes do efeito libera reserva, incerteza não repete efeito, cancelamento pendente libera reserva sem custo e queda de worker vira incerteza auditada com remoção de resíduo da instância homônima.
+
+Evidência local antes do CI: `./scripts/test_project_execution_integration.sh` passou em PostgreSQL/KVM reais — fila inicial sem microVM/custo, duas execuções disputando simultaneidade 1 com uma reenfileirada antes do efeito, rede bloqueada, artefato confinado, custo total `2` para duas concluídas, repetição sem duplicar, cancelamento pendente, queda sem repetição/custo, pacote imutável e isolamento 404. `./scripts/test_tool_policy_flow.sh` passou; `just check`, `just test`, `just e2e` e `just test-kvm` passaram no SHA final, com boot KVM de agente em 62 ms e matriz completa de agente/projeto/inferência/plano. Evidência saneada em `docs/evidence/f24-operational/`; decisão em `docs/adr/0041-execucao-projeto-fila-custo.md`.
+
+Limitações explícitas: importação real de repositório, manifesto completo de dependências autorizadas do projeto, persistência automática de bytes de artefatos em F26, cancelamento cooperativo de microVM já iniciada, pipelines com vários comandos, separação física/capacidade medida do nó executor e versionamento independente das bibliotecas de sistema copiadas para a rootfs continuam abertos. Não fechar #25.

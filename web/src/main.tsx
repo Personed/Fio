@@ -139,6 +139,7 @@ type AssinaturaCobranca = {
   status: string;
   cancel_effective_date: string | null;
   cancellation_reason: string | null;
+  cancellation_reversal_available?: boolean;
   closure_effective_date?: string | null;
   closure_reason?: string | null;
 };
@@ -150,6 +151,18 @@ type AjustePagamento = {
   period_start: string;
   reason: string;
   created_at: string;
+};
+
+type EventoCancelamento = {
+  requested_at: string;
+  reason: string;
+  effective_date: string;
+  status_before_cancellation: 'active' | 'past_due';
+  reversal?: {
+    reversed_at: string;
+    reason: string;
+    confirmation_source: string;
+  } | null;
 };
 
 type MudancaPlano = {
@@ -173,6 +186,7 @@ type PortalAssinaturaTeste = {
   currency: string;
   periodicity: string;
   cancel_effective_date: string | null;
+  cancellation_reversal_available?: boolean;
   closure_effective_date?: string | null;
   closure_reason?: string | null;
 };
@@ -192,6 +206,7 @@ type PortalCobrancaTesteDados = {
   expires_at?: string;
   subscription: PortalAssinaturaTeste | null;
   payment_adjustments?: AjustePagamento[];
+  latest_cancellation?: EventoCancelamento | null;
   periods: PortalPeriodoTeste[];
 };
 
@@ -220,6 +235,7 @@ type ContaPlano = {
   payment_adjustments?: AjustePagamento[];
   latest_checkout: CheckoutTeste | null;
   latest_plan_change: MudancaPlano | null;
+  latest_cancellation?: EventoCancelamento | null;
   support: {
     read_access_after_cancel: boolean;
     export_included: boolean;
@@ -1801,6 +1817,7 @@ function PortalCobrancaTeste({ token }: { token: string }) {
   const [portal, setPortal] = useState<PortalCobrancaTesteDados | null>(null);
   const [estado, setEstado] = useState<'carregando' | 'erro' | 'expirado' | 'pronto'>('carregando');
   const [confirmar, setConfirmar] = useState(false);
+  const [confirmarReversao, setConfirmarReversao] = useState(false);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
 
@@ -1827,6 +1844,10 @@ function PortalCobrancaTeste({ token }: { token: string }) {
     if (confirmar) document.getElementById('portal-confirmar-cancelamento')?.focus();
   }, [confirmar]);
 
+  useEffect(() => {
+    if (confirmarReversao) document.getElementById('portal-confirmar-reversao')?.focus();
+  }, [confirmarReversao]);
+
   async function cancelar() {
     setErro('');
     setOcupado(true);
@@ -1841,6 +1862,25 @@ function PortalCobrancaTeste({ token }: { token: string }) {
       await carregar();
     } catch {
       setErro('Não foi possível cancelar a renovação neste portal; nenhum outro cliente foi alterado.');
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function reverter() {
+    setErro('');
+    setOcupado(true);
+    try {
+      const response = await fetch('/v1/billing-test-portal/reverse-cancellation', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      setConfirmarReversao(false);
+      await carregar();
+    } catch {
+      setErro('Não foi possível reverter o cancelamento neste portal; o estado anterior foi preservado.');
     } finally {
       setOcupado(false);
     }
@@ -1864,6 +1904,7 @@ function PortalCobrancaTeste({ token }: { token: string }) {
               <p>{portal.subscription.plan_key} · {portal.subscription.status === 'active' ? 'ativa' : portal.subscription.status === 'past_due' ? 'pagamento pendente' : portal.subscription.status === 'closed' ? 'encerrada' : 'cancelada'} · {(portal.subscription.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: portal.subscription.currency })} / {portal.subscription.periodicity === 'monthly' ? 'mês' : 'período'}</p>
               {portal.subscription.status !== 'closed' && portal.subscription.cancel_effective_date && <p>Renovação cancelada; o acesso confirmado continua até {dataLocal(portal.subscription.cancel_effective_date)}.</p>}
               {portal.subscription.closure_effective_date && <p>Assinatura encerrada pelo provedor de teste com vigência registrada em {dataLocal(portal.subscription.closure_effective_date)}; períodos e ajustes não foram reescritos.</p>}
+              {portal.latest_cancellation?.reversal && <p><small>Cancelamento de {dataLocal(portal.latest_cancellation.effective_date)} revertido em {new Date(portal.latest_cancellation.reversal.reversed_at).toLocaleString('pt-BR')} pela confirmação de teste; o evento permanece auditado.</small></p>}
               {(portal.payment_adjustments?.length ?? 0) > 0 && (
                 <details>
                   <summary>Ajustes de cobrança de teste</summary>
@@ -1879,6 +1920,17 @@ function PortalCobrancaTeste({ token }: { token: string }) {
                   <li key={`${periodo.period_start}-${periodo.period_end}`}>{dataLocal(periodo.period_start)}–{dataLocal(periodo.period_end)}: {rotuloPeriodoComercial(periodo, periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : rotuloAcesso(periodo.access_state), portal.subscription?.closure_effective_date)}</li>
                 ))}
               </ul>
+              {portal.subscription.status === 'cancelled' && portal.subscription.cancellation_reversal_available === true && (
+                <div className="card-actions">
+                  {confirmarReversao ? (
+                    <>
+                      <span>Reverter antes da data efetiva restaura a renovação no modo teste e não altera períodos já confirmados.</span>
+                      <button id="portal-confirmar-reversao" type="button" disabled={ocupado} onClick={reverter}>{ocupado ? 'Revertendo…' : 'Confirmar reversão'}</button>
+                      <button type="button" disabled={ocupado} onClick={() => setConfirmarReversao(false)}>Manter cancelamento</button>
+                    </>
+                  ) : <button type="button" disabled={ocupado} onClick={() => setConfirmarReversao(true)}>Reverter cancelamento de teste</button>}
+                </div>
+              )}
               {!['cancelled', 'closed'].includes(portal.subscription.status) && (
                 <div className="card-actions">
                   {confirmar ? (
@@ -1911,6 +1963,7 @@ function App() {
   const [checkoutOcupado, setCheckoutOcupado] = useState('');
   const [erroCheckout, setErroCheckout] = useState('');
   const [confirmarCancelamentoAssinatura, setConfirmarCancelamentoAssinatura] = useState(false);
+  const [confirmarReversaoCancelamento, setConfirmarReversaoCancelamento] = useState(false);
   const [confirmarMudancaPlano, setConfirmarMudancaPlano] = useState<'solo' | 'pro' | ''>('');
   const [mudancaPlanoOcupada, setMudancaPlanoOcupada] = useState('');
   const [portalCobrancaUrl, setPortalCobrancaUrl] = useState('');
@@ -2158,6 +2211,11 @@ function App() {
   }, [confirmarCancelamentoAssinatura]);
 
   useEffect(() => {
+    if (!confirmarReversaoCancelamento) return;
+    document.getElementById('confirmar-reversao-cancelamento')?.focus();
+  }, [confirmarReversaoCancelamento]);
+
+  useEffect(() => {
     if (!confirmarMudancaPlano) return;
     document.getElementById(`confirmar-mudanca-plano-${confirmarMudancaPlano}`)?.focus();
   }, [confirmarMudancaPlano]);
@@ -2184,6 +2242,7 @@ function App() {
   );
   const avaliacaoConvertivel = Boolean(contaPlano?.current && contaPlano.current.plan_key === 'trial' && contaPlano.current.access_state === 'trialing' && !contaPlano.billing_subscription);
   const assinaturaEncerrada = contaPlano?.billing_subscription?.status === 'closed';
+  const reversaoCancelamentoPossivel = contaPlano?.billing_subscription?.cancellation_reversal_available === true;
   const mudancaPlanoAgendada = contaPlano?.latest_plan_change?.status === 'scheduled' ? contaPlano.latest_plan_change : null;
   const dataEfetivaMudanca = contaPlano?.history[0]?.period_end ?? contaPlano?.current?.period_end ?? '';
   const planoMudancaAlvoKey = contaPlano?.billing_subscription?.plan_key === 'solo' ? 'pro' : contaPlano?.billing_subscription?.plan_key === 'pro' ? 'solo' : null;
@@ -2280,6 +2339,20 @@ function App() {
       setConfirmarCancelamentoAssinatura(false);
     } catch {
       setErroCheckout('Não foi possível cancelar a renovação de teste; a assinatura anterior foi preservada.');
+    } finally {
+      setCheckoutOcupado('');
+    }
+  }
+
+  async function reverterCancelamentoTeste() {
+    setErroCheckout('');
+    setCheckoutOcupado('reversao-cancelamento');
+    try {
+      await api('/v1/account/billing-subscription/reverse-cancellation', mutacao('POST', {}));
+      await atualizarContaPlano();
+      setConfirmarReversaoCancelamento(false);
+    } catch {
+      setErroCheckout('Não foi possível reverter o cancelamento de teste; o estado anterior foi preservado.');
     } finally {
       setCheckoutOcupado('');
     }
@@ -2967,6 +3040,9 @@ function App() {
                     {contaPlano.billing_subscription && (
                       <p>Assinatura de teste: {contaPlano.billing_subscription.status === 'active' ? 'ativa' : contaPlano.billing_subscription.status === 'past_due' ? 'pagamento pendente' : contaPlano.billing_subscription.status === 'closed' ? 'encerrada' : 'cancelada'}.</p>
                     )}
+                    {contaPlano.latest_cancellation?.reversal && (
+                      <p><small>Cancelamento com data efetiva {formatarData(contaPlano.latest_cancellation.effective_date)} revertido em {new Date(contaPlano.latest_cancellation.reversal.reversed_at).toLocaleString('pt-BR')} pela confirmação de teste; mudanças de plano já canceladas não voltam automaticamente.</small></p>
+                    )}
                     {mudancaPlanoAgendada && (
                       <section className="mudanca-plano" aria-label="Mudança de plano agendada">
                         <p><strong>Mudança agendada:</strong> {mudancaPlanoAgendada.from_plan_key} → {mudancaPlanoAgendada.to_plan_key} em {formatarData(mudancaPlanoAgendada.effective_period_start)} · {(mudancaPlanoAgendada.to_amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: mudancaPlanoAgendada.currency })} por ciclo.</p>
@@ -2993,7 +3069,20 @@ function App() {
                       <p role="status">A renovação do próximo período está pendente no provedor de teste; nenhum novo período foi concedido. O período já confirmado permanece até o fim.</p>
                     )}
                     {contaPlano.billing_subscription?.status === 'cancelled' && contaPlano.billing_subscription.cancel_effective_date && (
-                      <p>Renovação cancelada em modo teste; o acesso pago continua até {formatarData(contaPlano.billing_subscription.cancel_effective_date)}. Leitura, histórico e exportação permanecem após o fim.</p>
+                      <>
+                        <p>Renovação cancelada em modo teste; o acesso pago continua até {formatarData(contaPlano.billing_subscription.cancel_effective_date)}. Leitura, histórico e exportação permanecem após o fim.</p>
+                        {reversaoCancelamentoPossivel && (
+                          <div className="card-actions">
+                            {confirmarReversaoCancelamento ? (
+                              <>
+                                <span>Reverter antes da data efetiva restaura a renovação no modo teste; mudanças de plano já canceladas não voltam automaticamente.</span>
+                                <button id="confirmar-reversao-cancelamento" type="button" disabled={checkoutOcupado !== ''} onClick={reverterCancelamentoTeste}>{checkoutOcupado === 'reversao-cancelamento' ? 'Revertendo…' : 'Confirmar reversão'}</button>
+                                <button type="button" disabled={checkoutOcupado !== ''} onClick={() => setConfirmarReversaoCancelamento(false)}>Manter cancelamento</button>
+                              </>
+                            ) : <button type="button" disabled={checkoutOcupado !== ''} onClick={() => setConfirmarReversaoCancelamento(true)}>Reverter cancelamento de teste</button>}
+                          </div>
+                        )}
+                      </>
                     )}
                     {contaPlano.billing_subscription?.status === 'closed' && (
                       <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; novas despesas pagas param na data efetiva. Prévias, retenção e reativação com novo consentimento ainda dependem das próximas fatias.</p>

@@ -2397,6 +2397,7 @@ fn billing_subscription_json(row: &sqlx::postgres::PgRow, replay: bool) -> serde
         "cancel_requested_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("cancel_requested_at").ok().flatten().map(|value| value.to_rfc3339()),
         "cancellation_reason": row.try_get::<Option<String>, _>("cancellation_reason").ok().flatten(),
         "cancel_effective_date": row.try_get::<Option<chrono::NaiveDate>, _>("cancel_effective_date").ok().flatten().map(|value| value.to_string()),
+        "cancellation_reversal_available": row.try_get::<Option<bool>, _>("cancellation_reversal_available").ok().flatten().unwrap_or(false),
         "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at").to_rfc3339(),
         "idempotent_replay": replay,
     })
@@ -2795,7 +2796,8 @@ async fn cancel_subscription_row(
     billing_customer_id: Option<Uuid>,
 ) -> Result<(sqlx::postgres::PgRow, bool), CancelSubscriptionError> {
     let subscription = sqlx::query(
-        "SELECT * FROM billing_subscriptions
+        "SELECT *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available
+         FROM billing_subscriptions
          WHERE workspace_id=$1 AND ($2::uuid IS NULL OR billing_customer_id=$2)
          ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
     )
@@ -2826,15 +2828,33 @@ async fn cancel_subscription_row(
     let Some(effective_date) = effective else {
         return Err(CancelSubscriptionError::PeriodMissing);
     };
+    let cancellation_event_id = Uuid::new_v4();
+    let requested_at = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+        "INSERT INTO billing_subscription_cancellation_events
+         (workspace_id,id,billing_subscription_id,requested_at,requested_by_user_id,reason,effective_date,status_before_cancellation)
+         VALUES ($1,$2,$3,now(),$4,$5,$6,$7)
+         RETURNING requested_at",
+    )
+    .bind(workspace_id)
+    .bind(cancellation_event_id)
+    .bind(subscription.get::<Uuid, _>("id"))
+    .bind(requested_by_user_id)
+    .bind(reason)
+    .bind(effective_date)
+    .bind(&subscription_status)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| CancelSubscriptionError::Database)?;
     let updated = sqlx::query(
         "UPDATE billing_subscriptions
-         SET status='cancelled', cancel_requested_at=now(), cancel_requested_by_user_id=$3,
-             cancellation_reason=$4, cancel_effective_date=$5, updated_at=now()
+         SET status='cancelled', cancel_requested_at=$3, cancel_requested_by_user_id=$4,
+             cancellation_reason=$5, cancel_effective_date=$6, updated_at=now()
          WHERE workspace_id=$1 AND id=$2
-         RETURNING *",
+         RETURNING *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available",
     )
     .bind(workspace_id)
     .bind(subscription.get::<Uuid, _>("id"))
+    .bind(requested_at)
     .bind(requested_by_user_id)
     .bind(reason)
     .bind(effective_date)
@@ -2877,6 +2897,169 @@ fn cancel_subscription_error(error: CancelSubscriptionError) -> Response {
         ),
         CancelSubscriptionError::Database => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
+}
+
+enum ReverseCancellationError {
+    NotFound,
+    Closed,
+    NotCancelled,
+    Expired,
+    CancellationEventMissing,
+    Database,
+}
+
+async fn reverse_cancellation_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    reversed_by_user_id: Uuid,
+    reason: &str,
+    billing_customer_id: Option<Uuid>,
+) -> Result<(sqlx::postgres::PgRow, bool, chrono::NaiveDate), ReverseCancellationError> {
+    let subscription = sqlx::query(
+        "SELECT *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available
+         FROM billing_subscriptions
+         WHERE workspace_id=$1 AND ($2::uuid IS NULL OR billing_customer_id=$2)
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(billing_customer_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| ReverseCancellationError::Database)?;
+    let Some(subscription) = subscription else {
+        return Err(ReverseCancellationError::NotFound);
+    };
+    let subscription_status = subscription.get::<String, _>("status");
+    if subscription_status == "closed" {
+        return Err(ReverseCancellationError::Closed);
+    }
+    if subscription_status != "cancelled" {
+        let existing_reversal = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
+            "SELECT event.effective_date
+             FROM billing_subscription_cancellation_reversals reversal
+             JOIN billing_subscription_cancellation_events event
+               ON event.workspace_id=reversal.workspace_id
+              AND event.id=reversal.cancellation_event_id
+             WHERE reversal.workspace_id=$1 AND reversal.billing_subscription_id=$2
+             ORDER BY reversal.reversed_at DESC LIMIT 1",
+        )
+        .bind(workspace_id)
+        .bind(subscription.get::<Uuid, _>("id"))
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| ReverseCancellationError::Database)?;
+        if let Some(effective_date) = existing_reversal.flatten() {
+            return Ok((subscription, true, effective_date));
+        }
+        return Err(ReverseCancellationError::NotCancelled);
+    }
+    let effective_date = subscription
+        .get::<Option<chrono::NaiveDate>, _>("cancel_effective_date")
+        .ok_or(ReverseCancellationError::Database)?;
+    let commercial_today = sqlx::query_scalar::<_, chrono::NaiveDate>("SELECT CURRENT_DATE")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| ReverseCancellationError::Database)?;
+    if effective_date <= commercial_today {
+        return Err(ReverseCancellationError::Expired);
+    }
+    let cancellation_event = sqlx::query(
+        "SELECT id, status_before_cancellation FROM billing_subscription_cancellation_events
+         WHERE workspace_id=$1 AND billing_subscription_id=$2
+           AND requested_at=$3 AND requested_by_user_id=$4 AND reason=$5 AND effective_date=$6
+         ORDER BY requested_at DESC LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(subscription.get::<Uuid, _>("id"))
+    .bind(subscription.get::<chrono::DateTime<chrono::Utc>, _>("cancel_requested_at"))
+    .bind(subscription.get::<Uuid, _>("cancel_requested_by_user_id"))
+    .bind(subscription.get::<String, _>("cancellation_reason"))
+    .bind(effective_date)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| ReverseCancellationError::Database)?
+    .ok_or(ReverseCancellationError::CancellationEventMissing)?;
+    let cancellation_event_id = cancellation_event.get::<Uuid, _>("id");
+    let status_before_cancellation =
+        cancellation_event.get::<String, _>("status_before_cancellation");
+    let reversal_inserted = sqlx::query(
+        "INSERT INTO billing_subscription_cancellation_reversals
+         (workspace_id,id,billing_subscription_id,cancellation_event_id,reversed_by_user_id,reason,confirmation_source)
+         VALUES ($1,$2,$3,$4,$5,$6,'test_local_control_plane')
+         ON CONFLICT (workspace_id, cancellation_event_id) DO NOTHING
+         RETURNING id",
+    )
+    .bind(workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(subscription.get::<Uuid, _>("id"))
+    .bind(cancellation_event_id)
+    .bind(reversed_by_user_id)
+    .bind(reason)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| ReverseCancellationError::Database)?;
+    if reversal_inserted.is_none() {
+        return Ok((subscription, true, effective_date));
+    }
+    let updated = sqlx::query(
+        "UPDATE billing_subscriptions
+         SET status=$3, cancel_requested_at=NULL, cancel_requested_by_user_id=NULL,
+             cancellation_reason=NULL, cancel_effective_date=NULL, updated_at=now()
+         WHERE workspace_id=$1 AND id=$2
+         RETURNING *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available",
+    )
+    .bind(workspace_id)
+    .bind(subscription.get::<Uuid, _>("id"))
+    .bind(&status_before_cancellation)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| ReverseCancellationError::Database)?;
+    let Some(updated) = updated else {
+        return Err(ReverseCancellationError::Database);
+    };
+    Ok((updated, false, effective_date))
+}
+
+fn reverse_cancellation_error(error: ReverseCancellationError) -> Response {
+    match error {
+        ReverseCancellationError::NotFound => StatusCode::NOT_FOUND.into_response(),
+        ReverseCancellationError::Closed => invitation_error(
+            StatusCode::CONFLICT,
+            "subscription_closed",
+            "assinatura encerrada não admite reversão de cancelamento",
+        ),
+        ReverseCancellationError::NotCancelled => invitation_error(
+            StatusCode::CONFLICT,
+            "subscription_not_cancelled",
+            "não há cancelamento vigente para reverter",
+        ),
+        ReverseCancellationError::Expired => invitation_error(
+            StatusCode::CONFLICT,
+            "cancellation_reversal_expired",
+            "o cancelamento só pode ser revertido antes da data efetiva",
+        ),
+        ReverseCancellationError::CancellationEventMissing => invitation_error(
+            StatusCode::CONFLICT,
+            "cancellation_event_missing",
+            "este cancelamento anterior não possui estado auditado suficiente para reversão",
+        ),
+        ReverseCancellationError::Database => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+fn cancellation_reversal_json(
+    subscription: &sqlx::postgres::PgRow,
+    replay: bool,
+    effective_date: chrono::NaiveDate,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-billing-cancellation-reversal-v1",
+        "subscription": billing_subscription_json(subscription, replay),
+        "subscription_status": subscription.get::<String, _>("status"),
+        "reversed_cancel_effective_date": effective_date,
+        "confirmation_source": "test_local_control_plane",
+        "idempotent_replay": replay,
+    })
 }
 
 pub async fn cancel_billing_subscription(
@@ -2948,6 +3131,79 @@ pub async fn cancel_billing_subscription(
         .into_response()
 }
 
+pub async fn reverse_billing_subscription_cancellation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, auth.workspace_id, auth.user_id)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let owner = match sqlx::query_scalar::<_, bool>(
+        "SELECT owner_user_id = $2 FROM workspaces WHERE id = $1",
+    )
+    .bind(auth.workspace_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(owner)) => owner,
+        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if !owner {
+        return invitation_error(
+            StatusCode::FORBIDDEN,
+            "billing_owner_required",
+            "somente o dono do espaço pode reverter cancelamento",
+        );
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
+        .bind(auth.workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let result = reverse_cancellation_row(
+        &mut tx,
+        auth.workspace_id,
+        auth.user_id,
+        "user_reversal_requested_test_mode",
+        None,
+    )
+    .await;
+    let (subscription, replay, effective_date) = match result {
+        Ok(result) => result,
+        Err(error) => return reverse_cancellation_error(error),
+    };
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(cancellation_reversal_json(
+            &subscription,
+            replay,
+            effective_date,
+        )),
+    )
+        .into_response()
+}
+
 fn billing_adjustment_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
     serde_json::json!({
         "schema": "fio-billing-payment-adjustment-v1",
@@ -2975,12 +3231,28 @@ fn billing_portal_periods_json(rows: &[sqlx::postgres::PgRow]) -> Vec<serde_json
         .collect()
 }
 
+fn cancellation_event_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "fio-billing-cancellation-event-v1",
+        "requested_at": row.get::<chrono::DateTime<chrono::Utc>, _>("requested_at").to_rfc3339(),
+        "reason": row.get::<String, _>("reason"),
+        "effective_date": row.get::<chrono::NaiveDate, _>("effective_date"),
+        "status_before_cancellation": row.get::<String, _>("status_before_cancellation"),
+        "reversal": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("reversed_at").ok().flatten().map(|reversed_at| serde_json::json!({
+            "reversed_at": reversed_at.to_rfc3339(),
+            "reason": row.get::<String, _>("reversal_reason"),
+            "confirmation_source": row.get::<String, _>("confirmation_source"),
+        })),
+    })
+}
+
 fn billing_portal_json(
     session: &sqlx::postgres::PgRow,
     subscription: Option<&sqlx::postgres::PgRow>,
     periods: &[sqlx::postgres::PgRow],
     closure: Option<&sqlx::postgres::PgRow>,
     adjustments: &[sqlx::postgres::PgRow],
+    latest_cancellation: Option<&sqlx::postgres::PgRow>,
 ) -> serde_json::Value {
     serde_json::json!({
         "schema": "fio-test-billing-portal-v1",
@@ -2994,10 +3266,12 @@ fn billing_portal_json(
             "currency": row.get::<String, _>("currency"),
             "periodicity": row.get::<String, _>("periodicity"),
             "cancel_effective_date": row.get::<Option<chrono::NaiveDate>, _>("cancel_effective_date"),
+            "cancellation_reversal_available": row.try_get::<Option<bool>, _>("cancellation_reversal_available").ok().flatten().unwrap_or(false),
             "closure_effective_date": closure.map(|closure_row| closure_row.get::<chrono::NaiveDate, _>("effective_date")),
             "closure_reason": closure.map(|closure_row| closure_row.get::<String, _>("reason")),
         })),
         "payment_adjustments": adjustments.iter().map(billing_adjustment_json).collect::<Vec<_>>(),
+        "latest_cancellation": latest_cancellation.map(cancellation_event_json),
         "periods": billing_portal_periods_json(periods),
     })
 }
@@ -3044,7 +3318,8 @@ async fn billing_portal_snapshot(
             .ok()??;
     let billing_customer_id = session.get::<Uuid, _>("billing_customer_id");
     let subscription = sqlx::query(
-        "SELECT * FROM billing_subscriptions
+        "SELECT *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available
+         FROM billing_subscriptions
          WHERE workspace_id=$1 AND billing_customer_id=$2
          ORDER BY created_at DESC LIMIT 1",
     )
@@ -3095,12 +3370,32 @@ async fn billing_portal_snapshot(
     } else {
         Vec::new()
     };
+    let latest_cancellation = if let Some(subscription) = subscription.as_ref() {
+        sqlx::query(
+            "SELECT event.requested_at, event.reason, event.effective_date, event.status_before_cancellation,
+                    reversal.reversed_at, reversal.reason AS reversal_reason, reversal.confirmation_source
+             FROM billing_subscription_cancellation_events event
+             LEFT JOIN billing_subscription_cancellation_reversals reversal
+               ON reversal.workspace_id=event.workspace_id
+              AND reversal.cancellation_event_id=event.id
+             WHERE event.workspace_id=$1 AND event.billing_subscription_id=$2
+             ORDER BY event.requested_at DESC LIMIT 1",
+        )
+        .bind(workspace_id)
+        .bind(subscription.get::<Uuid, _>("id"))
+        .fetch_optional(&mut **tx)
+        .await
+        .ok()?
+    } else {
+        None
+    };
     Some(billing_portal_json(
         &session,
         subscription.as_ref(),
         &periods,
         closure.as_ref(),
         &adjustments,
+        latest_cancellation.as_ref(),
     ))
 }
 
@@ -3231,6 +3526,79 @@ pub async fn cancel_billing_test_portal(
     (
         StatusCode::OK,
         Json(billing_subscription_json(&subscription, replay)),
+    )
+        .into_response()
+}
+
+pub async fn reverse_billing_test_portal_cancellation(
+    State(state): State<AppState>,
+    Json(payload): Json<BillingPortalCancelRequest>,
+) -> Response {
+    let (workspace_id, portal_session_id) = match billing_portal_route(&state, &payload.token).await
+    {
+        Ok(route) => route,
+        Err(status) => return status.into_response(),
+    };
+    let mut tx = match state.db.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if set_context(&mut tx, workspace_id, Uuid::nil())
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('commercial-period'))")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let session = sqlx::query(
+        "SELECT billing_customer_id, revoked_at, created_by_user_id FROM billing_portal_sessions WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(portal_session_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let session = match session {
+        Ok(row) => row,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Some(session) = session else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if session
+        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("revoked_at")
+        .is_some()
+    {
+        return StatusCode::GONE.into_response();
+    }
+    let result = reverse_cancellation_row(
+        &mut tx,
+        workspace_id,
+        session.get::<Uuid, _>("created_by_user_id"),
+        "portal_user_reversal_requested_test_mode",
+        Some(session.get::<Uuid, _>("billing_customer_id")),
+    )
+    .await;
+    let (subscription, replay, effective_date) = match result {
+        Ok(result) => result,
+        Err(error) => return reverse_cancellation_error(error),
+    };
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(cancellation_reversal_json(
+            &subscription,
+            replay,
+            effective_date,
+        )),
     )
         .into_response()
 }
@@ -3621,7 +3989,8 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let billing_subscription = match sqlx::query(
-        "SELECT * FROM billing_subscriptions WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 1",
+        "SELECT *, (cancel_effective_date > CURRENT_DATE) AS cancellation_reversal_available
+         FROM billing_subscriptions WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 1",
     )
     .bind(auth.workspace_id)
     .fetch_optional(&mut *tx)
@@ -3663,6 +4032,28 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
         }
     } else {
         Vec::new()
+    };
+    let latest_cancellation = if let Some(subscription) = billing_subscription.as_ref() {
+        match sqlx::query(
+            "SELECT event.requested_at, event.reason, event.effective_date, event.status_before_cancellation,
+                    reversal.reversed_at, reversal.reason AS reversal_reason, reversal.confirmation_source
+             FROM billing_subscription_cancellation_events event
+             LEFT JOIN billing_subscription_cancellation_reversals reversal
+               ON reversal.workspace_id=event.workspace_id
+              AND reversal.cancellation_event_id=event.id
+             WHERE event.workspace_id=$1 AND event.billing_subscription_id=$2
+             ORDER BY event.requested_at DESC LIMIT 1",
+        )
+        .bind(auth.workspace_id)
+        .bind(subscription.get::<Uuid, _>("id"))
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    } else {
+        None
     };
     let latest_plan_change = match sqlx::query(
         "SELECT * FROM billing_subscription_plan_changes
@@ -3710,6 +4101,7 @@ pub async fn account_plan(State(state): State<AppState>, headers: HeaderMap) -> 
             "billing_subscription": billing_subscription_body,
             "payment_adjustments": billing_adjustments.iter().map(billing_adjustment_json).collect::<Vec<_>>(),
             "latest_plan_change": latest_plan_change.as_ref().map(|row| billing_plan_change_json(row, false)),
+            "latest_cancellation": latest_cancellation.as_ref().map(cancellation_event_json),
             "latest_checkout": latest_checkout.as_ref().map(|row| checkout_session_json(row, false)),
             "support": {
                 "read_access_after_cancel": true,

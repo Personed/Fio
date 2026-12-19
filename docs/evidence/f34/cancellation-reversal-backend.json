@@ -1,0 +1,49 @@
+{
+  "schema": "f34-cancellation-reversal-backend-evidence-v1",
+  "command": "./scripts/test_plan_catalog.sh",
+  "result": "passed",
+  "database": "PostgreSQL real local com migração 0052 aplicada do zero e RLS/contexto de workspace",
+  "lifecycle": {
+    "portal_reversal_restored_status": "active",
+    "portal_reversal_idempotent_replay": true,
+    "portal_recancel_event_counts_events_pipe_reversals": "2|1",
+    "account_reversal_restored_status": "active",
+    "account_reversal_concurrent_replays": [
+      false,
+      true
+    ],
+    "account_reversal_repeat_replay": true,
+    "account_recancel_event_counts_events_pipe_reversals": "2|1",
+    "latest_reversal_visible_in_portal_confirmation_source": "test_local_control_plane",
+    "latest_reversal_visible_in_account_confirmation_source": "test_local_control_plane"
+  },
+  "commercial_effects": {
+    "scheduled_plan_change_not_restored_after_reversal": "cancelled",
+    "past_due_cancellation_reversal_restored_status": "past_due",
+    "past_due_reversal_recovery_after_contiguous_renewal": "active",
+    "reversal_after_effective_date_error": "cancellation_reversal_expired",
+    "subscription_state_after_expired_reversal_attempt": "cancelled",
+    "closed_reversal_error": "subscription_closed"
+  },
+  "enforcement_asserted_by_script": [
+    "cancelamento exige evento imutável correspondente; reativação SQL sem reversão é rejeitada pelo trigger",
+    "eventos e reversões são imutáveis e isolados por workspace/RLS",
+    "disputa simultânea produz uma única reversão efetiva e uma reconciliação idempotente",
+    "repetição da reversão reconcilia sem nova trilha nem efeito duplicado",
+    "reversão limpa somente a projeção vigente, sem apagar a trilha nem alterar períodos/custos/contratos",
+    "mudança de plano cancelada não é restaurada silenciosamente"
+  ],
+  "browser_evidence": "docs/evidence/f34/cancellation-reversal-browser.json",
+  "scope_limits": [
+    "confirmação do piloto é test_local_control_plane; provedor externo real e seu esquema de confirmação continuam pendentes",
+    "cancelamentos anteriores à migração não recebem reversão retroativa porque o estado anterior não era preservado",
+    "retirada dedicada de prévias, retenção automatizada, exclusão e reativação com novo consentimento continuam fora desta fatia",
+    "a data efetiva expirada foi forçada apenas no banco sintético; um relógio de teste formal ainda é lacuna de F34"
+  ],
+  "schema_verification": {
+    "reversal_event_fk": "(workspace_id,cancellation_event_id,billing_subscription_id) references cancellation events (workspace_id,id,billing_subscription_id)",
+    "one_reversal_per_cancellation_event": "unique (workspace_id,cancellation_event_id)",
+    "projection_check": "campos de cancelamento só completos em cancelled/closed; reversão deixa todos nulos em active/past_due"
+  },
+  "source_result": "/tmp/fio-plan-catalog-result.json produzido pelo comando; este arquivo consolida os campos pertinentes sem dados sensíveis"
+}

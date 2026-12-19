@@ -1,0 +1,28 @@
+{
+  "schema": "f34-cancellation-reversal-browser-v1",
+  "browser": "chromium-real",
+  "account": {
+    "cancelled_copy_visible": true,
+    "reversal_copy_visible": true,
+    "cancel_available_after_reversal": true,
+    "audit_history_persists_after_reload": true,
+    "mobile_no_horizontal_overflow": true
+  },
+  "portal": {
+    "account_reversal_history_visible": true,
+    "cancelled_copy_visible": true,
+    "reversal_copy_visible": true,
+    "cancel_available_after_reversal": true,
+    "mobile_no_horizontal_overflow": true
+  },
+  "screenshots": {
+    "account_cancelled_desktop": "docs/evidence/f34/cancellation-reversal-account-cancelled-desktop.png",
+    "account_reversed_desktop": "docs/evidence/f34/cancellation-reversal-account-reversed-desktop.png",
+    "account_mobile": "docs/evidence/f34/cancellation-reversal-account-mobile.png",
+    "portal_cancelled_desktop": "docs/evidence/f34/cancellation-reversal-portal-cancelled-desktop.png",
+    "portal_mobile": "docs/evidence/f34/cancellation-reversal-portal-mobile.png"
+  },
+  "console_errors": [],
+  "console_clean": true,
+  "result": "passed"
+}

@@ -1,6 +1,6 @@
 use crate::queue::{
-    OutboxInput, claim_jobs, claim_outbox, complete_job, fail_job, fail_outbox, load_job_payload,
-    load_outbox_payload, mark_outbox_sent, mark_outbox_uncertain,
+    OutboxInput, claim_jobs_for_kinds, claim_outbox, complete_job, fail_job, fail_outbox,
+    load_job_payload, load_outbox_payload, mark_outbox_sent, mark_outbox_uncertain,
 };
 use serde_json::Value as JsonValue;
 use sqlx::PgPool;
@@ -51,6 +51,7 @@ pub struct SchedulerConfig {
     pub batch_size: i64,
     pub lease_seconds: i64,
     pub poll_interval: Duration,
+    pub kinds: Vec<String>,
 }
 
 impl SchedulerConfig {
@@ -60,6 +61,7 @@ impl SchedulerConfig {
             batch_size: 4,
             lease_seconds: 30,
             poll_interval: Duration::from_millis(20),
+            kinds: vec![],
         }
     }
 }
@@ -89,17 +91,19 @@ where
     let task = tokio::spawn(async move {
         while !worker_cancel.load(Ordering::SeqCst) {
             let now = now_unix();
-            let claims = match claim_jobs(
+            let claims = match claim_jobs_for_kinds(
                 &pool,
                 &config.worker_id,
                 config.batch_size,
                 now,
                 config.lease_seconds,
+                &config.kinds,
             )
             .await
             {
                 Ok(claims) => claims,
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(%error, worker = %config.worker_id, "falha ao reivindicar trabalhos");
                     tokio::time::sleep(config.poll_interval).await;
                     continue;
                 }

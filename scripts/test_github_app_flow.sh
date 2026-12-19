@@ -81,6 +81,16 @@ json_eval() {
   python3 -c 'import json,sys; data=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1" < /tmp/fio-github-body
 }
 
+post_webhook() {
+  local delivery="$1" event="$2" payload="$3"
+  curl -sS -o /dev/null -w '%{http_code}' -X POST \
+    -H 'content-type: application/json' \
+    -H "x-github-delivery: $delivery" \
+    -H "x-github-event: $event" \
+    --data "$payload" \
+    "$base/v1/webhooks/github" | grep -q '^202$'
+}
+
 login() {
   local code="$1"
   curl -sS -D /tmp/fio-github-headers -o /dev/null "$base/v1/auth/github/start?return_to=/painel"
@@ -148,8 +158,11 @@ expect_status 200 -X POST \
 
 curl -sS -o /dev/null -w '%{http_code}' -X POST \
   -H 'content-type: application/json' \
+  -H 'x-github-delivery: delivery-rename-1' \
+  -H 'x-github-event: repository' \
   --data '{"action":"renamed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado","default_branch":"main"}}' \
-  "$base/v1/webhooks/github" | grep -q '^204$'
+  "$base/v1/webhooks/github" | grep -q '^202$'
+sleep 1
 expect_status 200 \
   -H "Cookie: $owner_cookies" \
   "$base/v1/integrations/github/installations/$installation_id/repositories"
@@ -158,8 +171,11 @@ expect_status 200 \
 
 curl -sS -o /dev/null -w '%{http_code}' -X POST \
   -H 'content-type: application/json' \
+  -H 'x-github-delivery: delivery-remove-1' \
+  -H 'x-github-event: installation_repositories' \
   --data '{"action":"removed","installation":{"id":987001},"repositories_removed":[{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"}]}' \
-  "$base/v1/webhooks/github" | grep -q '^204$'
+  "$base/v1/webhooks/github" | grep -q '^202$'
+sleep 1
 expect_status 200 \
   -H "Cookie: $owner_cookies" \
   "$base/v1/integrations/github/installations/$installation_id/repositories"
@@ -184,8 +200,11 @@ SQL
 
 curl -sS -o /dev/null -w '%{http_code}' -X POST \
   -H 'content-type: application/json' \
+  -H 'x-github-delivery: delivery-suspend-1' \
+  -H 'x-github-event: installation' \
   --data '{"action":"suspend","installation":{"id":987001}}' \
-  "$base/v1/webhooks/github" | grep -q '^204$'
+  "$base/v1/webhooks/github" | grep -q '^202$'
+sleep 1
 goal_state=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
   -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT state FROM goals WHERE id = '99999999-9999-9999-9999-999999999999'" \
   | tail -1 | tr -d '[:space:]')
@@ -197,17 +216,103 @@ expect_status 409 -X POST \
 
 curl -sS -o /dev/null -w '%{http_code}' -X POST \
   -H 'content-type: application/json' \
+  -H 'x-github-delivery: delivery-unsuspend-1' \
+  -H 'x-github-event: installation' \
   --data '{"action":"unsuspend","installation":{"id":987001}}' \
-  "$base/v1/webhooks/github" | grep -q '^204$'
+  "$base/v1/webhooks/github" | grep -q '^202$'
+sleep 1
 expect_status 200 -X POST \
   -H "Cookie: $owner_cookies" \
   -H "x-fio-csrf: $owner_csrf" \
   "$base/v1/integrations/github/installations/$installation_id/sync"
 
+
+for attempt in 1 2 3; do
+  expect_status 200 -X POST \
+    -H "Cookie: $owner_cookies" \
+    -H "x-fio-csrf: $owner_csrf" \
+    "$base/v1/integrations/github/installations/$installation_id/sync"
+done
+expect_status 429 -X POST \
+  -H "Cookie: $owner_cookies" \
+  -H "x-fio-csrf: $owner_csrf" \
+  "$base/v1/integrations/github/installations/$installation_id/sync"
+cursor_state=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT calls_in_window || ':' || (backoff_until_unix > 0) || ':' || cursor FROM integration_cursors WHERE installation_id = '$installation_id' AND resource = 'repositories'" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$cursor_state" == 5:t*repositories:v1 ]]
+
+# Webhook durável: duplicata não cria novo evento/trabalho e eventos invertidos marcam a versão antiga como obsoleta.
 curl -sS -o /dev/null -w '%{http_code}' -X POST \
   -H 'content-type: application/json' \
+  -H 'x-github-delivery: delivery-rename-1' \
+  -H 'x-github-event: repository' \
+  --data '{"action":"renamed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado","default_branch":"main"}}' \
+  "$base/v1/webhooks/github" | grep -q '^202$'
+sleep 1
+rename_count=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM github_events WHERE delivery_id = 'delivery-rename-1'" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$rename_count" == "1" ]]
+
+curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  -H 'x-github-delivery: delivery-pr-new' \
+  -H 'x-github-event: pull_request' \
+  --data '{"action":"synchronize","number":7,"installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"pull_request":{"state":"open","updated_at":"2026-01-02T00:00:00Z","head":{"sha":"novo-sha"},"base":{"sha":"base-sha","ref":"main"}}}' \
+  "$base/v1/webhooks/github" | grep -q '^202$'
+curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  -H 'x-github-delivery: delivery-pr-old' \
+  -H 'x-github-event: pull_request' \
+  --data '{"action":"synchronize","number":7,"installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"pull_request":{"state":"open","updated_at":"2026-01-01T00:00:00Z","head":{"sha":"sha-antigo"},"base":{"sha":"base-sha","ref":"main"}}}' \
+  "$base/v1/webhooks/github" | grep -q '^202$'
+sleep 1
+obsolete_states=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT delivery_id || ':' || obsolete FROM github_events WHERE delivery_id IN ('delivery-pr-new','delivery-pr-old') ORDER BY delivery_id" \
+  | tr '\n' ' ')
+[[ "$obsolete_states" == *"delivery-pr-new:f"* ]]
+[[ "$obsolete_states" == *"delivery-pr-old:t"* ]]
+sha_count=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM github_events WHERE delivery_id = 'delivery-pr-new' AND sha = 'novo-sha'" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$sha_count" == "1" ]]
+
+post_webhook delivery-push-1 push '{"ref":"refs/heads/main","before":"antes","after":"depois","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"head_commit":{"timestamp":"2026-01-02T00:00:00Z"}}'
+post_webhook delivery-check-1 check_run '{"action":"completed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"check_run":{"name":"testes","status":"completed","conclusion":"success","head_sha":"depois","updated_at":"2026-01-02T00:01:00Z"}}'
+post_webhook delivery-issue-1 issues '{"action":"reopened","number":9,"installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"issue":{"number":9},"issues":{"updated_at":"2026-01-02T00:02:00Z"}}'
+post_webhook delivery-review-1 pull_request_review '{"action":"submitted","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"review":{"state":"approved"},"pull_request_review":{"updated_at":"2026-01-02T00:03:00Z"}}'
+post_webhook delivery-deploy-1 deployment_status '{"action":"created","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"deployment":{"sha":"depois","environment":"homologacao"},"deployment_status":{"state":"success","updated_at":"2026-01-02T00:04:00Z"}}'
+sleep 1
+normalized_count=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM github_events WHERE delivery_id IN ('delivery-push-1','delivery-check-1','delivery-issue-1','delivery-review-1','delivery-deploy-1')" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$normalized_count" == "5" ]]
+check_sha=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM github_events WHERE delivery_id = 'delivery-check-1' AND sha = 'depois'" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$check_sha" == "1" ]]
+duplicate_inbox=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM inbox_events WHERE source_delivery_id = 'delivery-rename-1'" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$duplicate_inbox" == "1" ]]
+duplicate_jobs=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM jobs WHERE dedupe_key = 'github:delivery-rename-1'" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$duplicate_jobs" == "1" ]]
+
+expect_status 400 -X POST \
+  -H 'content-type: application/json' \
+  --data '{"action":"suspend","installation":{"id":987001}}' \
+  "$base/v1/webhooks/github"
+
+curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  -H 'x-github-delivery: delivery-delete-1' \
+  -H 'x-github-event: installation' \
   --data '{"action":"deleted","installation":{"id":987001}}' \
-  "$base/v1/webhooks/github" | grep -q '^204$'
+  "$base/v1/webhooks/github" | grep -q '^202$'
+sleep 1
 expect_status 409 -X POST \
   -H "Cookie: $owner_cookies" \
   -H "x-fio-csrf: $owner_csrf" \

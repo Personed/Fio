@@ -9,6 +9,7 @@ rust-version.workspace = true
 fio-adapters = { path = "../adapters" }
 fio-app = { path = "../app" }
 axum.workspace = true
+chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
 jsonwebtoken.workspace = true

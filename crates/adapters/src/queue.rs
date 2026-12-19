@@ -97,14 +97,15 @@ pub async fn enqueue_event_with_job(
         let job_id = row.get::<Uuid, _>("id");
         sqlx::query(
             "INSERT INTO job_queue_index
-             (workspace_id, id, state, priority, run_at_unix, max_attempts)
-             VALUES ($1, $2, 'pending', $3, $4, $5)",
+             (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+             VALUES ($1, $2, $6, 'pending', $3, $4, $5)",
         )
         .bind(input.workspace_id)
         .bind(job_id)
         .bind(input.priority)
         .bind(input.run_at_unix)
         .bind(input.max_attempts)
+        .bind(input.job_kind)
         .execute(&mut *tx)
         .await?;
         job_id
@@ -172,6 +173,80 @@ pub async fn claim_jobs(
     )
     .bind(now_unix)
     .bind(batch_size)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut claims = Vec::new();
+    for row in rows {
+        let workspace_id = row.get::<Uuid, _>("workspace_id");
+        let job_id = row.get::<Uuid, _>("id");
+        let generation = sqlx::query_scalar::<_, i32>(
+            "UPDATE job_queue_index
+             SET state = 'running', lease_owner = $3,
+                 lease_generation = lease_generation + 1,
+                 lease_expires_at_unix = $4,
+                 attempts = attempts + 1,
+                 updated_at = now()
+             WHERE workspace_id = $1 AND id = $2
+             RETURNING lease_generation",
+        )
+        .bind(workspace_id)
+        .bind(job_id)
+        .bind(worker)
+        .bind(now_unix + lease_seconds)
+        .fetch_one(&mut *tx)
+        .await?;
+        claims.push(JobClaim {
+            workspace_id,
+            job_id,
+            lease_generation: generation,
+        });
+    }
+    tx.commit().await?;
+    Ok(claims)
+}
+
+pub async fn claim_jobs_for_kinds(
+    pool: &PgPool,
+    worker: &str,
+    batch_size: i64,
+    now_unix: i64,
+    lease_seconds: i64,
+    kinds: &[String],
+) -> Result<Vec<JobClaim>, sqlx::Error> {
+    if kinds.is_empty() {
+        return claim_jobs(pool, worker, batch_size, now_unix, lease_seconds).await;
+    }
+    let mut tx = pool.begin().await?;
+    let rows = sqlx::query(
+        "WITH eligible AS (
+           SELECT queue.workspace_id, queue.id,
+                  row_number() OVER (
+                    PARTITION BY queue.workspace_id
+                    ORDER BY queue.priority - least(($1 - queue.run_at_unix) / 60, 20), queue.run_at_unix
+                  ) AS workspace_rank
+           FROM job_queue_index queue
+           WHERE ((queue.state = 'pending' AND queue.run_at_unix <= $1)
+              OR (queue.state = 'running' AND queue.lease_expires_at_unix < $1))
+             AND queue.kind = ANY($3)
+         )
+         SELECT queue.workspace_id, queue.id
+         FROM job_queue_index queue
+         JOIN eligible ON eligible.workspace_id = queue.workspace_id
+                      AND eligible.id = queue.id
+         WHERE eligible.workspace_rank <= 2
+         ORDER BY
+           (SELECT count(*) FROM job_queue_index running
+             WHERE running.workspace_id = queue.workspace_id
+               AND running.state = 'running'),
+           queue.priority - least(($1 - queue.run_at_unix) / 60, 20),
+           queue.run_at_unix
+         LIMIT $2
+         FOR UPDATE OF queue SKIP LOCKED",
+    )
+    .bind(now_unix)
+    .bind(batch_size)
+    .bind(kinds)
     .fetch_all(&mut *tx)
     .await?;
 

@@ -1,0 +1,10 @@
+ routine_key | schedule_kind |  event_key   | local_time | next_run_at | current_job_id | version 
+-------------+---------------+--------------+------------+-------------+----------------+---------
+ evento-ui3  | event         | goal_changed |            |             |                |       1
+(1 row)
+
+ pending_jobs 
+--------------
+            0
+(1 row)
+

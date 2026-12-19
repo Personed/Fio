@@ -1,0 +1,1 @@
+Console final do reteste: sem errors/exceptions. Somente logs de desenvolvimento do Vite/React DevTools e reconexão ao reiniciar o servidor local.

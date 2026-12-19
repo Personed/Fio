@@ -267,25 +267,24 @@ async fn record_goal_signal(
     if updated.rows_affected() == 0 {
         return Err(sqlx::Error::RowNotFound);
     }
-    sqlx::query(
-        "INSERT INTO goal_history (workspace_id, id, goal_id, revision, from_state, to_state, actor_user_id, reason, payload)
-         VALUES ($1, $2, $3, $4, 'waiting_event', $5, NULL, $6, $7)",
+    crate::goals::insert_goal_history(
+        tx,
+        workspace_id,
+        goal.goal_id,
+        goal.revision,
+        Some("waiting_event"),
+        target_state,
+        None,
+        reason,
+        serde_json::json!({
+            "signal_type": signal_type,
+            "signal_key": signal_key,
+            "result": result,
+            "proof": proof,
+            "observed_at_unix": now_unix(),
+            "model_invocations": 0,
+        }),
     )
-    .bind(workspace_id)
-    .bind(Uuid::new_v4())
-    .bind(goal.goal_id)
-    .bind(goal.revision)
-    .bind(target_state)
-    .bind(reason)
-    .bind(serde_json::json!({
-        "signal_type": signal_type,
-        "signal_key": signal_key,
-        "result": result,
-        "proof": proof,
-        "observed_at_unix": now_unix(),
-        "model_invocations": 0,
-    }))
-    .execute(&mut **tx)
     .await?;
     crate::goal_dependencies::apply_dependency_signal_tx(
         tx,

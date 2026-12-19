@@ -19,3 +19,8 @@ A área **Decisões** mostra escolhas operacionais pendentes com alternativas, r
 ## Limitação desta fatia
 
 Ainda não há despacho real por provedor/WhatsApp/email, liquidação do envio, janela/consentimento de canal, verificação de preferência de silêncio nem transporte binário de mídia; as referências de mídia são metadados com digest. A autorização aprovada permanece como intenção pendente na outbox até existir o adaptador de envio. Regra delimitada continua disponível em decisões `send` terminais porque é uma ação separada e não reaplica a autorização; ela apenas influencia memória dentro do escopo. Esses pontos continuam na issue F19.
+
+
+## Rotinas e priorização determinística
+
+A área **Decisões** também mostra preferências de silêncio, rotinas locais/por evento e notificações internas determinísticas; **Projetos** mostra a ordem de trabalho elegível. Esses avisos não são envio ao cliente e não chamam modelo. Rotina pausada cancela o job pendente; retomada usa nova versão. Rotinas por evento ficam sem job em repouso e disparam quando alteração de objetivo, espera, decisão solicitada ou dependência liberada é persistida. Repetição por queda não duplica notificação porque a deduplicação é por causa e revisão. A fila global limita elegíveis por espaço no lote e alterna pelo último atendimento para evitar monopólio seriado de uma conta. Catálogo completo de eventos, admission control do executor e envio externo continuam fora desta fatia.

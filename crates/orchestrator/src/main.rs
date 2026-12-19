@@ -31,6 +31,7 @@ struct WorkerConfig {
     usage_unit: String,
     input_price: u64,
     output_price: u64,
+    executor_slots: i32,
     kernel: PathBuf,
     rootfs: PathBuf,
     package: PathBuf,
@@ -70,6 +71,11 @@ impl WorkerConfig {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(300_000_000),
+            executor_slots: std::env::var("FIO_EXECUTOR_MAX_CONCURRENT_MICROVMS")
+                .ok()
+                .and_then(|value| value.parse::<i32>().ok())
+                .unwrap_or(2)
+                .clamp(1, 16),
             kernel: PathBuf::from(
                 std::env::var("FIO_FC_KERNEL")
                     .unwrap_or_else(|_| "ops/firecracker/vmlinux-6.18.65".into()),
@@ -102,6 +108,83 @@ impl WorkerConfig {
             },
         }
     }
+}
+
+const EXECUTOR_ADVISORY_NAMESPACE: i32 = 840_215;
+
+struct ExecutorAdmission {
+    connection: Option<sqlx::pool::PoolConnection<Postgres>>,
+    slot: i32,
+}
+
+impl ExecutorAdmission {
+    async fn try_acquire(pool: &PgPool, slots: i32) -> Result<Option<Self>, sqlx::Error> {
+        let mut connection = pool.acquire().await?;
+        for slot in 0..slots {
+            let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1, $2)")
+                .bind(EXECUTOR_ADVISORY_NAMESPACE)
+                .bind(slot)
+                .fetch_one(&mut *connection)
+                .await?;
+            if acquired {
+                connection.close_on_drop();
+                return Ok(Some(Self {
+                    connection: Some(connection),
+                    slot,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn release(mut self) {
+        if let Some(mut connection) = self.connection.take() {
+            let _ = sqlx::query("SELECT pg_advisory_unlock($1, $2)")
+                .bind(EXECUTOR_ADVISORY_NAMESPACE)
+                .bind(self.slot)
+                .execute(&mut *connection)
+                .await;
+        }
+    }
+}
+
+async fn requeue_claim_for_capacity(
+    pool: &PgPool,
+    worker_id: &str,
+    claim: &JobClaim,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    set_workspace_context(&mut tx, claim.workspace_id).await?;
+    let requeued = sqlx::query(
+        "UPDATE job_queue_index
+         SET state = 'pending', lease_owner = NULL, lease_expires_at_unix = NULL,
+             run_at_unix = $5, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND state = 'running'
+           AND lease_owner = $3 AND lease_generation = $4",
+    )
+    .bind(claim.workspace_id)
+    .bind(claim.job_id)
+    .bind(worker_id)
+    .bind(claim.lease_generation)
+    .bind(unix_seconds() + 1)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if requeued != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
+         VALUES ($1,$2,$3,'running','pending','capacidade de microVM temporariamente ocupada')",
+    )
+    .bind(claim.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(claim.job_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 fn unix_seconds() -> i64 {
@@ -650,6 +733,7 @@ async fn run_model_work(
                 "truncated" => DeterministicBehavior::Truncated,
                 "wrong_model" => DeterministicBehavior::WrongModel,
                 "unavailable" => DeterministicBehavior::Unavailable,
+                "delayed" => DeterministicBehavior::Delayed(Duration::from_secs(2)),
                 other => return Err(format!("comportamento de teste desconhecido: {other}")),
             };
             let adapter = DeterministicAdapter { behavior };
@@ -1079,9 +1163,34 @@ async fn process_claim(
             "reason": reason,
         }));
     }
+    let preflight = orchestrator.preflight().map_err(|error| error.to_string());
+    if let Err(error) = preflight {
+        finish_failure(pool, &config.worker_id, claim, "executor_unavailable", true)
+            .await
+            .map_err(|finish_error| finish_error.to_string())?;
+        return Ok(
+            serde_json::json!({"processed": true, "outcome": "failed_before_effect", "error_kind": "executor_unavailable", "detail": error}),
+        );
+    }
+
+    let Some(admission) = ExecutorAdmission::try_acquire(pool, config.executor_slots)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        let requeued = requeue_claim_for_capacity(pool, &config.worker_id, claim)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({
+            "processed": true,
+            "outcome": if requeued { "executor_capacity_wait" } else { "stale_result_discarded" },
+            "capacity_slots": config.executor_slots,
+        }));
+    };
+
     let start = match load_and_mark_running(pool, claim, &payload).await {
         Ok(Ok(start)) => start,
         Ok(Err(reason)) => {
+            admission.release().await;
             let before_effect = !reason.contains("running");
             let kind = if before_effect {
                 "authorization_expired"
@@ -1097,20 +1206,14 @@ async fn process_claim(
                 "reason": reason,
             }));
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => {
+            admission.release().await;
+            return Err(error.to_string());
+        }
     };
 
-    let preflight = orchestrator.preflight().map_err(|error| error.to_string());
-    if let Err(error) = preflight {
-        finish_failure(pool, &config.worker_id, claim, "executor_unavailable", true)
-            .await
-            .map_err(|finish_error| finish_error.to_string())?;
-        return Ok(
-            serde_json::json!({"processed": true, "outcome": "failed_before_effect", "error_kind": "executor_unavailable", "detail": error}),
-        );
-    }
-
     let run = run_model_work(config, orchestrator, claim.workspace_id, start, price_book).await;
+    admission.release().await;
     match run {
         Ok(output) => {
             let receipt = parse_success(&output)?;

@@ -1504,6 +1504,14 @@ pub async fn activate_goal_plan(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext('goal-plan-simultaneous'), hashtext($1))")
+        .bind(auth.workspace_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let first_step = sqlx::query(
         "SELECT id, seq, step_key, action FROM goal_plan_steps
          WHERE workspace_id = $1 AND plan_id = $2 AND status = 'pending'
@@ -1542,6 +1550,33 @@ pub async fn activate_goal_plan(
             );
         }
         Ok(None) => {}
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let simultaneous_limit = match sqlx::query_scalar::<_, i32>(
+        "SELECT simultaneous_limit FROM workspace_notification_preferences WHERE workspace_id = $1",
+    )
+    .bind(auth.workspace_id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(value) => value.unwrap_or(2),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let active_plans = sqlx::query_scalar::<_, i64>(
+        "SELECT count(DISTINCT goal_id) FROM goal_plans WHERE workspace_id = $1 AND status = 'active'",
+    )
+    .bind(auth.workspace_id)
+    .fetch_one(&mut *tx)
+    .await;
+    match active_plans {
+        Ok(count) if count >= simultaneous_limit as i64 => {
+            return error(
+                StatusCode::CONFLICT,
+                "simultaneous_limit_reached",
+                "o limite simultâneo do espaço já está ocupado; aguarde ou ajuste as preferências",
+            );
+        }
+        Ok(_) => {}
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
     let current_goal = sqlx::query(

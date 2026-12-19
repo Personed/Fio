@@ -1,0 +1,1 @@
+{"result": {"type": "object", "value": {"found": true, "text": "<img src=x onerror=\"window.__fio_rotina_xss=1\">XSS sintético · project_summary\n<script>window.__fio_rotina_xss=1</script><button>invadir</button> corpo sintético\ncausa xss-ui-event · revisão v1 · inferências 0", "xss": null, "imgX": 0, "injectedButton": 0, "scripts": 0}}}

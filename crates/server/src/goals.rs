@@ -328,14 +328,14 @@ pub async fn create_goal(
         Ok(links) => links,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    if insert_history(
+    if insert_goal_history(
         &mut tx,
         auth.workspace_id,
         goal_id,
         1,
         None,
         initial_state,
-        auth.user_id,
+        Some(auth.user_id),
         "objetivo criado",
         serde_json::json!({"idempotency_key": idempotency_key}),
     )
@@ -697,14 +697,14 @@ pub async fn patch_goal(
         Ok(count) => count,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    if insert_history(
+    if insert_goal_history(
         &mut tx,
         auth.workspace_id,
         goal_id,
         new_revision,
         Some(&current.state),
         &current.state,
-        auth.user_id,
+        Some(auth.user_id),
         "objetivo editado",
         serde_json::json!({
             "version": new_version,
@@ -888,14 +888,14 @@ async fn transition_goal(
         return (StatusCode::CONFLICT, "versão alterada por outra aba").into_response();
     }
     let reason = request.reason.clone().unwrap_or_else(|| transition.into());
-    if insert_history(
+    if insert_goal_history(
         &mut tx,
         auth.workspace_id,
         goal_id,
         current.revision,
         Some(&current.state),
         target,
-        auth.user_id,
+        Some(auth.user_id),
         &reason,
         serde_json::json!({"transition": transition}),
     )
@@ -1570,23 +1570,24 @@ async fn insert_revision_details(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_history(
+pub(crate) async fn insert_goal_history(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace_id: Uuid,
     goal_id: Uuid,
     revision: i32,
     from_state: Option<&str>,
     to_state: &str,
-    actor_user_id: Uuid,
+    actor_user_id: Option<Uuid>,
     reason: &str,
     payload: serde_json::Value,
 ) -> Result<(), sqlx::Error> {
+    let history_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO goal_history (workspace_id, id, goal_id, revision, from_state, to_state, actor_user_id, reason, payload)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(workspace_id)
-    .bind(Uuid::new_v4())
+    .bind(history_id)
     .bind(goal_id)
     .bind(revision)
     .bind(from_state)
@@ -1596,6 +1597,32 @@ async fn insert_history(
     .bind(payload)
     .execute(&mut **tx)
     .await?;
+    let event_payload = serde_json::json!({
+        "goal_id": goal_id,
+        "history_id": history_id,
+        "revision": revision,
+        "from_state": from_state,
+        "to_state": to_state,
+        "reason": reason,
+    });
+    crate::agent_routines::enqueue_agent_event_routines_tx(
+        tx,
+        workspace_id,
+        "goal_changed",
+        &format!("goal-history:{history_id}"),
+        event_payload.clone(),
+    )
+    .await?;
+    if matches!(to_state, "waiting_event" | "waiting_decision") {
+        crate::agent_routines::enqueue_agent_event_routines_tx(
+            tx,
+            workspace_id,
+            "goal_waiting",
+            &format!("goal-waiting:{history_id}"),
+            event_payload,
+        )
+        .await?;
+    }
     Ok(())
 }
 

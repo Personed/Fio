@@ -33,7 +33,7 @@ FIO_BIND="$bind" \
 FIO_AUTH_TEST_MODE=true \
 target/debug/fio-server >/tmp/fio-model-kvm-flow.log 2>&1 &
 server_pid=$!
-cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; sudo rm -rf ops/jailer-model-ledger 2>/dev/null || true; }
+cleanup() { kill "$server_pid" >/dev/null 2>&1 || true; sudo rm -rf ops/jailer-model-ledger ops/jailer-admission-a ops/jailer-admission-b 2>/dev/null || true; }
 trap cleanup EXIT
 for attempt in $(seq 1 100); do
   curl -fsS "$base/health/ready" >/dev/null 2>&1 && break
@@ -248,6 +248,55 @@ usage_after_no_kvm=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amo
 [[ "$reservation6" == "released" ]]
 [[ "$usage_after_no_kvm" == "2:2" ]]
 
+# Capacidade do executor: duas invocações concorrentes disputam uma única vaga.
+# Uma entra na microVM lenta determinística; a outra volta para a fila antes do efeito,
+# sem custo, e só então é processada quando a vaga é liberada.
+create_invocation "$goal_id" kvm-inferencia-capacidade-a > /tmp/fio-model-kvm-cap-a.json
+cap_a=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-cap-a.json"))["id"])')
+create_invocation "$goal_id" kvm-inferencia-capacidade-b > /tmp/fio-model-kvm-cap-b.json
+cap_b=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-kvm-cap-b.json"))["id"])')
+usage_before_capacity=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+[[ "$usage_before_capacity" == "2:2" ]]
+run_capacity_worker() {
+  local output="$1" workdir="$2"
+  sudo rm -rf "$workdir" 2>/dev/null || rm -rf "$workdir"
+  sudo env     DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_model_kvm_test     FIO_CONTROL_SECRET=segredo-de-controle-sintetico-com-32bytes     FIO_FC_WORKDIR="$workdir"     FIO_EXECUTOR_MAX_CONCURRENT_MICROVMS=1     FIO_TEST_MODEL_BEHAVIOR=delayed     FIO_ORCHESTRATOR_ID="admission-$(basename "$workdir")"     RUST_LOG=warn     target/debug/fio-orchestrator --once >"$output"
+}
+run_capacity_worker /tmp/fio-model-kvm-capacity-worker-a.json ops/jailer-admission-a &
+capacity_pid_a=$!
+run_capacity_worker /tmp/fio-model-kvm-capacity-worker-b.json ops/jailer-admission-b &
+capacity_pid_b=$!
+wait "$capacity_pid_a" "$capacity_pid_b"
+python3 - <<'PY'
+import json
+runs=[json.load(open('/tmp/fio-model-kvm-capacity-worker-a.json')),json.load(open('/tmp/fio-model-kvm-capacity-worker-b.json'))]
+outcomes=sorted(run.get('outcome') for run in runs)
+assert outcomes==['executor_capacity_wait','succeeded'], runs
+assert all(run.get('processed') is True for run in runs), runs
+PY
+cap_pending_after_race=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE id IN ('$cap_a','$cap_b') AND status='pending'")
+cap_done_after_race=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE id IN ('$cap_a','$cap_b') AND status='succeeded'")
+cap_usage_after_race=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+cap_queue_pending=$(db_at_workspace "SELECT count(*) FROM job_queue_index queue JOIN model_invocations mi ON mi.workspace_id=queue.workspace_id AND mi.job_id=queue.id WHERE mi.id IN ('$cap_a','$cap_b') AND queue.state='pending'")
+[[ "$cap_pending_after_race" == "1" ]]
+[[ "$cap_done_after_race" == "1" ]]
+[[ "$cap_usage_after_race" == "3:3" ]]
+[[ "$cap_queue_pending" == "1" ]]
+run_capacity_worker /tmp/fio-model-kvm-capacity-worker-final.json ops/jailer-admission-a
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-model-kvm-capacity-worker-final.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+cap_final_pending=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE id IN ('$cap_a','$cap_b') AND status='pending'")
+cap_final_done=$(db_at_workspace "SELECT count(*) FROM model_invocations WHERE id IN ('$cap_a','$cap_b') AND status='succeeded'")
+cap_final_usage=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
+cap_final_reservations=$(db_at_workspace "SELECT count(*) FROM cost_reservations WHERE id IN ((SELECT reservation_id FROM model_invocations WHERE id='$cap_a'),(SELECT reservation_id FROM model_invocations WHERE id='$cap_b')) AND state='settled'")
+[[ "$cap_final_pending" == "0" ]]
+[[ "$cap_final_done" == "2" ]]
+[[ "$cap_final_usage" == "4:4" ]]
+[[ "$cap_final_reservations" == "2" ]]
+
 echo "sucesso: $status1 · reserva $reservation1 · uso $usage1 · fila $job1"
 echo "falha controlada: $status2 · reserva $reservation2 · nova tentativa autorizada attempt=$attempt3"
-echo "inferência KVM validada: fila durável, microVM descartada, recibo sanitizado, custo liquidado uma vez, incerteza preservada, retry autorizado, microVMs distintas, expiração de configuração e expiração por mudança do objetivo e recusa sem KVM"
+echo "inferência KVM validada: fila durável, microVM descartada, recibo sanitizado, custo liquidado uma vez, incerteza preservada, retry autorizado, microVMs distintas, admission control com reenfileiramento antes do efeito, expiração de configuração e expiração por mudança do objetivo e recusa sem KVM"

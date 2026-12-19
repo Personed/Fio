@@ -1,0 +1,27 @@
+{
+  "scope": "F21 rotinas por evento em navegador real, PostgreSQL local e dados sintéticos",
+  "backend_script_rerun_exit": 0,
+  "event_routine": "evento-ui2",
+  "created_via_ui": true,
+  "initial_state": "schedule_kind=event, event_key=goal_changed, next_run_at null, current_job_id null, version 1",
+  "repeat_creation_count": 1,
+  "goal_created_status": 201,
+  "goal_created_method": "fetch autenticado dentro da aba, devido ao formulário guiado não expor critérios completos",
+  "post_event": {
+    "notifications_before": 6,
+    "notifications_after_event_before_xss": 7,
+    "routine_version": 3,
+    "cursor_event_key": "goal_changed",
+    "model_invocations": 0,
+    "inserted_notifications_for_evento_ui2": 0,
+    "dedupe_note": "evento-objetivo preexistente do fixture compartilha mesma causa/revisão; a nova notificação global goals:9 apareceu e evento-ui2 avançou cursor/versão"
+  },
+  "actions": "pause versão 4, resume versão 5, silence versão 6; final ativa e silenciada",
+  "local_routine": "local-ui2 schedule_kind=local_time, event_key null, local_time 09:00, next_run/job presentes",
+  "xss": "HTML literal; window.__fio_rotina_xss null; zero imagem/script/botão injetado",
+  "mobile": {"innerWidth":360,"clientWidth":360,"scrollWidth":360,"scrollX":0,"maxScrollX":0,"overflowElements":0},
+  "focus": "input time com focus-visible e outline 3px rgb(103,232,249)",
+  "dark_theme": "prefers dark true, fundo rgb(9,11,18), texto rgb(245,247,251), sem overflow",
+  "console": "sem erros/exceções críticas; somente Vite/React DevTools e reconexões de setup",
+  "observation": "rotina de evento criada pela UI persistiu local_time oculto 09:00, embora next_run_at/job permaneçam nulos e a UI exiba aguardando evento"
+}

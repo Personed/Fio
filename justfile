@@ -30,6 +30,7 @@ test:
     ./scripts/test_delivery_links.sh
     ./scripts/test_delivery_projection.sh
     ./scripts/test_model_invocation_api.sh
+    ./scripts/test_agent_routines.sh
     cd web && npm run build
 
 e2e:
@@ -61,6 +62,9 @@ test-model-invocation-kvm:
 
 test-goal-plan:
     ./scripts/test_goal_plan_flow.sh
+
+test-agent-routines:
+    ./scripts/test_agent_routines.sh
 
 test-kvm:
     ./scripts/test_kvm_agent.sh

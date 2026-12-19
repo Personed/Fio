@@ -1,7 +1,7 @@
 use fio_adapters::queue::{
-    EnqueueOutcome, EventJobInput, OutboxInput, cancel_job, claim_jobs, claim_outbox, complete_job,
-    enqueue_event_with_job, enqueue_outbox, fail_job, load_job_payload, mark_outbox_sent,
-    mark_outbox_uncertain, record_outbox_receipt,
+    EnqueueOutcome, EventJobInput, OutboxInput, cancel_job, claim_jobs, claim_jobs_for_kinds,
+    claim_outbox, complete_job, enqueue_event_with_job, enqueue_outbox, fail_job, load_job_payload,
+    mark_outbox_sent, mark_outbox_uncertain, record_outbox_receipt,
 };
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
@@ -370,6 +370,80 @@ async fn fila_duravel_dedup_recovers_leases_and_separates_transport_from_effect(
         2,
         "arbitragem deve distribuir trabalho entre espaços"
     );
+
+    let busy_workspace = Uuid::new_v4();
+    let small_workspace = Uuid::new_v4();
+    let mut fairness_probe_jobs = Vec::new();
+    for index in 0..4 {
+        let mut probe = input(
+            busy_workspace,
+            &format!("delivery-starvation-busy-{index}"),
+            &format!("starvation-busy-{index}"),
+        );
+        probe.job_kind = "f21_fairness_probe";
+        let outcome = enqueue_event_with_job(&pool, probe).await.unwrap();
+        let EnqueueOutcome::Inserted { job_id, .. } = outcome else {
+            panic!("sonda de justiça deveria criar trabalho");
+        };
+        fairness_probe_jobs.push((busy_workspace, job_id));
+    }
+    for index in 0..2 {
+        let mut probe = input(
+            small_workspace,
+            &format!("delivery-starvation-small-{index}"),
+            &format!("starvation-small-{index}"),
+        );
+        probe.job_kind = "f21_fairness_probe";
+        let outcome = enqueue_event_with_job(&pool, probe).await.unwrap();
+        let EnqueueOutcome::Inserted { job_id, .. } = outcome else {
+            panic!("sonda de justiça deveria criar trabalho");
+        };
+        fairness_probe_jobs.push((small_workspace, job_id));
+    }
+    let kinds = vec!["f21_fairness_probe".to_string()];
+    let first_serial = claim_jobs_for_kinds(&pool, "worker-fairness", 1, now, 30, &kinds)
+        .await
+        .unwrap();
+    assert_eq!(first_serial.len(), 1);
+    assert!(
+        complete_job(&pool, "worker-fairness", &first_serial[0], None)
+            .await
+            .unwrap()
+    );
+    let second_serial = claim_jobs_for_kinds(&pool, "worker-fairness", 1, now + 1, 30, &kinds)
+        .await
+        .unwrap();
+    assert_eq!(second_serial.len(), 1);
+    assert_ne!(
+        first_serial[0].workspace_id, second_serial[0].workspace_id,
+        "após concluir trabalho de um espaço, o próximo trabalho elegível deve vir de outro espaço ainda não servido"
+    );
+    assert!(
+        complete_job(&pool, "worker-fairness", &second_serial[0], None)
+            .await
+            .unwrap()
+    );
+    let batch_claims = claim_jobs_for_kinds(&pool, "worker-fairness", 4, now + 2, 30, &kinds)
+        .await
+        .unwrap();
+    let busy_in_batch = batch_claims
+        .iter()
+        .filter(|claim| claim.workspace_id == busy_workspace)
+        .count();
+    assert!(
+        busy_in_batch <= 2,
+        "um espaço com muitos jobs não deve ocupar mais que dois lugares elegíveis do lote"
+    );
+    for claim in &batch_claims {
+        assert!(
+            complete_job(&pool, "worker-fairness", claim, None)
+                .await
+                .unwrap()
+        );
+    }
+    for (probe_workspace, probe_job) in fairness_probe_jobs {
+        let _ = cancel_job(&pool, probe_workspace, probe_job).await.unwrap();
+    }
 
     let mut scheduled_input = input(workspace_id, "delivery-scheduled", "scheduled-effect");
     scheduled_input.run_at_unix = 2_000;

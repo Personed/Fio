@@ -298,6 +298,7 @@ pub(crate) async fn insert_decision_event(
     actor_user_id: Option<Uuid>,
     payload: serde_json::Value,
 ) -> Result<(), sqlx::Error> {
+    let event_payload = payload.clone();
     sqlx::query(
         "INSERT INTO human_decision_events (workspace_id, id, decision_id, event_type, actor_user_id, payload)
          VALUES ($1,$2,$3,$4,$5,$6)",
@@ -310,6 +311,20 @@ pub(crate) async fn insert_decision_event(
     .bind(payload)
     .execute(&mut **tx)
     .await?;
+    if event_type == "created" {
+        crate::agent_routines::enqueue_agent_event_routines_tx(
+            tx,
+            workspace_id,
+            "decision_requested",
+            &decision_id.to_string(),
+            serde_json::json!({
+                "decision_id": decision_id,
+                "event_type": event_type,
+                "payload": event_payload,
+            }),
+        )
+        .await?;
+    }
     Ok(())
 }
 

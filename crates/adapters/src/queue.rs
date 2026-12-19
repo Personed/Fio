@@ -166,6 +166,12 @@ pub async fn claim_jobs(
            (SELECT count(*) FROM job_queue_index running
              WHERE running.workspace_id = queue.workspace_id
                AND running.state = 'running'),
+           COALESCE((
+             SELECT max(recent.last_claimed_at_unix)
+             FROM job_queue_index recent
+             WHERE recent.workspace_id = queue.workspace_id
+               AND recent.last_claimed_at_unix IS NOT NULL
+           ), 0),
            queue.priority - least(($1 - queue.run_at_unix) / 60, 20),
            queue.run_at_unix
          LIMIT $2
@@ -186,6 +192,7 @@ pub async fn claim_jobs(
                  lease_generation = lease_generation + 1,
                  lease_expires_at_unix = $4,
                  attempts = attempts + 1,
+                 last_claimed_at_unix = $5,
                  updated_at = now()
              WHERE workspace_id = $1 AND id = $2
              RETURNING lease_generation",
@@ -194,6 +201,7 @@ pub async fn claim_jobs(
         .bind(job_id)
         .bind(worker)
         .bind(now_unix + lease_seconds)
+        .bind(now_unix)
         .fetch_one(&mut *tx)
         .await?;
         claims.push(JobClaim {
@@ -239,6 +247,12 @@ pub async fn claim_jobs_for_kinds(
            (SELECT count(*) FROM job_queue_index running
              WHERE running.workspace_id = queue.workspace_id
                AND running.state = 'running'),
+           COALESCE((
+             SELECT max(recent.last_claimed_at_unix)
+             FROM job_queue_index recent
+             WHERE recent.workspace_id = queue.workspace_id
+               AND recent.last_claimed_at_unix IS NOT NULL
+           ), 0),
            queue.priority - least(($1 - queue.run_at_unix) / 60, 20),
            queue.run_at_unix
          LIMIT $2
@@ -260,6 +274,7 @@ pub async fn claim_jobs_for_kinds(
                  lease_generation = lease_generation + 1,
                  lease_expires_at_unix = $4,
                  attempts = attempts + 1,
+                 last_claimed_at_unix = $5,
                  updated_at = now()
              WHERE workspace_id = $1 AND id = $2
              RETURNING lease_generation",
@@ -268,6 +283,7 @@ pub async fn claim_jobs_for_kinds(
         .bind(job_id)
         .bind(worker)
         .bind(now_unix + lease_seconds)
+        .bind(now_unix)
         .fetch_one(&mut *tx)
         .await?;
         claims.push(JobClaim {

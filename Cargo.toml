@@ -37,4 +37,5 @@ tracing = "0.1.43"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 tokio-util = { version = "0.7.18", features = ["rt"] }
 uuid = { version = "1.18.1", features = ["serde", "v4"] }
-chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
+chrono-tz = "0.10"

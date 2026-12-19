@@ -234,25 +234,24 @@ async fn apply_use_stable_choice_tx(
     if updated.rows_affected() == 0 {
         return Err(sqlx::Error::RowNotFound);
     }
-    sqlx::query(
-        "INSERT INTO goal_history (workspace_id, id, goal_id, revision, from_state, to_state, actor_user_id, reason, payload)
-         VALUES ($1, $2, $3, $4, 'waiting_event', 'ready', $5, $6, $7)",
+    crate::goals::insert_goal_history(
+        tx,
+        workspace_id,
+        dependent_goal_id,
+        dependent.get::<i32, _>("revision"),
+        Some("waiting_event"),
+        "ready",
+        Some(actor_user_id),
+        "escolha use_stable aplicada; versão atual preservada e correção futura será registrada para a próxima entrega",
+        serde_json::json!({
+            "predecessor_goal_id": predecessor_goal_id,
+            "criterion_key": criterion_key,
+            "release_mode": "use_stable",
+            "preserved_revision": expected_revision,
+            "revision_vector": revision_vector,
+            "model_invocations": 0,
+        }),
     )
-    .bind(workspace_id)
-    .bind(Uuid::new_v4())
-    .bind(dependent_goal_id)
-    .bind(dependent.get::<i32, _>("revision"))
-    .bind(actor_user_id)
-    .bind("escolha use_stable aplicada; versão atual preservada e correção futura será registrada para a próxima entrega")
-    .bind(serde_json::json!({
-        "predecessor_goal_id": predecessor_goal_id,
-        "criterion_key": criterion_key,
-        "release_mode": "use_stable",
-        "preserved_revision": expected_revision,
-        "revision_vector": revision_vector,
-        "model_invocations": 0,
-    }))
-    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -330,24 +329,23 @@ async fn apply_wait_fix_hold_tx(
     if updated.rows_affected() == 0 {
         return Err(sqlx::Error::RowNotFound);
     }
-    sqlx::query(
-        "INSERT INTO goal_history (workspace_id, id, goal_id, revision, from_state, to_state, actor_user_id, reason, payload)
-         VALUES ($1, $2, $3, $4, 'ready', 'waiting_event', $5, $6, $7)",
+    crate::goals::insert_goal_history(
+        tx,
+        workspace_id,
+        dependent_goal_id,
+        dependent.get::<i32, _>("revision"),
+        Some("ready"),
+        "waiting_event",
+        Some(actor_user_id),
+        "escolha wait_fix aplicada; entrega atual mantida em espera da dependência explícita",
+        serde_json::json!({
+            "predecessor_goal_id": predecessor_goal_id,
+            "criterion_key": criterion_key,
+            "release_mode": "wait_fix",
+            "revision_vector": revision_vector,
+            "model_invocations": 0,
+        }),
     )
-    .bind(workspace_id)
-    .bind(Uuid::new_v4())
-    .bind(dependent_goal_id)
-    .bind(dependent.get::<i32, _>("revision"))
-    .bind(actor_user_id)
-    .bind("escolha wait_fix aplicada; entrega atual mantida em espera da dependência explícita")
-    .bind(serde_json::json!({
-        "predecessor_goal_id": predecessor_goal_id,
-        "criterion_key": criterion_key,
-        "release_mode": "wait_fix",
-        "revision_vector": revision_vector,
-        "model_invocations": 0,
-    }))
-    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -1101,25 +1099,25 @@ pub(crate) async fn apply_dependency_signal_tx(
         if updated.rows_affected() == 0 {
             return Err(sqlx::Error::RowNotFound);
         }
-        sqlx::query(
-            "INSERT INTO goal_history (workspace_id, id, goal_id, revision, from_state, to_state, actor_user_id, reason, payload)
-             VALUES ($1, $2, $3, $4, 'waiting_event', 'ready', NULL, $5, $6)",
+        crate::goals::insert_goal_history(
+            tx,
+            workspace_id,
+            dependent_goal_id,
+            dependent.get::<i32, _>("revision"),
+            Some("waiting_event"),
+            "ready",
+            None,
+            "dependência específica comprovada; retomada sem nova inferência",
+            serde_json::json!({
+                "predecessor_goal_id": predecessor_goal_id,
+                "criterion_key": criterion_key,
+                "signal_type": signal_type,
+                "signal_key": signal_key,
+                "release_mode": release_mode,
+                "revision_vector": revision_vector,
+                "model_invocations": 0,
+            }),
         )
-        .bind(workspace_id)
-        .bind(Uuid::new_v4())
-        .bind(dependent_goal_id)
-        .bind(dependent.get::<i32, _>("revision"))
-        .bind("dependência específica comprovada; retomada sem nova inferência")
-        .bind(serde_json::json!({
-            "predecessor_goal_id": predecessor_goal_id,
-            "criterion_key": criterion_key,
-            "signal_type": signal_type,
-            "signal_key": signal_key,
-            "release_mode": release_mode,
-            "revision_vector": revision_vector,
-            "model_invocations": 0,
-        }))
-        .execute(&mut **tx)
         .await?;
     }
     Ok(())
@@ -1137,6 +1135,7 @@ async fn insert_dependency_event(
     reason: &str,
     payload: serde_json::Value,
 ) -> Result<u64, sqlx::Error> {
+    let dependency_event_id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO dependency_events
          (workspace_id, id, predecessor_goal_id, dependent_goal_id, criterion_key, event_key, event_type, reason, payload)
@@ -1144,7 +1143,7 @@ async fn insert_dependency_event(
          ON CONFLICT (workspace_id, predecessor_goal_id, dependent_goal_id, criterion_key, event_key, event_type) DO NOTHING",
     )
     .bind(workspace_id)
-    .bind(Uuid::new_v4())
+    .bind(dependency_event_id)
     .bind(predecessor_goal_id)
     .bind(dependent_goal_id)
     .bind(criterion_key)
@@ -1154,5 +1153,22 @@ async fn insert_dependency_event(
     .bind(&payload)
     .execute(&mut **tx)
     .await?;
+    if inserted.rows_affected() == 1 && event_type == "released" {
+        crate::agent_routines::enqueue_agent_event_routines_tx(
+            tx,
+            workspace_id,
+            "dependency_released",
+            &format!("dependency-event:{dependency_event_id}"),
+            serde_json::json!({
+                "dependency_event_id": dependency_event_id,
+                "predecessor_goal_id": predecessor_goal_id,
+                "dependent_goal_id": dependent_goal_id,
+                "criterion_key": criterion_key,
+                "event_key": event_key,
+                "reason": reason,
+            }),
+        )
+        .await?;
+    }
     Ok(inserted.rows_affected())
 }

@@ -1,0 +1,1 @@
+{"result": {"type": "object", "value": {"xss": null, "imgX": 0, "injectedButtons": 0, "literal": "Resumo <img src=x onerror=\"window.__fio_rotina_xss=1\"> · project_summary\nCorpo <script>window.__fio_rotina_xss=1</script><button type=\"button\">invadir</button>\ncausa xss-sintetico · revisão v1 · inferências 0", "scriptPayloadInDom": false}}}

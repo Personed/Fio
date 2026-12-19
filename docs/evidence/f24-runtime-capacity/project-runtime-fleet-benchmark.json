@@ -1,0 +1,627 @@
+{
+  "schema": "fio-project-runtime-fleet-benchmark-v1",
+  "environment": {
+    "schema": "fio-project-runtime-fleet-environment-v1",
+    "host_kernel": "6.8.0-1060-aws",
+    "host_cpu_count": 8,
+    "host_memory_total_bytes": 33646862336,
+    "firecracker_version": "Firecracker v1.18.0",
+    "jailer_version": "Jailer v1.18.0",
+    "guest_kernel_asset": "vmlinux-6.18.65",
+    "modes": [
+      "runtime",
+      "runtime-browser"
+    ],
+    "concurrencies": [
+      1,
+      2
+    ],
+    "waves": 5,
+    "execution_limits": {
+      "vcpu_count": 2,
+      "memory_mib": 768,
+      "disk_mib": 128,
+      "cgroup_process_limit": 128,
+      "payload_process_limit": 96
+    }
+  },
+  "rootfs_sha256": "a50d5548c553d0912fb3563bfb08b59f2249aeb7e8904b9f11986e55ac9be6c1",
+  "rootfs_size_bytes": 181690368,
+  "measurement_limits": [
+    "mem\u00f3ria \u00e9 pico amostrado a cada 20 ms, n\u00e3o contador hardware/cgroup de pico",
+    "cpu_seconds vem de cpu.stat usage_usec do cgroup inteiro e aproxima o custo de vCPU consumido",
+    "benchmark em um \u00fanico n\u00f3 de desenvolvimento, sem separa\u00e7\u00e3o f\u00edsica nem pre\u00e7o monet\u00e1rio de provedor"
+  ],
+  "groups": [
+    {
+      "mode": "runtime",
+      "concurrency": 1,
+      "waves": 5,
+      "runs": 5,
+      "succeeded": 5,
+      "boot_p50_ms": 49,
+      "boot_p95_ms": 51,
+      "boot_max_ms": 51,
+      "total_p50_ms": 1779,
+      "total_p95_ms": 1851,
+      "total_max_ms": 1851,
+      "sampled_memory_p50_bytes": 125456384,
+      "sampled_memory_p95_bytes": 126267392,
+      "sampled_memory_max_bytes": 126267392,
+      "aggregate_memory_peak_max_bytes": 126267392,
+      "cpu_seconds_p50": 1.341675,
+      "cpu_seconds_p95": 1.410527,
+      "cpu_seconds_max": 1.410527,
+      "cpu_seconds_total": 6.735475,
+      "cpu_seconds_per_execution_mean": 1.347095
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 2,
+      "waves": 5,
+      "runs": 10,
+      "succeeded": 10,
+      "boot_p50_ms": 48,
+      "boot_p95_ms": 55,
+      "boot_max_ms": 55,
+      "total_p50_ms": 1724,
+      "total_p95_ms": 1919,
+      "total_max_ms": 1919,
+      "sampled_memory_p50_bytes": 125583360,
+      "sampled_memory_p95_bytes": 128266240,
+      "sampled_memory_max_bytes": 128266240,
+      "aggregate_memory_peak_max_bytes": 246267904,
+      "cpu_seconds_p50": 1.329802,
+      "cpu_seconds_p95": 1.4807,
+      "cpu_seconds_max": 1.4807,
+      "cpu_seconds_total": 13.379203,
+      "cpu_seconds_per_execution_mean": 1.33792
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 1,
+      "waves": 5,
+      "runs": 5,
+      "succeeded": 5,
+      "boot_p50_ms": 53,
+      "boot_p95_ms": 57,
+      "boot_max_ms": 57,
+      "total_p50_ms": 4183,
+      "total_p95_ms": 4236,
+      "total_max_ms": 4236,
+      "sampled_memory_p50_bytes": 486834176,
+      "sampled_memory_p95_bytes": 489418752,
+      "sampled_memory_max_bytes": 489418752,
+      "aggregate_memory_peak_max_bytes": 489418752,
+      "cpu_seconds_p50": 3.989014,
+      "cpu_seconds_p95": 4.038243,
+      "cpu_seconds_max": 4.038243,
+      "cpu_seconds_total": 19.747169,
+      "cpu_seconds_per_execution_mean": 3.949434
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 2,
+      "waves": 5,
+      "runs": 10,
+      "succeeded": 10,
+      "boot_p50_ms": 49,
+      "boot_p95_ms": 63,
+      "boot_max_ms": 63,
+      "total_p50_ms": 4258,
+      "total_p95_ms": 4512,
+      "total_max_ms": 4512,
+      "sampled_memory_p50_bytes": 486690816,
+      "sampled_memory_p95_bytes": 489431040,
+      "sampled_memory_max_bytes": 489431040,
+      "aggregate_memory_peak_max_bytes": 972992512,
+      "cpu_seconds_p50": 4.082068,
+      "cpu_seconds_p95": 4.396792,
+      "cpu_seconds_max": 4.396792,
+      "cpu_seconds_total": 40.686271,
+      "cpu_seconds_per_execution_mean": 4.068627
+    }
+  ],
+  "batches": [
+    {
+      "mode": "runtime-browser",
+      "concurrency": 1,
+      "wave": 1,
+      "runs": [
+        {
+          "microvm_id": "b73e6f7c-889d-484a-aa30-edb923413e7e",
+          "exit_code": 50,
+          "boot_config_ms": 46,
+          "channel_ms": 4003,
+          "total_ms": 4106,
+          "destroyed_at_epoch_seconds": 1797680698,
+          "sampled_memory_peak_bytes": 488034304,
+          "cpu_seconds": 4.038243
+        }
+      ],
+      "aggregate_memory_peak_bytes": 488034304,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 225
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 1,
+      "wave": 2,
+      "runs": [
+        {
+          "microvm_id": "7162f461-4c9d-4962-9bcb-b20248099000",
+          "exit_code": 50,
+          "boot_config_ms": 53,
+          "channel_ms": 3952,
+          "total_ms": 4063,
+          "destroyed_at_epoch_seconds": 1797680703,
+          "sampled_memory_peak_bytes": 485339136,
+          "cpu_seconds": 3.761966
+        }
+      ],
+      "aggregate_memory_peak_bytes": 485339136,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 228
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 1,
+      "wave": 3,
+      "runs": [
+        {
+          "microvm_id": "e2ad3420-6821-471d-8901-a0839c88937f",
+          "exit_code": 50,
+          "boot_config_ms": 57,
+          "channel_ms": 4126,
+          "total_ms": 4236,
+          "destroyed_at_epoch_seconds": 1797680708,
+          "sampled_memory_peak_bytes": 486834176,
+          "cpu_seconds": 3.967669
+        }
+      ],
+      "aggregate_memory_peak_bytes": 486834176,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 241
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 1,
+      "wave": 4,
+      "runs": [
+        {
+          "microvm_id": "0ed5e154-557e-4e71-9f30-4fe8edd1de60",
+          "exit_code": 50,
+          "boot_config_ms": 53,
+          "channel_ms": 4073,
+          "total_ms": 4183,
+          "destroyed_at_epoch_seconds": 1797680713,
+          "sampled_memory_peak_bytes": 489418752,
+          "cpu_seconds": 3.989014
+        }
+      ],
+      "aggregate_memory_peak_bytes": 489418752,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 233
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 1,
+      "wave": 5,
+      "runs": [
+        {
+          "microvm_id": "d5d1fdd8-9c42-481a-ae2e-b2637d34cf76",
+          "exit_code": 50,
+          "boot_config_ms": 51,
+          "channel_ms": 4117,
+          "total_ms": 4224,
+          "destroyed_at_epoch_seconds": 1797680718,
+          "sampled_memory_peak_bytes": 486662144,
+          "cpu_seconds": 3.990277
+        }
+      ],
+      "aggregate_memory_peak_bytes": 486662144,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 241
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 2,
+      "wave": 1,
+      "runs": [
+        {
+          "microvm_id": "76c89b36-bdfd-4948-95f8-5212c19bcd98",
+          "exit_code": 50,
+          "boot_config_ms": 47,
+          "channel_ms": 4026,
+          "total_ms": 4119,
+          "destroyed_at_epoch_seconds": 1797680723,
+          "sampled_memory_peak_bytes": 487002112,
+          "cpu_seconds": 3.996493
+        },
+        {
+          "microvm_id": "f13dab4c-b9fc-45a4-8dce-59bfc94392c2",
+          "exit_code": 50,
+          "boot_config_ms": 47,
+          "channel_ms": 4248,
+          "total_ms": 4352,
+          "destroyed_at_epoch_seconds": 1797680723,
+          "sampled_memory_peak_bytes": 486690816,
+          "cpu_seconds": 4.122441
+        }
+      ],
+      "aggregate_memory_peak_bytes": 968228864,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 238
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 2,
+      "wave": 2,
+      "runs": [
+        {
+          "microvm_id": "03dd269d-ea56-4d98-9dde-8b1fb7777c4a",
+          "exit_code": 50,
+          "boot_config_ms": 52,
+          "channel_ms": 4156,
+          "total_ms": 4265,
+          "destroyed_at_epoch_seconds": 1797680728,
+          "sampled_memory_peak_bytes": 485093376,
+          "cpu_seconds": 4.082068
+        },
+        {
+          "microvm_id": "37c46186-e741-47fd-b23b-b2c4108a1546",
+          "exit_code": 50,
+          "boot_config_ms": 48,
+          "channel_ms": 4038,
+          "total_ms": 4147,
+          "destroyed_at_epoch_seconds": 1797680728,
+          "sampled_memory_peak_bytes": 487968768,
+          "cpu_seconds": 3.903829
+        }
+      ],
+      "aggregate_memory_peak_bytes": 972992512,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 235
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 2,
+      "wave": 3,
+      "runs": [
+        {
+          "microvm_id": "564d11bf-245c-4eb2-912c-789f54ad6482",
+          "exit_code": 50,
+          "boot_config_ms": 49,
+          "channel_ms": 4064,
+          "total_ms": 4166,
+          "destroyed_at_epoch_seconds": 1797680733,
+          "sampled_memory_peak_bytes": 487608320,
+          "cpu_seconds": 4.032705
+        },
+        {
+          "microvm_id": "93db320d-9034-4882-bae6-41dd67af6626",
+          "exit_code": 50,
+          "boot_config_ms": 51,
+          "channel_ms": 4399,
+          "total_ms": 4512,
+          "destroyed_at_epoch_seconds": 1797680733,
+          "sampled_memory_peak_bytes": 489431040,
+          "cpu_seconds": 4.396792
+        }
+      ],
+      "aggregate_memory_peak_bytes": 970018816,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 248
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 2,
+      "wave": 4,
+      "runs": [
+        {
+          "microvm_id": "69489d60-ce52-47f4-87b6-ee79bb419688",
+          "exit_code": 50,
+          "boot_config_ms": 52,
+          "channel_ms": 4157,
+          "total_ms": 4258,
+          "destroyed_at_epoch_seconds": 1797680738,
+          "sampled_memory_peak_bytes": 487919616,
+          "cpu_seconds": 4.120701
+        },
+        {
+          "microvm_id": "586ab765-0067-4c41-8a3e-2ee7554d0b92",
+          "exit_code": 50,
+          "boot_config_ms": 48,
+          "channel_ms": 4207,
+          "total_ms": 4309,
+          "destroyed_at_epoch_seconds": 1797680738,
+          "sampled_memory_peak_bytes": 485871616,
+          "cpu_seconds": 4.101644
+        }
+      ],
+      "aggregate_memory_peak_bytes": 966864896,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 242
+    },
+    {
+      "mode": "runtime-browser",
+      "concurrency": 2,
+      "wave": 5,
+      "runs": [
+        {
+          "microvm_id": "6134d684-8ac1-4fe0-8c6a-e67f81fedc44",
+          "exit_code": 50,
+          "boot_config_ms": 50,
+          "channel_ms": 3967,
+          "total_ms": 4066,
+          "destroyed_at_epoch_seconds": 1797680743,
+          "sampled_memory_peak_bytes": 483897344,
+          "cpu_seconds": 3.838488
+        },
+        {
+          "microvm_id": "0f283c2d-a6bd-476b-aa48-04dffb3eaf67",
+          "exit_code": 50,
+          "boot_config_ms": 63,
+          "channel_ms": 4266,
+          "total_ms": 4388,
+          "destroyed_at_epoch_seconds": 1797680743,
+          "sampled_memory_peak_bytes": 486219776,
+          "cpu_seconds": 4.09111
+        }
+      ],
+      "aggregate_memory_peak_bytes": 963321856,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 241
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 1,
+      "wave": 1,
+      "runs": [
+        {
+          "microvm_id": "2060da66-9f64-4cf7-b7fe-49b6c4f07b43",
+          "exit_code": 48,
+          "boot_config_ms": 49,
+          "channel_ms": 1771,
+          "total_ms": 1851,
+          "destroyed_at_epoch_seconds": 1797680672,
+          "sampled_memory_peak_bytes": 126267392,
+          "cpu_seconds": 1.401061
+        }
+      ],
+      "aggregate_memory_peak_bytes": 126267392,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 118
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 1,
+      "wave": 2,
+      "runs": [
+        {
+          "microvm_id": "a6fe3002-5f2c-49d8-adcf-afb12250ddbe",
+          "exit_code": 48,
+          "boot_config_ms": 50,
+          "channel_ms": 1657,
+          "total_ms": 1740,
+          "destroyed_at_epoch_seconds": 1797680674,
+          "sampled_memory_peak_bytes": 125456384,
+          "cpu_seconds": 1.265061
+        }
+      ],
+      "aggregate_memory_peak_bytes": 125456384,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 112
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 1,
+      "wave": 3,
+      "runs": [
+        {
+          "microvm_id": "6cd8fc22-86a0-446d-81d4-b1b9a26b5031",
+          "exit_code": 48,
+          "boot_config_ms": 46,
+          "channel_ms": 1744,
+          "total_ms": 1819,
+          "destroyed_at_epoch_seconds": 1797680676,
+          "sampled_memory_peak_bytes": 125222912,
+          "cpu_seconds": 1.410527
+        }
+      ],
+      "aggregate_memory_peak_bytes": 125222912,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 116
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 1,
+      "wave": 4,
+      "runs": [
+        {
+          "microvm_id": "4054c492-0a6d-4409-873b-c09a697a21bb",
+          "exit_code": 48,
+          "boot_config_ms": 51,
+          "channel_ms": 1690,
+          "total_ms": 1779,
+          "destroyed_at_epoch_seconds": 1797680679,
+          "sampled_memory_peak_bytes": 124284928,
+          "cpu_seconds": 1.317151
+        }
+      ],
+      "aggregate_memory_peak_bytes": 124284928,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 114
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 1,
+      "wave": 5,
+      "runs": [
+        {
+          "microvm_id": "335c9b69-8a56-4f18-b2af-d64bd1367608",
+          "exit_code": 48,
+          "boot_config_ms": 49,
+          "channel_ms": 1662,
+          "total_ms": 1744,
+          "destroyed_at_epoch_seconds": 1797680681,
+          "sampled_memory_peak_bytes": 125898752,
+          "cpu_seconds": 1.341675
+        }
+      ],
+      "aggregate_memory_peak_bytes": 125898752,
+      "rootfs_hardlinks_max": 2,
+      "monitor_samples": 113
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 2,
+      "wave": 1,
+      "runs": [
+        {
+          "microvm_id": "35c0b9e1-8248-4e15-950a-d5f32156ec04",
+          "exit_code": 48,
+          "boot_config_ms": 55,
+          "channel_ms": 1644,
+          "total_ms": 1724,
+          "destroyed_at_epoch_seconds": 1797680684,
+          "sampled_memory_peak_bytes": 125616128,
+          "cpu_seconds": 1.342496
+        },
+        {
+          "microvm_id": "78b5d6e9-7c7c-4eed-ba2e-2bc53e282d95",
+          "exit_code": 48,
+          "boot_config_ms": 45,
+          "channel_ms": 1640,
+          "total_ms": 1716,
+          "destroyed_at_epoch_seconds": 1797680684,
+          "sampled_memory_peak_bytes": 124874752,
+          "cpu_seconds": 1.348072
+        }
+      ],
+      "aggregate_memory_peak_bytes": 246267904,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 113
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 2,
+      "wave": 2,
+      "runs": [
+        {
+          "microvm_id": "05ed2b01-222a-46bc-8b98-6913c4d90bdd",
+          "exit_code": 48,
+          "boot_config_ms": 49,
+          "channel_ms": 1742,
+          "total_ms": 1818,
+          "destroyed_at_epoch_seconds": 1797680686,
+          "sampled_memory_peak_bytes": 128266240,
+          "cpu_seconds": 1.374975
+        },
+        {
+          "microvm_id": "cc8c3363-5bc8-44ab-adde-3a2de3016451",
+          "exit_code": 48,
+          "boot_config_ms": 50,
+          "channel_ms": 1665,
+          "total_ms": 1742,
+          "destroyed_at_epoch_seconds": 1797680686,
+          "sampled_memory_peak_bytes": 127664128,
+          "cpu_seconds": 1.316861
+        }
+      ],
+      "aggregate_memory_peak_bytes": 236032000,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 117
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 2,
+      "wave": 3,
+      "runs": [
+        {
+          "microvm_id": "d2f3a157-f28b-4a7c-830f-67e0cb4adeff",
+          "exit_code": 48,
+          "boot_config_ms": 51,
+          "channel_ms": 1679,
+          "total_ms": 1761,
+          "destroyed_at_epoch_seconds": 1797680688,
+          "sampled_memory_peak_bytes": 126578688,
+          "cpu_seconds": 1.347378
+        },
+        {
+          "microvm_id": "7fb1da68-5f90-478a-8efb-e65d751e7c58",
+          "exit_code": 48,
+          "boot_config_ms": 47,
+          "channel_ms": 1832,
+          "total_ms": 1919,
+          "destroyed_at_epoch_seconds": 1797680689,
+          "sampled_memory_peak_bytes": 128147456,
+          "cpu_seconds": 1.4807
+        }
+      ],
+      "aggregate_memory_peak_bytes": 231182336,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 122
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 2,
+      "wave": 4,
+      "runs": [
+        {
+          "microvm_id": "415ae556-ca35-4309-bd67-3a06f7954dfb",
+          "exit_code": 48,
+          "boot_config_ms": 47,
+          "channel_ms": 1716,
+          "total_ms": 1795,
+          "destroyed_at_epoch_seconds": 1797680691,
+          "sampled_memory_peak_bytes": 124710912,
+          "cpu_seconds": 1.329802
+        },
+        {
+          "microvm_id": "fafbd13f-6861-4da6-849b-87e023962819",
+          "exit_code": 48,
+          "boot_config_ms": 49,
+          "channel_ms": 1589,
+          "total_ms": 1660,
+          "destroyed_at_epoch_seconds": 1797680691,
+          "sampled_memory_peak_bytes": 125583360,
+          "cpu_seconds": 1.259162
+        }
+      ],
+      "aggregate_memory_peak_bytes": 228548608,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 116
+    },
+    {
+      "mode": "runtime",
+      "concurrency": 2,
+      "wave": 5,
+      "runs": [
+        {
+          "microvm_id": "b420d703-47a3-4dac-afa8-6bf7ec5a426f",
+          "exit_code": 48,
+          "boot_config_ms": 48,
+          "channel_ms": 1614,
+          "total_ms": 1692,
+          "destroyed_at_epoch_seconds": 1797680693,
+          "sampled_memory_peak_bytes": 124956672,
+          "cpu_seconds": 1.273173
+        },
+        {
+          "microvm_id": "576d9222-9d8a-4b86-b63a-c9ba4e7a2469",
+          "exit_code": 48,
+          "boot_config_ms": 48,
+          "channel_ms": 1632,
+          "total_ms": 1708,
+          "destroyed_at_epoch_seconds": 1797680694,
+          "sampled_memory_peak_bytes": 125353984,
+          "cpu_seconds": 1.306584
+        }
+      ],
+      "aggregate_memory_peak_bytes": 212242432,
+      "rootfs_hardlinks_max": 3,
+      "monitor_samples": 119
+    }
+  ]
+}

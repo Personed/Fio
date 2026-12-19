@@ -95,7 +95,9 @@ Atualização de encerramento em `4ff7dc7`: auditoria na pilha cumulativa `f55f1
 
 ### F16 · [#17](https://github.com/Personed/Fio/issues/17) · PR [#80](https://github.com/Personed/Fio/pull/80)
 
-Implementado: memória rastreável com fonte/revisão/escopo/validade/evidência, correção, esquecimento com apagamento, preferências revogáveis, decisões por trecho/cliente/objetivo/vigência e recuperação textual limitada com fontes incluídas. Testes cobriram projetos homônimos, substituição de origem, novo PR, cliente A/B, regra revogada, exclusão e isolamento. Alimentação automática, métricas e integração ao agente seguem pendentes.
+Implementado: memória rastreável com fonte/revisão/escopo/validade/evidência, correção, esquecimento com apagamento, preferências revogáveis, decisões por trecho/cliente/objetivo/vigência e recuperação textual limitada com fontes incluídas. Testes cobriram projetos homônimos, substituição de origem, novo PR, cliente A/B, regra revogada, exclusão e isolamento.
+
+Atualização de encerramento em `2ee2c1e`: auditoria na pilha cumulativa `f55f127` confirmou que os critérios de #17 estão cobertos. `./scripts/test_memory_flow.sh` passou novamente dentro de `just test`. O PR #80 agora usa `Closes #17`; a issue será fechada automaticamente quando a pilha for mergeada. Alimentação automática, métricas, interface específica e integração ao contexto do modelo pertencem às issues dependentes.
 
 ### F18 · [#19](https://github.com/Personed/Fio/issues/19) · PR [#81](https://github.com/Personed/Fio/pull/81)
 

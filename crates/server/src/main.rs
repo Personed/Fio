@@ -13,6 +13,7 @@ use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 mod auth;
+mod goals;
 mod integrations;
 
 #[derive(Clone)]
@@ -140,9 +141,38 @@ async fn openapi() -> Json<serde_json::Value> {
             },
             "/v1/webhooks/github": {
                 "post": {
-                    "summary": "Recebe eventos assinados de suspensão, remoção, renomeação e desinstalação",
-                    "responses": { "204": { "description": "Evento aplicado" }, "401": { "description": "Assinatura inválida" }, "202": { "description": "Evento ignorado" } }
+                    "summary": "Persiste eventos assinados antes de processá-los pela fila durável",
+                    "responses": { "202": { "description": "Evento persistido ou duplicado" }, "400": { "description": "Tipo, ação ou corpo inválido" }, "401": { "description": "Assinatura inválida" }, "413": { "description": "Corpo acima do limite" } }
                 }
+            },
+            "/v1/goals": {
+                "post": {
+                    "summary": "Cria objetivo versionado com chave idempotente e critérios",
+                    "responses": { "201": { "description": "Objetivo criado" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Chave reutilizada com payload diferente" } }
+                },
+                "get": {
+                    "summary": "Lista objetivos do espaço autenticado",
+                    "responses": { "200": { "description": "Objetivos" }, "401": { "description": "Sessão inválida" } }
+                }
+            },
+            "/v1/goals/{goal_id}": {
+                "get": {
+                    "summary": "Lê objetivo, critérios, revisão e próximo passo",
+                    "responses": { "200": { "description": "Objetivo" }, "404": { "description": "Objetivo ausente" } }
+                },
+                "patch": {
+                    "summary": "Edita objetivo com versão esperada e nova revisão",
+                    "responses": { "200": { "description": "Objetivo editado" }, "409": { "description": "Conflito de versão ou evento tardio" } }
+                }
+            },
+            "/v1/goals/{goal_id}/pause": {
+                "post": { "summary": "Pausa objetivo com versão esperada", "responses": { "200": { "description": "Pausado" }, "409": { "description": "Conflito" } } }
+            },
+            "/v1/goals/{goal_id}/resume": {
+                "post": { "summary": "Retoma objetivo pausado", "responses": { "200": { "description": "Retomado" }, "409": { "description": "Conflito" } } }
+            },
+            "/v1/goals/{goal_id}/cancel": {
+                "post": { "summary": "Cancela objetivo e ignora eventos tardios", "responses": { "200": { "description": "Cancelado" }, "409": { "description": "Conflito" } } }
             }
         }
     }))
@@ -178,6 +208,15 @@ fn app(state: AppState) -> Router {
             post(integrations::sync_installation),
         )
         .route("/v1/webhooks/github", post(integrations::webhook))
+        .route("/v1/goals", post(goals::create_goal).get(goals::list_goals))
+        .route(
+            "/v1/goals/{goal_id}",
+            get(goals::get_goal).patch(goals::patch_goal),
+        )
+        .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
+        .route("/v1/goals/{goal_id}/pause", post(goals::pause_goal))
+        .route("/v1/goals/{goal_id}/resume", post(goals::resume_goal))
+        .route("/v1/goals/{goal_id}/cancel", post(goals::cancel_goal))
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }

@@ -19,9 +19,7 @@ CREATE TABLE github_events (
     FOREIGN KEY (workspace_id, inbox_event_id)
         REFERENCES inbox_events (workspace_id, id),
     FOREIGN KEY (workspace_id, installation_id)
-        REFERENCES installations (workspace_id, id),
-    FOREIGN KEY (workspace_id, repository_id)
-        REFERENCES projects (workspace_id, id)
+        REFERENCES installations (workspace_id, id)
 );
 
 CREATE INDEX github_events_entity_idx

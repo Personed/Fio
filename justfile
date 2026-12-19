@@ -20,6 +20,7 @@ test:
     ./scripts/test_db_isolation.sh
     ./scripts/test_auth_flow.sh
     ./scripts/test_github_app_flow.sh
+    ./scripts/test_goal_flow.sh
     cd web && npm run build
 
 e2e:

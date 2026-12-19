@@ -33,9 +33,13 @@ Pendente: validação visual final, atualização final do PR e fechamento da is
 
 Implementado: núcleo PostgreSQL com RLS forçada, chaves compostas, contexto por transação, papéis sem bypass, projetos, objetivos, critérios, clientes e entregas. Testes reais com pool limitado, dois espaços, dois clientes, banco vazio e banco pré-existente passaram.
 
+Atualização de encerramento em `5ed8365`: auditoria na pilha cumulativa `f55f127` confirmou os critérios de #3 — migrações SQLx, chaves/referências compostas, RLS forçada, acesso sem contexto, troca de espaço na mesma conexão, referência cruzada, update/delete negados e dois destinatários do mesmo responsável. `./scripts/test_db_isolation.sh` passou novamente dentro de `just test`. O PR #67 agora usa `Closes #3`; a issue será fechada automaticamente quando a pilha for mergeada.
+
 ### F05 · [#6](https://github.com/Personed/Fio/issues/6) · PR [#69](https://github.com/Personed/Fio/pull/69)
 
 Implementado: modelo de estados independentes da entrega, histórico/replay, revisões, evidências compatíveis e reabertura sem destruir histórico. `docs/ESTADOS.md` registra invariantes.
+
+Atualização de encerramento em `3fd2d5f`: auditoria confirmou os critérios de #6, incluindo objetivo versionado completo, esperas com retomada, evidência compatível antes da conclusão, dimensões independentes e reabertura preservando histórico. Testes exaustivos de transição/replay passaram novamente dentro de `just test` na pilha `f55f127`. O PR #69 agora usa `Closes #6`; a issue será fechada automaticamente quando a pilha for mergeada.
 
 ### F03 · [#4](https://github.com/Personed/Fio/issues/4) · PR [#70](https://github.com/Personed/Fio/pull/70)
 
@@ -43,7 +47,9 @@ Implementado: login GitHub com state de uso único, identidade numérica estáve
 
 ### F04 · [#5](https://github.com/Personed/Fio/issues/5) · PR [#71](https://github.com/Personed/Fio/pull/71)
 
-Implementado: inbox/outbox transacionais, fila durável, índice global mínimo, leases com geração, recuperação, agenda, cancelamento, dead queue, deduplicação e reconciliação por recibo. Dois consumidores e geração antiga foram testados. Pendente ligar todos os handlers/provedores reais.
+Implementado: inbox/outbox transacionais, fila durável, índice global mínimo, leases com geração, recuperação, agenda, cancelamento, dead queue, deduplicação e reconciliação por recibo. Dois consumidores e geração antiga foram testados.
+
+Atualização de encerramento em `37e7a7c`: auditoria confirmou os critérios de #5 — intenção antes do efeito, leases/geração/lotes, retentativa/dead/cancelamento/arbitragem, recuperação sem resultado antigo, incerteza externa sem reenvio e deduplicação separada de transporte/efeito. A suíte `work_queue` passou novamente dentro de `just test` na pilha `f55f127`. O PR #71 agora usa `Closes #5`; a issue será fechada automaticamente quando a pilha for mergeada.
 
 ### F06 · [#7](https://github.com/Personed/Fio/issues/7) · PR [#72](https://github.com/Personed/Fio/pull/72)
 
@@ -73,7 +79,7 @@ Implementado: API de objetivos versionados com criação idempotente, leitura/li
 
 Evidência: teste PostgreSQL real cobriu duas abas, repetição de criação/edição/pausa, mesma chave com payload divergente, pausa antes do gatilho, cancelamento, edição tardia 409, histórico exposto e isolamento entre espaços. `just check`, `just test` e `just e2e` passaram em `b6a0bfe`.
 
-Pendente: ligar objetivos a webhooks, execução Firecracker, interface e critérios de aceite de negócio.
+Atualização de encerramento em `b6a0bfe`: auditoria confirmou os critérios de #11, incluindo critérios editáveis, prova/fontes/revisão e múltiplos PRs sem fechamento por associação. `./scripts/test_goal_flow.sh` passou novamente dentro de `just test` na pilha `f55f127`. O PR #75 agora usa `Closes #11`; a issue será fechada automaticamente quando a pilha for mergeada.
 
 ### F09 · [#10](https://github.com/Personed/Fio/issues/10) · PR [#76](https://github.com/Personed/Fio/pull/76)
 
@@ -81,7 +87,9 @@ Implementado: projeção transacional de fatos GitHub por projeto, HEAD/fonte, c
 
 ### F11 · [#12](https://github.com/Personed/Fio/issues/12) · PR [#77](https://github.com/Personed/Fio/pull/77)
 
-Implementado: retomada de objetivos por checks nomeados/SHA em eventos GitHub duráveis, sobrevivência a reinício, distinção entre check, teste funcional, revisão independente e publicação, falha/bloqueio e revisão substituída. Execução em microVM, interface e critérios de negócio seguem pendentes.
+Implementado: retomada de objetivos por checks nomeados/SHA em eventos GitHub duráveis, sobrevivência a reinício, distinção entre check, teste funcional, revisão independente e publicação, falha/bloqueio e revisão substituída.
+
+Atualização de encerramento em `4f0c43d`: auditoria confirmou os critérios de #12 — sinal correto único sem modelo, navegador fechado/reinício/reenvio, falha/revisão substituída/ausência de sinal e prova limitada ao check. `./scripts/test_github_app_flow.sh` passou novamente dentro de `just test` na pilha `f55f127`. O PR #77 agora usa `Closes #12`; a issue será fechada automaticamente quando a pilha for mergeada.
 
 ### F12 · [#13](https://github.com/Personed/Fio/issues/13) · PR [#78](https://github.com/Personed/Fio/pull/78)
 

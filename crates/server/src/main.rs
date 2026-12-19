@@ -1,0 +1,178 @@
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::{Json, Router};
+use fio_adapters::PostgresAdapter;
+use fio_app::{LiveStatus, ReadyStatus};
+use serde_json::json;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tower_http::trace::TraceLayer;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Clone)]
+struct AppState {
+    db: PostgresAdapter,
+    migrated: Arc<AtomicBool>,
+}
+
+async fn live() -> Json<LiveStatus> {
+    Json(LiveStatus::ok())
+}
+
+async fn ready(state: axum::extract::State<AppState>) -> impl IntoResponse {
+    if !state.migrated.load(Ordering::Relaxed) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ReadyStatus::unavailable()),
+        );
+    }
+
+    match state.db.ping().await {
+        Ok(()) => (StatusCode::OK, Json(ReadyStatus::ready())),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ReadyStatus::unavailable()),
+        ),
+    }
+}
+
+async fn migrate_when_available(db: PostgresAdapter, migrated: Arc<AtomicBool>) {
+    loop {
+        match sqlx::migrate!("../../migrations").run(db.pool()).await {
+            Ok(_) => {
+                migrated.store(true, Ordering::Relaxed);
+                tracing::info!("migrações aplicadas");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "aguardando PostgreSQL para aplicar migrações");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
+async fn openapi() -> Json<serde_json::Value> {
+    Json(json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Fio API",
+            "version": "0.1.0",
+            "description": "Contratos iniciais de saúde. Rotas de objetivos, integrações e cobrança entram nas próximas entregas."
+        },
+        "paths": {
+            "/health/live": {
+                "get": {
+                    "summary": "Indica que o processo está vivo",
+                    "responses": { "200": { "description": "Processo ativo" } }
+                }
+            },
+            "/health/ready": {
+                "get": {
+                    "summary": "Indica se dependências essenciais estão prontas",
+                    "responses": {
+                        "200": { "description": "Serviço pronto" },
+                        "503": { "description": "Dependência indisponível" }
+                    }
+                }
+            }
+        }
+    }))
+}
+
+fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/health/live", get(live))
+        .route("/health/ready", get(ready))
+        .route("/v1/openapi.json", get(openapi))
+        .with_state(state)
+        .layer(TraceLayer::new_for_http())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+
+    let database_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://fio:fio@127.0.0.1:5432/fio".to_string());
+    let bind = std::env::var("FIO_BIND").unwrap_or_else(|_| "127.0.0.1:4100".to_string());
+    let db = PostgresAdapter::lazy(&database_url, 4)?;
+    let migrated = Arc::new(AtomicBool::new(false));
+    tokio::spawn(migrate_when_available(db.clone(), migrated.clone()));
+    let address: SocketAddr = bind.parse()?;
+    let listener = tokio::net::TcpListener::bind(address).await?;
+
+    tracing::info!(%address, "servidor Fio ouvindo");
+    axum::serve(listener, app(AppState { db, migrated })).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppState, app};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use fio_adapters::PostgresAdapter;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn liveness_nao_depende_do_banco() {
+        let db = PostgresAdapter::lazy("postgres://fio:fio@127.0.0.1:1/fio", 1).unwrap();
+        let response = app(AppState {
+            db,
+            migrated: Arc::new(AtomicBool::new(false)),
+        })
+        .oneshot(
+            Request::builder()
+                .uri("/health/live")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn openapi_esta_disponivel_sem_banco() {
+        let db = PostgresAdapter::lazy("postgres://fio:fio@127.0.0.1:1/fio", 1).unwrap();
+        let response = app(AppState {
+            db,
+            migrated: Arc::new(AtomicBool::new(false)),
+        })
+        .oneshot(
+            Request::builder()
+                .uri("/v1/openapi.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn readiness_falha_quando_banco_esta_indisponivel() {
+        let db = PostgresAdapter::lazy("postgres://fio:fio@127.0.0.1:1/fio", 1).unwrap();
+        let response = app(AppState {
+            db,
+            migrated: Arc::new(AtomicBool::new(true)),
+        })
+        .oneshot(
+            Request::builder()
+                .uri("/health/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}

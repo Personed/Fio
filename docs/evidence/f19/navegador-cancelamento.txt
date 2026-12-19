@@ -1,0 +1,1 @@
+69b27cf5-2c8a-4aef-a3b6-2ea5b3afca9e|applied|2|approve|cancel_plan|aprovado pelo responsável no painel|42fe90bb6701e5f5|{"kind": "cancel_plan", "plan_status": "cancelled"}|2026-12-17 19:01:57.555576+00

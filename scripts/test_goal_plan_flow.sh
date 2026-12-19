@@ -127,6 +127,12 @@ api_patch() {
     -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" \
     -d "$payload" "$base$path"
 }
+api_get() {
+  local path="$1" out="$2"
+  curl -sS -o "$out" -w '%{http_code}' \
+    -H "Cookie: fio_session=$owner_session" \
+    "$base$path"
+}
 invalid_source_payload=$(python3 - <<'PY'
 import json
 print(json.dumps({
@@ -943,9 +949,607 @@ assert resolved['acceptance_criteria']==['relatório igual ao checkout em homolo
 assert resolved['deadline']=='sem prazo fixo; urgência significa prioridade alta', resolved
 PY
 
+# Concessão F18 individual usada para comprovar invalidação quando a permissão é removida.
+decision_grant=dddddddd-dddd-dddd-dddd-dddddddddddd
+db_at_workspace "INSERT INTO tool_grants (workspace_id, id, capability, project_id, goal_id, max_cost_amount, currency, uses_allowed, valid_until, revision, created_by_user_id) VALUES ('$workspace', '$decision_grant', 'read', '$project', '$goal_id', 1, 'USD', 5, now() + interval '1 day', 1, '$user')" >/dev/null
+
+# F19: transformar o primeiro passo do plano recém-ativado em uma decisão real de escopo.
+# A alteração direta é apenas o estado inicial controlado; a materialização, validação,
+# concorrência, aplicação única e retomada acontecem pelos contratos do servidor/fila.
+decision_control_step=$(db_at_workspace "SELECT id FROM goal_plan_steps WHERE plan_id='$plan_missing' AND seq=1")
+db_at_workspace "UPDATE goal_plan_steps SET status='blocked', last_error='falha sintética controlada para decisão', finished_at=now(), updated_at=now() WHERE id='$decision_control_step'" >/dev/null
+db_at_workspace "UPDATE goal_plans SET status='paused', updated_at=now() WHERE id='$plan_missing'" >/dev/null
+db_at_workspace "UPDATE job_queue_index queue SET state='cancelled', lease_owner=NULL, lease_expires_at_unix=NULL, updated_at=now() FROM jobs job WHERE queue.workspace_id=job.workspace_id AND queue.id=job.id AND job.kind='agent.plan_step' AND job.payload->>'plan_id'='$plan_missing' AND queue.state='pending'" >/dev/null
+
+status=$(api_get "/v1/decisions" /tmp/fio-decision-list.json)
+[[ "$status" == "200" ]]
+python3 - "$plan_missing" <<'PY'
+import json,sys
+plan_id=sys.argv[1]
+data=json.load(open('/tmp/fio-decision-list.json'))['decisions']
+assert len(data) >= 6, len(data)
+row=next(item for item in data if item['evidence'].get('plan_id')==plan_id)
+assert row['kind']=='scope' and row['status']=='pending', row
+assert row['target']['type']=='goal_plan_step' and len(row['target']['digest'])==64, row
+assert row['recommendation_key']=='hold_for_scope_change', row
+assert len(row['alternatives'])==3, row['alternatives']
+assert row['affected_projects'], row
+assert row['cost_delta_amount']==0 and row['currency']=='USD', row
+assert 'permanece' in row['refusal_effect'] or 'mantém' in row['refusal_effect'], row
+assert row['valid_until'] > row['valid_from'], row
+print(row['id']+':'+str(row['version']))
+PY
+retry_parts=$(python3 - "$plan_missing" <<'PY'
+import json,sys
+plan_id=sys.argv[1]
+data=json.load(open('/tmp/fio-decision-list.json'))['decisions']
+row=next(item for item in data if item['evidence'].get('plan_id')==plan_id)
+print(row['id']+' '+str(row['version']))
+PY
+)
+retry_decision=${retry_parts%% *}
+retry_version=${retry_parts##* }
+status=$(api_get "/v1/decisions/$retry_decision" /tmp/fio-decision-detail-created.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+data=json.load(open('/tmp/fio-decision-detail-created.json'))
+assert any(event['event_type']=='created' for event in data['events']), data['events']
+PY
+
+wrong_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"retry_once","reason":"versão errada"}' "$((retry_version + 1))")
+status=$(api_post "/v1/decisions/$retry_decision/resolve" "$wrong_payload" /tmp/fio-decision-wrong-version.json)
+[[ "$status" == "409" ]]
+grep -q decision_version_conflict /tmp/fio-decision-wrong-version.json
+
+python3 - "$retry_version" <<'PY' >/tmp/fio-decision-approve-payload.json
+import json,sys
+print(json.dumps({'expected_version':int(sys.argv[1]),'action':'approve','alternative_key':'retry_once','reason':'falha transitória sintética; repetir uma vez'}))
+PY
+approve_payload=$(cat /tmp/fio-decision-approve-payload.json)
+curl -sS -o /tmp/fio-decision-approve-a.json -w '%{http_code}'   -X POST -H 'content-type: application/json'   -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf"   -d "$approve_payload" "$base/v1/decisions/$retry_decision/resolve" >/tmp/fio-decision-approve-a.status &
+approve_a_pid=$!
+curl -sS -o /tmp/fio-decision-approve-b.json -w '%{http_code}'   -X POST -H 'content-type: application/json'   -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf"   -d "$approve_payload" "$base/v1/decisions/$retry_decision/resolve" >/tmp/fio-decision-approve-b.status &
+approve_b_pid=$!
+wait "$approve_a_pid" "$approve_b_pid"
+approve_a_status=$(cat /tmp/fio-decision-approve-a.status)
+approve_b_status=$(cat /tmp/fio-decision-approve-b.status)
+python3 - "$approve_a_status" "$approve_b_status" <<'PY'
+import sys
+statuses=sorted([sys.argv[1],sys.argv[2]])
+assert statuses==['200','409'], statuses
+PY
+python3 - <<'PY'
+import json,os
+for name in ('a','b'):
+ data=json.load(open(f'/tmp/fio-decision-approve-{name}.json'))
+ if 'decision' in data:
+  decision=data['decision']
+  assert decision['status']=='applied', decision
+  assert decision['response']['action']=='approve', decision
+  assert decision['response']['alternative_key']=='retry_once', decision
+  assert len(decision['response']['digest'])==64, decision
+  assert decision['response']['version']==decision['version']-1, decision
+  assert decision['response']['responded_by_user_id'], decision
+  assert decision['application_result']['kind']=='retry_step', decision
+  assert decision['application_result']['job_id'], decision
+  open('/tmp/fio-decision-applied.json','w').write(json.dumps(data))
+ else:
+  assert data['error'] in ('decision_not_pending','decision_version_conflict'), data
+assert os.path.exists('/tmp/fio-decision-applied.json')
+PY
+retry_job=$(python3 -c 'import json; print(json.load(open("/tmp/fio-decision-applied.json"))["decision"]["application_result"]["job_id"])')
+retry_state=$(db_at_workspace "SELECT (SELECT status FROM goal_plan_steps WHERE id='$decision_control_step') || ':' || (SELECT status FROM goal_plans WHERE id='$plan_missing') || ':' || (SELECT state FROM job_queue_index WHERE id='$retry_job')")
+[[ "$retry_state" == "pending:active:pending" ]]
+run_worker /tmp/fio-plan-worker-decision-retry.json
+python3 - <<'PY'
+import json
+run=json.load(open('/tmp/fio-plan-worker-decision-retry.json'))
+assert run['processed'] is True and run['outcome']=='succeeded', run
+PY
+retry_step_result=$(db_at_workspace "SELECT result->>'kind' FROM goal_plan_steps WHERE id='$decision_control_step'")
+[[ "$retry_step_result" == "project_read" ]]
+status=$(api_post "/v1/decisions/$retry_decision/resolve" "$approve_payload" /tmp/fio-decision-reapply.json)
+[[ "$status" == "409" ]]
+grep -q decision_not_pending /tmp/fio-decision-reapply.json
+status=$(api_get "/v1/decisions/$retry_decision" /tmp/fio-decision-detail-applied.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+data=json.load(open('/tmp/fio-decision-detail-applied.json'))
+kinds=[event['event_type'] for event in data['events']]
+assert 'created' in kinds and 'approved' in kinds and 'applied' in kinds, kinds
+PY
+
+decision_lookup() {
+  local plan_lookup="$1"
+  python3 - "$plan_lookup" <<'PY'
+import json,sys
+plan_id=sys.argv[1]
+data=json.load(open('/tmp/fio-decision-list.json'))['decisions']
+row=next(item for item in data if item['evidence'].get('plan_id')==plan_id)
+print(row['id']+' '+str(row['version']))
+PY
+}
+respond_simple() {
+  local decision="$1" version="$2" payload="$3" out="$4"
+  api_post "/v1/decisions/$decision/resolve" "$payload" "$out"
+}
+
+parts=$(decision_lookup "$plan_tool_revision")
+defer_decision=${parts%% *}; defer_version=${parts##* }
+defer_payload=$(printf '{"expected_version":%s,"action":"defer","defer_minutes":5,"reason":"aguardar revisão humana do escopo"}' "$defer_version")
+status=$(respond_simple "$defer_decision" "$defer_version" "$defer_payload" /tmp/fio-decision-defer.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+row=json.load(open('/tmp/fio-decision-defer.json'))['decision']
+assert row['status']=='deferred' and row['deferred_until'], row
+assert row['response']['action']=='defer', row
+PY
+db_at_workspace "UPDATE human_decisions SET deferred_until=now()-interval '1 second' WHERE id='$defer_decision'" >/dev/null
+status=$(api_get "/v1/decisions" /tmp/fio-decision-list-reopened.json)
+[[ "$status" == "200" ]]
+python3 - "$defer_decision" <<'PY'
+import json,sys
+rows=json.load(open('/tmp/fio-decision-list-reopened.json'))['decisions']
+row=next(item for item in rows if item['id']==sys.argv[1])
+assert row['status']=='pending' and row['version']>=2, row
+PY
+
+parts=$(decision_lookup "$plan_current")
+refuse_decision=${parts%% *}; refuse_version=${parts##* }
+refuse_payload=$(printf '{"expected_version":%s,"action":"refuse","reason":"não repetir porque a autorização do objetivo expirou"}' "$refuse_version")
+status=$(respond_simple "$refuse_decision" "$refuse_version" "$refuse_payload" /tmp/fio-decision-refuse.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+row=json.load(open('/tmp/fio-decision-refuse.json'))['decision']
+assert row['status']=='refused' and row['response']['digest'], row
+assert row['application_result']['kind']=='refused', row
+PY
+
+parts=$(decision_lookup "$plan_duration")
+expired_decision=${parts%% *}; expired_version=${parts##* }
+db_at_workspace "UPDATE human_decisions SET valid_from=now()-interval '2 days', valid_until=now()-interval '1 day' WHERE id='$expired_decision'" >/dev/null
+expired_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tarde demais"}' "$expired_version")
+status=$(respond_simple "$expired_decision" "$expired_version" "$expired_payload" /tmp/fio-decision-expired.json)
+[[ "$status" == "409" ]]
+grep -q decision_expired /tmp/fio-decision-expired.json
+expired_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$expired_decision'")
+[[ "$expired_state" == "expired" ]]
+
+parts=$(decision_lookup "$plan_boundary")
+head_decision=${parts%% *}; head_version=${parts##* }
+old_head=$(db_at_workspace "SELECT COALESCE(head_sha,'') FROM projects WHERE id='$project'")
+db_at_workspace "UPDATE projects SET head_sha='deadbeefdecisao' WHERE id='$project'" >/dev/null
+head_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após novo HEAD"}' "$head_version")
+status=$(respond_simple "$head_decision" "$head_version" "$head_payload" /tmp/fio-decision-head-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-head-stale.json
+db_at_workspace "UPDATE projects SET head_sha=NULLIF('$old_head','') WHERE id='$project'" >/dev/null
+head_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$head_decision'")
+[[ "$head_state" == "superseded" ]]
+
+parts=$(decision_lookup "$plan_policy")
+permission_decision=${parts%% *}; permission_version=${parts##* }
+status=$(api_post "/v1/tool-grants/$decision_grant/revoke" '{"reason":"permissão removida para prova de invalidação"}' /tmp/fio-grant-revoke.json)
+[[ "$status" == "200" ]]
+permission_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após permissão removida"}' "$permission_version")
+status=$(respond_simple "$permission_decision" "$permission_version" "$permission_payload" /tmp/fio-decision-permission-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-permission-stale.json
+permission_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$permission_decision'")
+[[ "$permission_state" == "superseded" ]]
+
+parts=$(decision_lookup "$plan_repeat")
+budget_decision=${parts%% *}; budget_version=${parts##* }
+db_at_workspace "UPDATE goals SET budget_amount=budget_amount-1 WHERE id='$goal_id'" >/dev/null
+budget_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após reduzir orçamento"}' "$budget_version")
+status=$(respond_simple "$budget_decision" "$budget_version" "$budget_payload" /tmp/fio-decision-budget-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-budget-stale.json
+budget_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$budget_decision'")
+[[ "$budget_state" == "superseded" ]]
+
+# Ao mudar o alvo, uma substituta pode ser materializada, mas nunca deve coexistir
+# com a decisão antiga pendente/adiada para o mesmo passo.
+status=$(api_get "/v1/decisions" /tmp/fio-decision-list-reconciled.json)
+[[ "$status" == "200" ]]
+python3 - "$plan_repeat" <<'PY'
+import json,sys,collections
+initial=json.load(open('/tmp/fio-decision-list.json'))['decisions']
+final=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
+old=next(item for item in initial if item['evidence'].get('plan_id')==sys.argv[1])
+same_step=[item for item in final if item['target']['id']==old['target']['id']]
+active=[item for item in same_step if item['status'] in ('pending','deferred')]
+assert len(active)==1, same_step
+assert active[0]['id']!=old['id'], active
+assert active[0]['target']['digest']!=old['target']['digest'], active
+by_step=collections.defaultdict(list)
+for item in final:
+ if item['status'] in ('pending','deferred'):
+  by_step[item['target']['id']].append(item['id'])
+duplicates={step:ids for step,ids in by_step.items() if len(ids)>1}
+assert not duplicates, duplicates
+PY
+
+# Alteração pública do plano invalida uma decisão pendente para a revisão/digest antigos.
+parts=$(python3 - "$plan_repeat" <<'PY'
+import json,sys
+rows=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
+row=next(item for item in rows if item['evidence'].get('plan_id')==sys.argv[1] and item['status']=='pending')
+print(row['id']+' '+str(row['version']))
+PY
+)
+plan_change_decision=${parts%% *}; plan_change_version=${parts##* }
+repeat_plan_revision=$(db_at_workspace "SELECT revision FROM goal_plans WHERE id='$plan_repeat'")
+cancel_repeat_payload=$(printf '{"expected_revision":%s,"reason":"plano alterado/cancelado antes da decisão pendente"}' "$repeat_plan_revision")
+status=$(api_post "/v1/goal-plans/$plan_repeat/cancel" "$cancel_repeat_payload" /tmp/fio-plan-repeat-cancel-for-decision.json)
+[[ "$status" == "200" ]]
+plan_change_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após alteração do plano"}' "$plan_change_version")
+status=$(respond_simple "$plan_change_decision" "$plan_change_version" "$plan_change_payload" /tmp/fio-decision-plan-change-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-plan-change-stale.json
+plan_change_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$plan_change_decision'")
+[[ "$plan_change_state" == "superseded" ]]
+cp /tmp/fio-decision-plan-change-stale.json docs/evidence/f19/decisao-alteracao-plano.json
+
+parts=$(python3 - "$plan_policy" <<'PY'
+import json,sys
+rows=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
+row=next(item for item in rows if item['evidence'].get('plan_id')==sys.argv[1] and item['status']=='pending')
+print(row['id']+' '+str(row['version']))
+PY
+)
+registry_decision=${parts%% *}; registry_version=${parts##* }
+db_at_workspace "UPDATE tool_registry SET enabled=false WHERE key='project.read'" >/dev/null
+registry_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após desabilitar ferramenta"}' "$registry_version")
+status=$(api_post "/v1/decisions/$registry_decision/resolve" "$registry_payload" /tmp/fio-decision-registry-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-registry-stale.json
+db_at_workspace "UPDATE tool_registry SET enabled=true WHERE key='project.read'" >/dev/null
+registry_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$registry_decision'")
+[[ "$registry_state" == "superseded" ]]
+
+parts=$(python3 - "$plan_event_failure" <<'PY'
+import json,sys
+rows=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
+row=next(item for item in rows if item['evidence'].get('plan_id')==sys.argv[1] and item['status']=='pending')
+print(row['id']+' '+str(row['version']))
+PY
+)
+cancel_decision=${parts%% *}; cancel_version=${parts##* }
+cancel_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"cancel_plan","reason":"falha externa confirmada; cancelar este plano"}' "$cancel_version")
+status=$(api_post "/v1/decisions/$cancel_decision/resolve" "$cancel_payload" /tmp/fio-decision-cancel.json)
+[[ "$status" == "200" ]]
+python3 - <<'PY'
+import json
+row=json.load(open('/tmp/fio-decision-cancel.json'))['decision']
+assert row['status']=='applied', row
+assert row['response']['alternative_key']=='cancel_plan', row
+assert row['application_result']['kind']=='cancel_plan', row
+PY
+cancel_plan_state=$(db_at_workspace "SELECT status || ':' || COALESCE((interruption->>'kind'),'') FROM goal_plans WHERE id='$plan_event_failure'")
+[[ "$cancel_plan_state" == "cancelled:cancelled" ]]
+
+# Salvar regra delimitada é uma ação separada do aceite pontual: valida projeto,
+# versão da decisão, trecho, texto e validade, e entra na memória real usada pelo contexto.
+rule_base_version=$(python3 - <<'PY'
+import json
+print(json.load(open('/tmp/fio-decision-cancel.json'))['decision']['version'])
+PY
+)
+wrong_rule_payload=$(python3 - "$rule_base_version" <<'PY'
+import json,sys
+print(json.dumps({"expected_version":int(sys.argv[1]),"project_id":"00000000-0000-0000-0000-000000000999","approved_excerpt":"falha externa confirmada","rule_text":"regra fora do projeto afetado","valid_hours":24}))
+PY
+)
+status=$(api_post "/v1/decisions/$cancel_decision/rules" "$wrong_rule_payload" /tmp/fio-decision-rule-wrong-project.json)
+[[ "$status" == "400" ]]
+grep -q decision_rule_project_out_of_scope /tmp/fio-decision-rule-wrong-project.json
+rule_payload=$(python3 - "$rule_base_version" "$project" <<'PY'
+import json,sys
+print(json.dumps({"expected_version":int(sys.argv[1]),"project_id":sys.argv[2],"approved_excerpt":"falha externa confirmada; cancelar este plano","rule_text":"cancelar somente este plano quando o check externo nomeado falhar","valid_hours":24}))
+PY
+)
+status=$(api_post "/v1/decisions/$cancel_decision/rules" "$rule_payload" /tmp/fio-decision-rule-saved.json)
+[[ "$status" == "201" ]]
+python3 - "$cancel_decision" "$project" "$goal_id" <<'PY' >/tmp/fio-decision-rule.ids
+import json,sys
+row=json.load(open('/tmp/fio-decision-rule-saved.json'))['rule']
+assert row['project_id']==sys.argv[2], row
+assert row['goal_id']==sys.argv[3], row
+assert row['client_key']=='', row
+assert row['decision']=='cancelar somente este plano quando o check externo nomeado falhar', row
+assert row['source_revision'].startswith(f"human_decision:{sys.argv[1]}:response_version:1:target:"), row
+assert row['valid_until'], row
+print(row['id']+' '+row['source_revision'])
+PY
+rule_id=$(cut -d' ' -f1 /tmp/fio-decision-rule.ids)
+rule_source=$(cut -d' ' -f2 /tmp/fio-decision-rule.ids)
+status=$(api_post "/v1/decisions/$cancel_decision/rules" "$rule_payload" /tmp/fio-decision-rule-repeat.json)
+[[ "$status" == "200" ]]
+repeat_rule=$(python3 -c 'import json; print(json.load(open("/tmp/fio-decision-rule-repeat.json"))["rule"]["id"])')
+[[ "$repeat_rule" == "$rule_id" ]]
+rule_count=$(db_at_workspace "SELECT count(*) FROM memory_decisions WHERE source_revision='$rule_source'")
+[[ "$rule_count" == "1" ]]
+changed_rule_payload=$(python3 - "$rule_base_version" "$project" <<'PY'
+import json,sys
+print(json.dumps({"expected_version":int(sys.argv[1]),"project_id":sys.argv[2],"approved_excerpt":"falha externa confirmada; cancelar este plano","rule_text":"regra diferente para o mesmo aceite","valid_hours":24}))
+PY
+)
+status=$(api_post "/v1/decisions/$cancel_decision/rules" "$changed_rule_payload" /tmp/fio-decision-rule-changed.json)
+[[ "$status" == "409" ]]
+grep -q decision_rule_already_saved /tmp/fio-decision-rule-changed.json
+saved_rule_state=$(db_at_workspace "SELECT saved_rule_id FROM human_decisions WHERE id='$cancel_decision'")
+[[ "$saved_rule_state" == "$rule_id" ]]
+rule_event_count=$(db_at_workspace "SELECT count(*) FROM human_decision_events WHERE decision_id='$cancel_decision' AND event_type='rule_saved'")
+[[ "$rule_event_count" == "1" ]]
+status=$(api_get "/v1/projects/$project/memory/context?goal_id=$goal_id&query=cancelar" /tmp/fio-decision-rule-context.json)
+[[ "$status" == "200" ]]
+python3 - "$rule_id" <<'PY'
+import json,sys
+ctx=json.load(open('/tmp/fio-decision-rule-context.json'))
+item=next((item for item in ctx['items'] if item['type']=='decision' and item['id']==sys.argv[1]), None)
+assert item, ctx
+assert 'cancelar somente este plano' in item['decision'], item
+PY
+
+# F19 envio: a decisão pontual liga destinatário, texto exato, mídia por digest,
+# ambiente de teste, custo/reserva e validade; aprovar cria intenção durável na outbox,
+# sem declarar envio/entrega externa.
+client_payload=$(python3 - <<'PY'
+import json
+print(json.dumps({'idempotency_key':'cliente-envio-f19','external_ref':'cliente-envio-f19','display_name':'Cliente Envio F19','contact_name':'Contato Envio','contact_email':'contato.envio@example.test'}))
+PY
+)
+status=$(api_post "/v1/clients" "$client_payload" /tmp/fio-send-client.json)
+[[ "$status" == "201" ]]
+send_client=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-client.json"))["id"])')
+send_recipient=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-client.json"))["contact"]["id"])')
+send_goal_payload=$(python3 - "$project" "$send_client" "$send_recipient" <<'PY'
+import json,sys
+print(json.dumps({
+ 'idempotency_key':'objetivo-envio-f19','title':'Avisar cliente sobre homologação','action':'comunicar resultado em teste',
+ 'success_condition':'mensagem de teste autorizada sem envio externo','project_id':sys.argv[1],'priority':40,'budget_amount':10,'budget_currency':'USD',
+ 'request_text':'Cliente pediu retorno sobre a homologação.','expected_outcome':'Resposta de teste preparada com conteúdo exato.','request_origin':'manual_paste',
+ 'clients':[{'client_id':sys.argv[2],'recipient_id':sys.argv[3],'role':'primary'}],
+ 'criteria':[{'key':'envio','description':'retorno de teste preparado','required':True,'expected_proof':{'kind':'message'},'review_policy':'standard'}]
+}))
+PY
+)
+status=$(api_post "/v1/goals" "$send_goal_payload" /tmp/fio-send-goal.json)
+[[ "$status" == "201" ]]
+send_goal=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-goal.json"))["id"])')
+send_recipient_other=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee
+db_at_workspace "INSERT INTO recipients (workspace_id, id, client_id, display_name, email, channel) VALUES ('$workspace', '$send_recipient_other', '$send_client', 'Outro Contato', 'outro.contato@example.test', 'email')" >/dev/null
+send_payload=$(python3 - "$project" "$send_client" "$send_recipient" <<'PY'
+import json,sys
+print(json.dumps({
+ 'idempotency_key':'envio-f19-um','project_id':sys.argv[1],'client_id':sys.argv[2],'recipient_id':sys.argv[3],
+ 'purpose':'delivery_update','exact_text':'Homologação concluída em teste.\nNenhuma ação é necessária agora.',
+ 'media':[{'kind':'file','label':'captura sintética da homologação','digest':'b'*64,'source_key':'arquivo-checkout'}]
+}))
+PY
+)
+curl -sS -o /tmp/fio-send-create-a.json -w '%{http_code}' -X POST -H 'content-type: application/json' -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" -d "$send_payload" "$base/v1/goals/$send_goal/send-decisions" >/tmp/fio-send-create-a.status &
+create_a_pid=$!
+curl -sS -o /tmp/fio-send-create-b.json -w '%{http_code}' -X POST -H 'content-type: application/json' -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" -d "$send_payload" "$base/v1/goals/$send_goal/send-decisions" >/tmp/fio-send-create-b.status &
+create_b_pid=$!
+wait "$create_a_pid" "$create_b_pid"
+python3 - <<'PY'
+import json
+statuses=sorted([open('/tmp/fio-send-create-a.status').read(),open('/tmp/fio-send-create-b.status').read()])
+assert statuses==['200','201'], statuses
+a=json.load(open('/tmp/fio-send-create-a.json'))
+b=json.load(open('/tmp/fio-send-create-b.json'))
+assert a['decision_id']==b['decision_id'], (a,b)
+assert a['send_request']['id']==b['send_request']['id'], (a,b)
+with open('/tmp/fio-send-decision-created.json','w') as output:
+ json.dump(a,output)
+PY
+python3 - <<'PY'
+import json
+body=json.load(open('/tmp/fio-send-decision-created.json'))
+req=body['send_request']
+assert req['status']=='pending_approval', req
+assert req['environment']=='test', req
+assert req['estimated_cost_amount']==1, req
+assert req['media'][0]['digest']=='b'*64, req
+assert body['decision_id'], body
+PY
+send_request=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-created.json"))["send_request"]["id"])')
+send_decision=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-created.json"))["decision_id"])')
+send_reservation=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-created.json"))["send_request"]["reservation_key"])')
+reservation_state=$(db_at_workspace "SELECT state || ':' || worst_case_amount FROM cost_reservations WHERE operation_kind='message' AND operation_key='$send_reservation'")
+[[ "$reservation_state" == "reserved:1" ]]
+status=$(api_post "/v1/goals/$send_goal/send-decisions" "$send_payload" /tmp/fio-send-decision-repeat.json)
+[[ "$status" == "200" ]]
+repeat_send_decision=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-repeat.json"))["decision_id"])')
+[[ "$repeat_send_decision" == "$send_decision" ]]
+send_request_count=$(db_at_workspace "SELECT count(*) FROM send_requests WHERE idempotency_key='envio-f19-um'")
+[[ "$send_request_count" == "1" ]]
+conflict_payload=$(python3 - "$project" "$send_client" "$send_recipient_other" <<'PY'
+import json,sys
+print(json.dumps({'idempotency_key':'envio-f19-um','project_id':sys.argv[1],'client_id':sys.argv[2],'recipient_id':sys.argv[3],'purpose':'delivery_update','exact_text':'texto diferente','media':[]}))
+PY
+)
+status=$(api_post "/v1/goals/$send_goal/send-decisions" "$conflict_payload" /tmp/fio-send-decision-conflict.json)
+[[ "$status" == "409" ]]
+grep -q send_operation_conflict /tmp/fio-send-decision-conflict.json
+status=$(api_get "/v1/decisions" /tmp/fio-send-decision-list.json)
+[[ "$status" == "200" ]]
+python3 - "$send_decision" <<'PY' >/tmp/fio-send-decision-version
+import json,sys
+row=next(item for item in json.load(open('/tmp/fio-send-decision-list.json'))['decisions'] if item['id']==sys.argv[1])
+assert row['kind']=='send', row
+assert row['target']['type']=='message_send', row
+assert row['cost_delta_amount']==1, row
+ev=row['evidence']
+assert ev['recipient_destination']=='contato.envio@example.test', ev
+assert ev['environment']=='test', ev
+assert 'Homologação concluída' in ev['exact_text'], ev
+assert ev['media'][0]['digest']=='b'*64, ev
+assert len(row['target']['digest'])==64, row
+print(row['version'])
+PY
+send_version=$(cat /tmp/fio-send-decision-version)
+wrong_destination_payload=$(python3 - "$send_version" "$send_recipient_other" <<'PY'
+import json,sys
+print(json.dumps({'expected_version':int(sys.argv[1]),'action':'approve','alternative_key':'authorize_send','reason':'tentativa em outro destino','recipient_id':sys.argv[2],'destination':'outro.contato@example.test'}))
+PY
+)
+status=$(api_post "/v1/decisions/$send_decision/resolve" "$wrong_destination_payload" /tmp/fio-send-wrong-destination.json)
+[[ "$status" == "409" ]]
+grep -q decision_target_mismatch /tmp/fio-send-wrong-destination.json
+authorize_payload=$(python3 - "$send_version" <<'PY'
+import json,sys
+print(json.dumps({'expected_version':int(sys.argv[1]),'action':'approve','alternative_key':'authorize_send','reason':'destinatário, texto, mídia, ambiente e custo conferidos'}))
+PY
+)
+curl -sS -o /tmp/fio-send-approve-a.json -w '%{http_code}' -X POST -H 'content-type: application/json' -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" -d "$authorize_payload" "$base/v1/decisions/$send_decision/resolve" >/tmp/fio-send-approve-a.status &
+send_a_pid=$!
+curl -sS -o /tmp/fio-send-approve-b.json -w '%{http_code}' -X POST -H 'content-type: application/json' -H "Cookie: fio_session=$owner_session; fio_csrf=$owner_csrf" -H "x-fio-csrf: $owner_csrf" -d "$authorize_payload" "$base/v1/decisions/$send_decision/resolve" >/tmp/fio-send-approve-b.status &
+send_b_pid=$!
+wait "$send_a_pid" "$send_b_pid"
+send_a_status=$(cat /tmp/fio-send-approve-a.status)
+send_b_status=$(cat /tmp/fio-send-approve-b.status)
+python3 - "$send_a_status" "$send_b_status" <<'PY'
+import sys
+assert sorted([sys.argv[1],sys.argv[2]])==['200','409'], [sys.argv[1],sys.argv[2]]
+PY
+python3 - <<'PY'
+import json,os
+for name in ('a','b'):
+ path=f'/tmp/fio-send-approve-{name}.json'
+ if os.path.getsize(path):
+  data=json.load(open(path))
+  if 'decision' in data:
+   row=data['decision']
+   assert row['status']=='applied', row
+   assert row['application_result']['kind']=='send_queued', row
+   assert row['application_result']['delivery_state']=='not_dispatched', row
+PY
+send_request_state=$(db_at_workspace "SELECT status FROM send_requests WHERE id='$send_request'")
+[[ "$send_request_state" == "queued" ]]
+outbox_count=$(db_at_workspace "SELECT count(*) FROM outbox_messages WHERE business_effect_key='send-decision:$send_decision'")
+[[ "$outbox_count" == "1" ]]
+outbox_state=$(db_at_workspace "SELECT om.channel || ':' || om.destination || ':' || qi.state FROM outbox_messages om JOIN outbox_queue_index qi ON qi.workspace_id=om.workspace_id AND qi.id=om.id WHERE om.business_effect_key='send-decision:$send_decision'")
+[[ "$outbox_state" == "email:contato.envio@example.test:pending" ]]
+outbox_text=$(db_at_workspace "SELECT (payload->>'text') LIKE 'Homologação concluída em teste.%' FROM outbox_messages WHERE business_effect_key='send-decision:$send_decision'")
+[[ "$outbox_text" == "t" ]]
+reservation_after_send=$(db_at_workspace "SELECT state FROM cost_reservations WHERE operation_kind='message' AND operation_key='$send_reservation'")
+[[ "$reservation_after_send" == "reserved" ]]
+usage_after_send=$(db_at_workspace "SELECT count(*) FROM usage_entries ue JOIN cost_reservations cr ON cr.workspace_id=ue.workspace_id AND cr.id=ue.reservation_id WHERE cr.operation_key='$send_reservation'")
+[[ "$usage_after_send" == "0" ]]
+status=$(api_post "/v1/decisions/$send_decision/resolve" "$authorize_payload" /tmp/fio-send-reapply.json)
+[[ "$status" == "409" ]]
+
+# Uma segunda decisão comprova invalidação quando o destinatário exibido muda antes da resposta.
+send_payload_two=$(python3 - "$project" "$send_client" "$send_recipient" <<'PY'
+import json,sys
+print(json.dumps({'idempotency_key':'envio-f19-dois','project_id':sys.argv[1],'client_id':sys.argv[2],'recipient_id':sys.argv[3],'purpose':'delivery_update','exact_text':'Segundo aviso de teste.','media':[]}))
+PY
+)
+status=$(api_post "/v1/goals/$send_goal/send-decisions" "$send_payload_two" /tmp/fio-send-decision-two.json)
+[[ "$status" == "201" ]]
+send_decision_two=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-two.json"))["decision_id"])')
+send_request_two=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-two.json"))["send_request"]["id"])')
+send_reservation_two=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-two.json"))["send_request"]["reservation_key"])')
+db_at_workspace "UPDATE recipients SET email='destinatario.alterado@example.test' WHERE id='$send_recipient'" >/dev/null
+stale_send_payload=$(python3 - <<'PY'
+import json
+print(json.dumps({'expected_version':1,'action':'approve','alternative_key':'authorize_send','reason':'tentativa após mudança de destinatário'}))
+PY
+)
+status=$(api_post "/v1/decisions/$send_decision_two/resolve" "$stale_send_payload" /tmp/fio-send-stale-recipient.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-send-stale-recipient.json
+send_two_state=$(db_at_workspace "SELECT status FROM send_requests WHERE id='$send_request_two'")
+[[ "$send_two_state" == "superseded" ]]
+reservation_two_state=$(db_at_workspace "SELECT state FROM cost_reservations WHERE operation_kind='message' AND operation_key='$send_reservation_two'")
+[[ "$reservation_two_state" == "released" ]]
+outbox_two_count=$(db_at_workspace "SELECT count(*) FROM outbox_messages WHERE business_effect_key='send-decision:$send_decision_two'")
+[[ "$outbox_two_count" == "0" ]]
+
+# Recusa de envio libera a reserva e não cria intenção externa.
+send_payload_three=$(python3 - "$project" "$send_client" "$send_recipient" <<'PY'
+import json,sys
+print(json.dumps({'idempotency_key':'envio-f19-tres','project_id':sys.argv[1],'client_id':sys.argv[2],'recipient_id':sys.argv[3],'purpose':'delivery_update','exact_text':'Terceiro aviso de teste.','media':[]}))
+PY
+)
+status=$(api_post "/v1/goals/$send_goal/send-decisions" "$send_payload_three" /tmp/fio-send-decision-three.json)
+[[ "$status" == "201" ]]
+send_decision_three=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-three.json"))["decision_id"])')
+send_reservation_three=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-three.json"))["send_request"]["reservation_key"])')
+refuse_send_payload=$(python3 - <<'PY'
+import json
+print(json.dumps({'expected_version':1,'action':'refuse','reason':'texto ainda não deve sair nem em teste'}))
+PY
+)
+status=$(api_post "/v1/decisions/$send_decision_three/resolve" "$refuse_send_payload" /tmp/fio-send-refused.json)
+[[ "$status" == "200" ]]
+reservation_three_state=$(db_at_workspace "SELECT state FROM cost_reservations WHERE operation_kind='message' AND operation_key='$send_reservation_three'")
+[[ "$reservation_three_state" == "released" ]]
+outbox_three_count=$(db_at_workspace "SELECT count(*) FROM outbox_messages WHERE business_effect_key='send-decision:$send_decision_three'")
+[[ "$outbox_three_count" == "0" ]]
+
+# Expiração preguiçosa na listagem também libera reserva de envio sem criar intenção.
+send_payload_four=$(python3 - "$project" "$send_client" "$send_recipient" <<'PY'
+import json,sys
+print(json.dumps({'idempotency_key':'envio-f19-quatro','project_id':sys.argv[1],'client_id':sys.argv[2],'recipient_id':sys.argv[3],'purpose':'delivery_update','exact_text':'Quarto aviso de teste.','media':[]}))
+PY
+)
+status=$(api_post "/v1/goals/$send_goal/send-decisions" "$send_payload_four" /tmp/fio-send-decision-four.json)
+[[ "$status" == "201" ]]
+send_decision_four=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-four.json"))["decision_id"])')
+send_request_four=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-four.json"))["send_request"]["id"])')
+send_reservation_four=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-four.json"))["send_request"]["reservation_key"])')
+db_at_workspace "UPDATE human_decisions SET valid_from=now()-interval '2 days', valid_until=now()-interval '1 hour' WHERE id='$send_decision_four'" >/dev/null
+status=$(api_get "/v1/decisions" /tmp/fio-send-expired-list.json)
+[[ "$status" == "200" ]]
+python3 - "$send_decision_four" <<'PY'
+import json,sys
+row=next(item for item in json.load(open('/tmp/fio-send-expired-list.json'))['decisions'] if item['id']==sys.argv[1])
+assert row['status']=='expired', row
+PY
+send_four_state=$(db_at_workspace "SELECT status FROM send_requests WHERE id='$send_request_four'")
+[[ "$send_four_state" == "superseded" ]]
+reservation_four_state=$(db_at_workspace "SELECT state FROM cost_reservations WHERE operation_kind='message' AND operation_key='$send_reservation_four'")
+[[ "$reservation_four_state" == "released" ]]
+outbox_four_count=$(db_at_workspace "SELECT count(*) FROM outbox_messages WHERE business_effect_key='send-decision:$send_decision_four'")
+[[ "$outbox_four_count" == "0" ]]
+
+# Corrida visual exigida por F19: duas abas reais clicam na mesma versão antes
+# de qualquer resposta; o atraso ocorre na rota do navegador, não no servidor.
+send_payload_browser=$(python3 - "$project" "$send_client" "$send_recipient" <<'PY'
+import json,sys
+print(json.dumps({'idempotency_key':'envio-f19-corrida-visual','project_id':sys.argv[1],'client_id':sys.argv[2],'recipient_id':sys.argv[3],'purpose':'delivery_update','exact_text':'Corrida visual F19 em duas abas.','media':[]}))
+PY
+)
+status=$(api_post "/v1/goals/$send_goal/send-decisions" "$send_payload_browser" /tmp/fio-send-decision-browser.json)
+[[ "$status" == "201" ]]
+browser_decision=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-browser.json"))["decision_id"])')
+browser_request=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-browser.json"))["send_request"]["id"])')
+PLAN_BASE="$base" \
+F19_SESSION="$owner_session" \
+F19_CSRF="$owner_csrf" \
+F19_DECISION_ID="$browser_decision" \
+F19_EXACT_TEXT='Corrida visual F19 em duas abas.' \
+node scripts/test_f19_decision_browser.js
+browser_send_state=$(db_at_workspace "SELECT status FROM send_requests WHERE id='$browser_request'")
+[[ "$browser_send_state" == "queued" ]]
+browser_outbox_count=$(db_at_workspace "SELECT count(*) FROM outbox_messages WHERE business_effect_key='send-decision:$browser_decision'")
+[[ "$browser_outbox_count" == "1" ]]
+browser_event_counts=$(db_at_workspace "SELECT count(*) FILTER (WHERE event_type='approved') || '|' || count(*) FILTER (WHERE event_type='applied') FROM human_decision_events WHERE decision_id='$browser_decision'")
+[[ "$browser_event_counts" == "1|1" ]]
+
 login test-github-user-other
 other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/plans" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$other_count" == "0" ]]
+other_decisions=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/decisions" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["decisions"]))')
+[[ "$other_decisions" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação e isolamento"
+echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada, regra delimitada separada, decisão de envio com destinatário/texto/mídia/ambiente/custo, corrida 200/409 clicada em duas abas reais com exatamente uma outbox, expiração com liberação, e invalidação por alteração pública do plano/HEAD/concessão individual/ferramenta/orçamento, e isolamento"

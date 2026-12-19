@@ -1,0 +1,14 @@
+--- status counts
+applied|2
+deferred|1
+expired|1
+pending|4
+refused|2
+superseded|5
+--- active duplicate targets
+--- key rows
+268bf913-8492-4c5c-96a9-94c14d5de456|superseded|4|c26ec49d-af54-4d63-aa8d-ef2bd350b16e|0a3405200fdd|defer||a4f40494b902f335|{"kind": "deferred", "defer_minutes": 5}
+59a4dd49-60e4-496a-b53c-d9c23c0f2002|superseded|2|678de8fa-8054-4074-952c-4c1e56084a98|f4b5201ce84b||||{}
+76f0c047-5f9b-406b-b015-db9afa0480a8|applied|2|678de8fa-8054-4074-952c-4c1e56084a98|751d045d47aa|approve|hold_for_scope_change|940c57d713f1941c|{"kind": "hold_paused", "plan_status": "paused", "step_status": "blocked"}
+c47cef89-f927-43ab-833f-e082eefbaf10|refused|2|68eb9410-15c6-4a91-8600-aab67bec7bee|cb966786e17f|refuse||c667570f053ce50a|{"kind": "refused", "effect": "permanece pausado"}
+f2f1f158-e679-4187-8923-ba8f045ec1ee|deferred|2|afc074c3-5a24-4884-9ab2-8b5f602a9f51|eb4a80cdcd56|defer||50de6f977efdf6d9|{"kind": "deferred", "defer_minutes": 60}

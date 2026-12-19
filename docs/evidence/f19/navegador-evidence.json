@@ -1,0 +1,31 @@
+{
+  "scope": "Reteste focado F19 reconciliation",
+  "database": "fio_plan_flow_test",
+  "checkout": "/tmp/fio-decision-worker",
+  "comparison_previous_failure": {
+    "before": "15 cards, 9 pending; stale and current decisions for same step were both active/actionable",
+    "after_initial": "15 cards, exactly 7 pending substitutes, 1 applied, 1 refused, 1 expired, 5 superseded; no target with more than one active pending/deferred decision"
+  },
+  "results": {
+    "no_active_duplicate_cards_per_step": "passed",
+    "old_superseded_no_actions_and_substitutes_actionable": "passed",
+    "approve_hold_for_scope_change": "passed: 76f0c047 applied, digest 940c57d713f1941c",
+    "refuse_with_reason": "passed: c47cef89 refused, digest c667570f053ce50a",
+    "defer": "passed: f2f1f158 deferred until 2026-12-17 19:37:37, digest 50de6f977efdf6d9",
+    "reload_persistence": "passed",
+    "terminal_and_deferred_buttons_absent": "passed",
+    "mobile_360_no_overflow": "passed",
+    "keyboard_focus": "passed",
+    "console": "passed: no errors/exceptions, only development logs"
+  },
+  "final_counts": {
+    "pending": 4,
+    "deferred": 1,
+    "applied": 2,
+    "refused": 2,
+    "expired": 1,
+    "superseded": 5
+  },
+  "new_failures": [],
+  "sanitization": "no cookies/session tokens included"
+}

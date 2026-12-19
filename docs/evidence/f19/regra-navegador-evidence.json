@@ -1,0 +1,21 @@
+{
+  "scope": "Validação navegador da regra delimitada F19",
+  "results": {
+    "existing_rule_applied_visible": "passed: applied cancel_plan shows Regra delimitada 675320ab and no save button",
+    "refused_without_rule_actionable": "passed: refused d229c7a3 initially showed Salvar regra delimitada",
+    "required_field_validation": "passed visually/DOM: submit disabled while rule text empty",
+    "save_rule": "passed: rule id 5a87c807-de77-46ab-8027-65744a07494d linked to refused decision",
+    "reload_persistence": "passed: Regra delimitada remains, form/button absent",
+    "backend_memory": "passed: exact rule present in memory_decisions and /memory/context",
+    "mobile_360": "passed: form visible, no horizontal overflow, cancelled without saving other decision",
+    "console": "passed: no errors/exceptions"
+  },
+  "rule": {
+    "id": "5a87c807-de77-46ab-8027-65744a07494d",
+    "decision_id": "d229c7a3-c742-4782-8ddd-d65fab05f13c",
+    "valid_hours": 12,
+    "valid_until": "2026-12-18 07:32:36.858559+00"
+  },
+  "new_failures": [],
+  "sanitization": "no cookies/session tokens included"
+}

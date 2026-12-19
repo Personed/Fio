@@ -125,6 +125,63 @@ type CustosObjetivo = {
   };
 };
 
+type AlternativaDecisao = {
+  key: string;
+  label: string;
+  summary: string;
+  cost_delta_amount: number;
+  currency: string;
+  effect: string;
+  consequence: string;
+};
+
+type DecisaoHumana = {
+  id: string;
+  kind: string;
+  status: string;
+  title: string;
+  question: string;
+  alternatives: AlternativaDecisao[];
+  recommendation_key: string;
+  affected_projects: Array<{ project_id: string; name: string; head_sha: string; status: string }>;
+  evidence: {
+    error?: string;
+    step_seq?: number;
+    step_action?: string;
+    tool?: string | null;
+    send_request_id?: string;
+    recipient_id?: string;
+    recipient_name?: string;
+    recipient_channel?: string;
+    recipient_destination?: string;
+    exact_text?: string;
+    media?: Array<{ kind: string; label: string; digest: string; source_key?: string }>;
+    media_count?: number;
+    environment?: string;
+    purpose?: string;
+  };
+  cost_delta_amount: number;
+  currency: string;
+  refusal_effect: string;
+  target: { type: string; id: string; version: number; revision: number; digest: string };
+  goal_id?: string | null;
+  plan_id?: string | null;
+  valid_until: string;
+  deferred_until?: string | null;
+  response: {
+    action: string;
+    alternative_key: string;
+    reason: string;
+    version?: number | null;
+    digest: string;
+    responded_by_user_id?: string | null;
+    responded_at?: string | null;
+  };
+  application_result: Record<string, unknown>;
+  saved_rule_id?: string | null;
+  version: number;
+};
+
 
 type PlanoPergunta = {
   key: string;
@@ -852,6 +909,222 @@ const areas: Array<{ id: Area; titulo: string; descricao: string }> = [
   { id: 'decisoes', titulo: 'Decisões', descricao: 'Responda às escolhas que exigem escopo, custo ou permissão.' },
 ];
 
+function CartaoDecisaoHumana({
+  decisao,
+  ocupado,
+  onResponder,
+  onSalvarRegra,
+}: {
+  decisao: DecisaoHumana;
+  ocupado: string;
+  onResponder: (decisao: DecisaoHumana, action: 'approve' | 'refuse' | 'defer', alternativeKey: string, motivo: string) => void;
+  onSalvarRegra: (decisao: DecisaoHumana, regra: { project_id: string; approved_excerpt: string; rule_text: string; valid_hours: number }) => void;
+}) {
+  const [motivo, setMotivo] = useState('');
+  const [regraAberta, setRegraAberta] = useState(false);
+  const [regraProjeto, setRegraProjeto] = useState(decisao.affected_projects[0]?.project_id ?? '');
+  const [regraTrecho, setRegraTrecho] = useState('');
+  const [regraTexto, setRegraTexto] = useState('');
+  const [regraHoras, setRegraHoras] = useState(24);
+  const pendente = decisao.status === 'pending';
+  const podeSalvarRegra = ['applied', 'refused'].includes(decisao.status) && !decisao.saved_rule_id;
+  const recomendada = decisao.recommendation_key;
+  return (
+    <article className="card decisao-humana">
+      <header>
+        <h3>{decisao.title}</h3>
+        <span>{decisao.status} · versão {decisao.version}</span>
+      </header>
+      <p>{decisao.question}</p>
+      <dl className="custos">
+        <div><dt>Custo estimado da decisão</dt><dd>{decisao.cost_delta_amount} {decisao.currency}</dd></div>
+        <div><dt>Validade</dt><dd>{new Date(decisao.valid_until).toLocaleString('pt-BR')}</dd></div>
+        <div><dt>Alvo</dt><dd>{decisao.target.type} · versão {decisao.target.version} · revisão {decisao.target.revision} · digest {decisao.target.digest.slice(0, 12)}</dd></div>
+        {decisao.evidence.step_seq && <div><dt>Evidência</dt><dd>passo {decisao.evidence.step_seq} · {decisao.evidence.step_action} · {decisao.evidence.tool ?? 'sem ferramenta'} · {decisao.evidence.error}</dd></div>}
+      </dl>
+      {decisao.affected_projects.length > 0 && (
+        <p>Projetos afetados: {decisao.affected_projects.map((projeto) => `${projeto.name}${projeto.head_sha ? `@${projeto.head_sha.slice(0, 8)}` : ' sem HEAD'}`).join(', ')}</p>
+      )}
+      <p><strong>Efeito da recusa:</strong> {decisao.refusal_effect}</p>
+      {decisao.kind === 'send' && (
+        <div className="envio-decisao">
+          <p><strong>Permissão pontual de envio.</strong> Esta autorização vale somente para este destinatário, texto, mídia, ambiente e validade; não é decisão de escopo nem aceite do cliente.</p>
+          <dl className="custos">
+            <div><dt>Destinatário</dt><dd>{decisao.evidence.recipient_name} · {decisao.evidence.recipient_channel} · {decisao.evidence.recipient_destination}</dd></div>
+            <div><dt>Ambiente</dt><dd>{decisao.evidence.environment}</dd></div>
+            <div><dt>Finalidade</dt><dd>{decisao.evidence.purpose}</dd></div>
+            <div><dt>Mídia</dt><dd>{decisao.evidence.media_count === 0 ? 'sem mídia' : `${decisao.evidence.media_count} referência(s) com digest`}</dd></div>
+          </dl>
+          {decisao.evidence.media && decisao.evidence.media.length > 0 && (
+            <ul>
+              {decisao.evidence.media.map((midia) => <li key={midia.digest}>{midia.kind} · {midia.label} · digest {midia.digest.slice(0, 12)}</li>)}
+            </ul>
+          )}
+          <div>
+            <strong>Texto exato</strong>
+            <pre className="texto-envio">{decisao.evidence.exact_text}</pre>
+          </div>
+        </div>
+      )}
+      {pendente ? (
+        <>
+          <div className="decisao-alternativas">
+            {decisao.alternatives.map((alternativa) => (
+              <section className={alternativa.key === recomendada ? 'alternativa recomendada' : 'alternativa'} key={alternativa.key}>
+                <h4>{alternativa.label}{alternativa.key === recomendada ? ' · recomendada' : ''}</h4>
+                <p>{alternativa.summary}</p>
+                <p>Custo adicional {alternativa.cost_delta_amount} {alternativa.currency}. {alternativa.consequence}</p>
+                <button
+                  type="button"
+                  disabled={ocupado === decisao.id}
+                  onClick={() => onResponder(decisao, 'approve', alternativa.key, motivo || 'aprovado pelo responsável no painel')}
+                >
+                  Aprovar: {alternativa.label}
+                </button>
+              </section>
+            ))}
+          </div>
+          <label>
+            Motivo da recusa ou observação da decisão
+            <textarea value={motivo} onChange={(event) => setMotivo(event.target.value)} rows={2} maxLength={300} placeholder="Opcional para aprovar/adiar; obrigatório para recusar" />
+          </label>
+          <div className="card-actions">
+            <button type="button" className="danger" disabled={!motivo.trim() || ocupado === decisao.id} onClick={() => onResponder(decisao, 'refuse', '', motivo)}>Recusar</button>
+            <button type="button" disabled={ocupado === decisao.id} onClick={() => onResponder(decisao, 'defer', '', motivo || 'adiado pelo responsável no painel')}>Adiar 1 hora</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <dl className="custos">
+            <div><dt>Resposta</dt><dd>{decisao.response.action || decisao.status} {decisao.response.alternative_key ? `· ${decisao.response.alternative_key}` : ''}</dd></div>
+            {decisao.response.version && <div><dt>Versão respondida</dt><dd>{decisao.response.version}</dd></div>}
+            {decisao.response.reason && <div><dt>Motivo</dt><dd>{decisao.response.reason}</dd></div>}
+            {decisao.response.digest && <div><dt>Digest da resposta</dt><dd>{decisao.response.digest.slice(0, 16)}</dd></div>}
+            {decisao.deferred_until && <div><dt>Adiada até</dt><dd>{new Date(decisao.deferred_until).toLocaleString('pt-BR')}</dd></div>}
+            {decisao.saved_rule_id && <div><dt>Regra delimitada</dt><dd>salva separadamente · {decisao.saved_rule_id.slice(0, 8)}</dd></div>}
+          </dl>
+          {podeSalvarRegra && !regraAberta && (
+            <div className="card-actions">
+              <button type="button" onClick={() => {
+                setRegraTrecho(decisao.response.reason || decisao.question);
+                setRegraAberta(true);
+              }}>Salvar regra delimitada</button>
+            </div>
+          )}
+          {podeSalvarRegra && regraAberta && (
+            <form className="regra-delimitada" onSubmit={(event) => {
+              event.preventDefault();
+              onSalvarRegra(decisao, {
+                project_id: regraProjeto,
+                approved_excerpt: regraTrecho,
+                rule_text: regraTexto,
+                valid_hours: regraHoras,
+              });
+            }}>
+              <p>Esta regra é separada do aceite pontual: ela não altera a resposta já registrada, mas pode orientar inferências futuras somente neste projeto/objetivo até a validade.</p>
+              {decisao.affected_projects.length > 1 ? (
+                <label>Projeto da regra
+                  <select value={regraProjeto} onChange={(event) => setRegraProjeto(event.target.value)}>
+                    {decisao.affected_projects.map((projeto) => <option key={projeto.project_id} value={projeto.project_id}>{projeto.name}</option>)}
+                  </select>
+                </label>
+              ) : <p>Projeto da regra: {decisao.affected_projects[0]?.name}</p>}
+              <label>Trecho aprovado usado como referência
+                <textarea rows={2} maxLength={400} value={regraTrecho} onChange={(event) => setRegraTrecho(event.target.value)} required />
+              </label>
+              <label>Regra delimitada
+                <textarea rows={2} maxLength={300} value={regraTexto} onChange={(event) => setRegraTexto(event.target.value)} placeholder="Ex.: neste projeto, cancelar plano quando o check nomeado falhar" required />
+              </label>
+              <label>Validade em horas
+                <input type="number" min={1} max={168} value={regraHoras} onChange={(event) => setRegraHoras(Number(event.target.value))} required />
+              </label>
+              <div className="card-actions">
+                <button type="submit" disabled={!regraProjeto || !regraTrecho.trim() || !regraTexto.trim() || ocupado === decisao.id}>Salvar regra separadamente</button>
+                <button type="button" onClick={() => setRegraAberta(false)}>Cancelar</button>
+              </div>
+            </form>
+          )}
+        </>
+      )}
+    </article>
+  );
+}
+
+function FormularioEnvioTeste({
+  objetivos,
+  clientes,
+  ocupado,
+  onCriar,
+}: {
+  objetivos: Objetivo[];
+  clientes: Cliente[];
+  ocupado: boolean;
+  onCriar: (entrada: { goal_id: string; project_id: string; client_id: string; recipient_id: string; purpose: string; exact_text: string; media: Array<{ kind: string; label: string; digest: string; source_key: string }> }) => void;
+}) {
+  const objetivosElegiveis = objetivos.filter((objetivo) => objetivo.project_id);
+  const [goalId, setGoalId] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [recipientId, setRecipientId] = useState('');
+  const [purpose, setPurpose] = useState('delivery_update');
+  const [exactText, setExactText] = useState('');
+  const [mediaLabel, setMediaLabel] = useState('');
+  const [mediaDigest, setMediaDigest] = useState('');
+  const objetivo = objetivosElegiveis.find((item) => item.id === goalId) ?? objetivosElegiveis[0];
+  const cliente = clientes.find((item) => item.id === clientId) ?? clientes[0];
+  const contato = cliente?.contacts.find((item) => item.id === recipientId) ?? cliente?.contacts[0];
+  if (!objetivo || !cliente || !contato) return null;
+  const media = mediaLabel.trim() && mediaDigest.trim()
+    ? [{ kind: 'reference', label: mediaLabel.trim(), digest: mediaDigest.trim().toLowerCase(), source_key: 'painel' }]
+    : [];
+  return (
+    <form className="card preparar-envio" onSubmit={(event) => {
+      event.preventDefault();
+      onCriar({
+        goal_id: objetivo.id,
+        project_id: objetivo.project_id || '',
+        client_id: cliente.id,
+        recipient_id: contato.id,
+        purpose,
+        exact_text: exactText,
+        media,
+      });
+    }}>
+      <h3>Preparar envio em modo teste</h3>
+      <p>O rascunho não é enviado aqui. Ele cria uma decisão separada com destinatário, texto, mídia, ambiente, custo e validade.</p>
+      <label>Objetivo
+        <select value={objetivo.id} onChange={(event) => setGoalId(event.target.value)}>
+          {objetivosElegiveis.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select>
+      </label>
+      <label>Cliente
+        <select value={cliente.id} onChange={(event) => { setClientId(event.target.value); setRecipientId(''); }}>
+          {clientes.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}
+        </select>
+      </label>
+      <label>Destinatário verificado
+        <select value={contato.id} onChange={(event) => setRecipientId(event.target.value)}>
+          {cliente.contacts.map((item) => <option key={item.id} value={item.id}>{item.display_name} · {item.email}</option>)}
+        </select>
+      </label>
+      <label>Finalidade
+        <input value={purpose} maxLength={120} onChange={(event) => setPurpose(event.target.value)} />
+      </label>
+      <label>Texto exato
+        <textarea rows={3} maxLength={2000} value={exactText} onChange={(event) => setExactText(event.target.value)} required />
+      </label>
+      <label>Mídia opcional: rótulo da referência
+        <input value={mediaLabel} maxLength={120} onChange={(event) => setMediaLabel(event.target.value)} placeholder="vazio = sem mídia" />
+      </label>
+      {mediaLabel.trim() && (
+        <label>Digest SHA-256 da mídia
+          <input value={mediaDigest} minLength={64} maxLength={64} pattern="[0-9a-fA-F]{64}" onChange={(event) => setMediaDigest(event.target.value)} required={mediaLabel.trim().length > 0} />
+        </label>
+      )}
+      <button type="submit" disabled={ocupado || !exactText.trim()}>Criar decisão de envio</button>
+    </form>
+  );
+}
+
 function App() {
   const [area, setArea] = useState<Area>('conversa');
   const [saude, setSaude] = useState<Carregamento>('verificando');
@@ -865,12 +1138,15 @@ function App() {
   const [projecoes, setProjecoes] = useState<Record<string, ProjecaoEntrega>>({});
   const [planos, setPlanos] = useState<Record<string, Plano[]>>({});
   const [invocacoes, setInvocacoes] = useState<Record<string, InvocacaoModelo[]>>({});
+  const [decisoesHumanas, setDecisoesHumanas] = useState<DecisaoHumana[]>([]);
+  const [decisaoOcupada, setDecisaoOcupada] = useState('');
   const projecaoCursorRef = useRef<Record<string, string>>({});
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const ultimaMensagemSeqRef = useRef(0);
   const clienteIdempotencyRef = useRef(crypto.randomUUID());
   const clienteExternalRef = useRef(`painel-${crypto.randomUUID()}`);
   const objetivoIdempotencyRef = useRef(crypto.randomUUID());
+  const envioIdempotencyRef = useRef(crypto.randomUUID());
   const [reconexao, setReconexao] = useState<'conectado' | 'reconectando' | 'erro'>('conectado');
   const [activeProjectId, setActiveProjectId] = useState(() => localStorage.getItem('fio.projeto') ?? '');
   const [texto, setTexto] = useState('');
@@ -919,6 +1195,12 @@ function App() {
       setProjetos(proj);
       setObjetivos(goals);
       setClientes(clients);
+      try {
+        const response = await api<{ decisions: DecisaoHumana[] }>('/v1/decisions');
+        setDecisoesHumanas(response.decisions);
+      } catch {
+        setDecisoesHumanas([]);
+      }
       const msgs = await api<Mensagem[]>(`/v1/conversation/messages?since_seq=${incremental ? ultimaMensagemSeqRef.current : 0}`);
       if (msgs.length > 0) {
         setMensagens((atuais) => {
@@ -1018,7 +1300,7 @@ function App() {
     () => projetos.find((projeto) => projeto.id === activeProjectId) ?? projetos[0],
     [activeProjectId, projetos],
   );
-  const decisoes = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state));
+  const objetivosEmDecisao = objetivos.filter((objetivo) => ['waiting_decision', 'paused', 'verifying'].includes(objetivo.state) && !decisoesHumanas.some((decisao) => decisao.goal_id === objetivo.id && ['pending', 'deferred'].includes(decisao.status)));
   const criterioVisivel = objetivoForm.success_condition.trim() && objetivoForm.title.trim() && objetivoForm.request_text.trim() && objetivoForm.expected_outcome.trim() && projetoAtivo;
 
   async function sair() {
@@ -1183,6 +1465,68 @@ function App() {
     }
   }
 
+  async function responderDecisao(decisao: DecisaoHumana, action: 'approve' | 'refuse' | 'defer', alternativeKey: string, motivo: string) {
+    setErroAcao('');
+    setDecisaoOcupada(decisao.id);
+    try {
+      await api(`/v1/decisions/${decisao.id}/resolve`, mutacao('POST', {
+        expected_version: decisao.version,
+        action,
+        alternative_key: alternativeKey,
+        reason: motivo,
+        ...(action === 'defer' ? { defer_minutes: 60 } : {}),
+      }));
+      await carregar(true);
+    } catch {
+      setErroAcao('A decisão não foi aplicada; validade, versão, orçamento, permissão ou HEAD podem ter mudado em outra aba.');
+      try {
+        await carregar(true);
+      } catch {
+        // O erro principal da decisão já está visível; a próxima sincronização tenta novamente.
+      }
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
+  async function salvarRegraDecisao(decisao: DecisaoHumana, regra: { project_id: string; approved_excerpt: string; rule_text: string; valid_hours: number }) {
+    setErroAcao('');
+    setDecisaoOcupada(decisao.id);
+    try {
+      await api(`/v1/decisions/${decisao.id}/rules`, mutacao('POST', {
+        expected_version: decisao.version,
+        ...regra,
+      }));
+      await carregar(true);
+    } catch {
+      setErroAcao('A regra não foi salva; ela precisa ficar limitada ao projeto afetado e à versão atual da decisão.');
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
+  async function criarDecisaoEnvio(entrada: { goal_id: string; project_id: string; client_id: string; recipient_id: string; purpose: string; exact_text: string; media: Array<{ kind: string; label: string; digest: string; source_key: string }> }) {
+    setErroAcao('');
+    setDecisaoOcupada('novo-envio');
+    try {
+      await api(`/v1/goals/${entrada.goal_id}/send-decisions`, mutacao('POST', {
+        idempotency_key: envioIdempotencyRef.current,
+        project_id: entrada.project_id,
+        client_id: entrada.client_id,
+        recipient_id: entrada.recipient_id,
+        purpose: entrada.purpose,
+        exact_text: entrada.exact_text,
+        media: entrada.media,
+      }));
+      envioIdempotencyRef.current = crypto.randomUUID();
+      await carregar(true);
+    } catch {
+      setErroAcao('A decisão de envio não foi criada; destinatário, vínculo, saldo ou ferramenta podem estar indisponíveis.');
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -1340,10 +1684,18 @@ function App() {
           {area === 'decisoes' && (
             <section className="panel">
               <h2>Decisões</h2>
-              <p>Somente escolhas que exigem escopo, custo ou permissão. Nenhuma ação externa é executada nesta fila.</p>
-              {decisoes.length === 0 ? <div className="empty"><strong>Nenhuma decisão pendente.</strong><span>O estado vazio é real; novas decisões aparecem na atualização incremental.</span></div> : (
+              <p>Somente escolhas que exigem escopo, custo ou permissão. Decisões de escopo não autorizam envio; decisões de envio valem somente para o destinatário, texto, mídia, ambiente e validade exibidos e não são aceite do cliente.</p>
+              <FormularioEnvioTeste objetivos={objetivos} clientes={clientes} ocupado={decisaoOcupada !== ''} onCriar={criarDecisaoEnvio} />
+              {decisoesHumanas.length > 0 && (
                 <div className="cards">
-                  {decisoes.map((objetivo) => (
+                  {decisoesHumanas.map((decisao) => (
+                    <CartaoDecisaoHumana key={decisao.id} decisao={decisao} ocupado={decisaoOcupada} onResponder={responderDecisao} onSalvarRegra={salvarRegraDecisao} />
+                  ))}
+                </div>
+              )}
+              {objetivosEmDecisao.length === 0 && decisoesHumanas.length === 0 ? <div className="empty"><strong>Nenhuma decisão pendente.</strong><span>O estado vazio é real; novas decisões aparecem na atualização incremental.</span></div> : objetivosEmDecisao.length > 0 && (
+                <div className="cards">
+                  {objetivosEmDecisao.map((objetivo) => (
                     <article className="card" key={objetivo.id}>
                       <header><h3>{objetivo.title}</h3><span>{objetivo.state} · versão {objetivo.version}</span></header>
                       <p>Orçamento {objetivo.budget_amount} {objetivo.budget_currency} · prioridade {objetivo.priority}</p>

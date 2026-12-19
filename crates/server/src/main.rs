@@ -18,6 +18,7 @@ mod auth;
 mod clients;
 mod conversation;
 mod costs;
+mod decision_requests;
 mod delivery_projection;
 mod goal_signals;
 mod goals;
@@ -26,6 +27,7 @@ mod memory;
 mod model_invocations;
 mod plans;
 mod project_facts;
+mod send_decisions;
 mod tool_policies;
 
 #[derive(Clone)]
@@ -206,6 +208,21 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/tool-policy-audit": {
                 "get": { "summary": "Lista decisões de política sem segredos, com revisão, motivo e resultado", "responses": { "200": { "description": "Auditoria" } } }
             },
+            "/v1/decisions": {
+                "get": { "summary": "Lista decisões humanas versionadas com alternativas, evidência, custo, validade e digest", "responses": { "200": { "description": "Decisões" }, "401": { "description": "Sessão inválida" } } }
+            },
+            "/v1/decisions/{decision_id}": {
+                "get": { "summary": "Consulta uma decisão e sua trilha de auditoria", "responses": { "200": { "description": "Decisão e eventos" }, "404": { "description": "Decisão ausente" } } }
+            },
+            "/v1/decisions/{decision_id}/resolve": {
+                "post": { "summary": "Aprova, recusa ou adia uma decisão somente na versão, digest e validade atuais", "responses": { "200": { "description": "Resposta registrada" }, "409": { "description": "Decisão vencida, substituída ou já respondida" } } }
+            },
+            "/v1/decisions/{decision_id}/rules": {
+                "post": { "summary": "Salva separadamente uma regra delimitada por projeto, trecho, digest e validade", "responses": { "201": { "description": "Regra criada" }, "200": { "description": "Mesma regra repetida" }, "409": { "description": "Decisão mudou ou já possui regra diferente" } } }
+            },
+            "/v1/goals/{goal_id}/send-decisions": {
+                "post": { "summary": "Prepara decisão pontual de envio em modo teste com destinatário, texto, mídia, ambiente e custo", "responses": { "201": { "description": "Decisão de envio criada" }, "200": { "description": "Mesma operação repetida" }, "409": { "description": "Escopo, saldo ou ferramenta indisponível" } } }
+            },
             "/v1/projects/{project_id}/facts/summary": {
                 "get": {
                     "summary": "Projeta fatos GitHub, estado de checks, lacunas e próxima ação de um projeto",
@@ -376,6 +393,26 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/tool-policy-audit",
             get(tool_policies::list_policy_audit),
+        )
+        .route(
+            "/v1/decisions",
+            get(decision_requests::list_decision_requests),
+        )
+        .route(
+            "/v1/decisions/{decision_id}",
+            get(decision_requests::get_decision_request),
+        )
+        .route(
+            "/v1/decisions/{decision_id}/resolve",
+            post(decision_requests::respond_decision_request),
+        )
+        .route(
+            "/v1/decisions/{decision_id}/rules",
+            post(decision_requests::save_decision_rule),
+        )
+        .route(
+            "/v1/goals/{goal_id}/send-decisions",
+            post(send_decisions::create_send_decision),
         )
         .route(
             "/v1/clients",

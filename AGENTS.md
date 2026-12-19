@@ -46,7 +46,7 @@ Os comandos a seguir são contratos planejados. Consulte o checkout atual antes 
 | F01 | `just check` e `just test` | Formatação, Clippy sem avisos, lint, tipos, domínio, contratos, migrações e RLS com banco real |
 | F01 e F13 | `just e2e` | Fluxo no navegador, dados sintéticos e integrações simuladas explicitamente identificadas |
 | F06 e F40 | `just bench-small` | Perfis de carga do controle e medição separada do executor |
-| F23, F50 e F24 | `just test-kvm` | Preflight, microVMs reais, isolamento, cancelamento e descarte. Falta de KVM fica explícita |
+| F23, F50 e F24 | `just test-kvm` | Preflight, microVMs reais, isolamento, cancelamento, descarte e separação remota inicial de `project.test_run`. Falta de KVM fica explícita |
 | F24 e F40 | `just bench-project-runtime` | Boot, memória amostrada, CPU consumida, concorrência 1/2, destruição e limites do runtime de projeto em KVM real |
 | F30–F34 e V16 | `just test-v16-commercial-journey` | Relógio comercial, downgrade com excedentes, falha/recuperação, reversão/cancelamento, estorno e portal sem cobrança duplicada ou saldo retroativo |
 | F22 e F27 | `just eval-deliveries` | Casos de revisão, desvio de escopo, ausência de evidência e revalidação |

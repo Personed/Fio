@@ -54,7 +54,15 @@ Estados modelados: `accepted`, `running`, `finished`, `cancelled` e `unknown`.
 
 `microvm_spec_from_work` valida novamente os digests dos arquivos reais e converte limites para `MicroVmSpec`; `validate_input_package_digest` faz o mesmo para o pacote de entrada antes de disponibilizá-lo. O UUID interno do espaço é passado separadamente pelo controle e não aparece no pedido do convidado. A política concreta atual continua com rede Firecracker desabilitada; canais autorizados precisam ser implementados por mecanismo explícito antes de qualquer acesso externo.
 
-O ciclo real de boot, cgroup, jailer, inatividade, cancelamento e descarte permanece no orquestrador de `lib.rs`. O agente convidado inicial e execuções isoladas de projeto já existem; integração durável com fila, objetivos, custos e evidências permanece nas frentes seguintes.
+O ciclo real de boot, cgroup, jailer, inatividade, cancelamento e descarte permanece no orquestrador de `lib.rs`. O agente convidado inicial e execuções isoladas de projeto já existem.
+
+## Canal remoto implementado para `project.test_run`
+
+A primeira separação operacional usa uma ponte de controle (`--control-bridge`) e um nó de projeto (`--remote-project-once` ou `--remote-project-executor`). A ponte permanece no plano de controle: conecta ao PostgreSQL, revalida intenção, política, concessão, reserva e simultaneidade, persiste lease imutável por geração, emite a credencial operacional e reconcilia custo/evidência. O nó KVM não abre conexão com o banco. Ele registra inventário/digests, reivindica somente `project.test_run`, valida imagens/pacote/contrato localmente, executa a microVM exclusiva, consulta cancelamento e devolve resultado/artefatos à ponte.
+
+O canal interno é autenticado por credencial de canal distinta do segredo de controle. O modo executor recusa inicialização se `FIO_CONTROL_SECRET` estiver presente em seu ambiente; o nó nunca recebe esse segredo, credenciais de clientes ou acesso direto ao banco. O convidado continua sem esses segredos e sem rede por padrão. A repetição de conclusão da mesma geração/credencial reconcilia como duplicata; queda depois do início preserva resultado incerto em vez de repetir automaticamente.
+
+Esta é uma fatia parcial: inferência de modelo e passos de plano ainda usam o caminho direto legado. A prova local usa processos separados na mesma máquina; homologação em hosts físicos distintos, TLS/mTLS operacional, anti-replay por nonce, credenciais distintas por nó, rotação e inventário assinado permanecem obrigatórios antes do fechamento de F50/F24.
 
 ## Simulador de contrato
 

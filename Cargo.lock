@@ -504,12 +504,16 @@ dependencies = [
 name = "fio-orchestrator"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64 0.22.1",
  "chrono",
  "fio-adapters",
  "fio-firecracker",
  "fio-guest-protocol",
  "fio-model",
  "hex",
+ "libc",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",

@@ -31,6 +31,10 @@ just bench-capacity       # campanha completa de controle/PostgreSQL em 1 e 2 Gi
 
 A API local usa `127.0.0.1:4100`; a interface Vite usa `127.0.0.1:4300` e faz proxy para a API. Nenhuma credencial externa é necessária para a suíte determinística. Para exercitar o fluxo OAuth real, configure `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` e mantenha `FIO_AUTH_TEST_MODE=false`; o modo de teste é exclusivo de desenvolvimento e nunca é evidência de homologação.
 
+## Executor remoto inicial de projeto
+
+A separação controle/executor já existe para `project.test_run`. No plano de controle, configure `FIO_CONTROL_SECRET` e um `FIO_EXECUTOR_CHANNEL_SECRET` distinto, depois execute `fio-orchestrator --control-bridge`. No nó KVM, configure somente `FIO_EXECUTOR_CHANNEL_SECRET`, `FIO_EXECUTOR_CONTROL_URL`, `FIO_EXECUTOR_NODE_ID` e os caminhos Firecracker — nunca `DATABASE_URL` funcional nem `FIO_CONTROL_SECRET` — e execute `fio-orchestrator --remote-project-executor`. Use um workdir exclusivo por processo executor; o modo local de teste usa HTTP em loopback; implantação real exige rede privada/TLS e continua pendente de homologação em hosts físicos distintos. Inferência de modelo e passos de plano ainda usam o caminho direto legado.
+
 ## Uma entrega de exemplo
 
 > “Editei um orçamento sem internet e perdi o valor ao reabrir. Outra pessoa também estava mexendo nele.”

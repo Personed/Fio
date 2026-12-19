@@ -210,7 +210,8 @@ async fn run_probe(
             workspace_id,
             commands: input_commands,
             work,
-            control_secret: b"project-runtime-proof-secret".to_vec(),
+            control_secret: Some(b"project-runtime-proof-secret".to_vec()),
+            credential: None,
             payload,
             package_format: if runtime_script {
                 ProjectPackageFormat::Node22Script

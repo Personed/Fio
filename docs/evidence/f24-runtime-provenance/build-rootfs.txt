@@ -1,0 +1,11 @@
+closure de dependências de sistema validada: 53 pacotes
+f92ff8e5082c2fbe5551c65a92dfc4cb76aca8c48f19c71bcc18e3c1e90b055f ops/firecracker/project-runtime.ext4
+f92ff8e5082c2fbe5551c65a92dfc4cb76aca8c48f19c71bcc18e3c1e90b055f  ops/firecracker/project-runtime.ext4
+ae386749db626c515f7c594dc2da84bde3595fcf3d5ed40159d9b3fc12c437fa  target/x86_64-unknown-linux-gnu/release/fio-guest-project
+node=22.12.0
+playwright-core=1.66.1
+chrome-headless-shell=161.0.8219.4
+ffmpeg-revision=1013
+dejavu-fonts=2.37
+ubuntu-snapshot=20261218T000000Z
+system-packages=53

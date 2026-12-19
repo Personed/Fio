@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use base64::Engine;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
@@ -45,6 +46,23 @@ pub struct ExecuteToolRequest {
     reason: String,
     delay_seconds: Option<i64>,
     arguments: Option<serde_json::Value>,
+    package: Option<ProjectExecutionPackageRequest>,
+}
+
+#[derive(Deserialize)]
+pub struct ProjectExecutionPackageRequest {
+    format: String,
+    entry_name: String,
+    command_args: Option<Vec<String>>,
+    content_base64: String,
+}
+
+struct ValidatedProjectPackage {
+    format: String,
+    entry_name: String,
+    command_args: Vec<String>,
+    bytes: Vec<u8>,
+    digest: String,
 }
 
 #[derive(Deserialize)]
@@ -820,10 +838,132 @@ fn canonical_json(value: &serde_json::Value) -> String {
     }
 }
 
+fn valid_project_path_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn valid_project_package_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 128 && path.split('/').all(valid_project_path_component)
+}
+
+fn valid_project_entry(format: &str, entry_name: &str) -> bool {
+    match format {
+        "executable" => valid_project_path_component(entry_name),
+        "tar_static" => valid_project_package_path(entry_name),
+        "node22_script" => {
+            valid_project_package_path(entry_name)
+                && (entry_name.ends_with(".js") || entry_name.ends_with(".mjs"))
+        }
+        _ => false,
+    }
+}
+
+fn validate_project_package(
+    tool_key: &str,
+    package: Option<&ProjectExecutionPackageRequest>,
+) -> Result<Option<ValidatedProjectPackage>, Response> {
+    if tool_key != "project.test_run" {
+        if package.is_some() {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "unexpected_execution_package",
+                "pacote de execução só é aceito para project.test_run",
+            ));
+        }
+        return Ok(None);
+    }
+    let Some(package) = package else {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "missing_execution_package",
+            "project.test_run exige pacote digestado de código do cliente",
+        ));
+    };
+    let format = package.format.trim().to_string();
+    let entry_name = package.entry_name.trim().to_string();
+    if !valid_project_entry(&format, &entry_name) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_execution_package_entry",
+            "formato ou nome de entrada fora do contrato confinado",
+        ));
+    }
+    let command_args = package.command_args.clone().unwrap_or_default();
+    if command_args.len() > 16
+        || command_args.iter().map(String::len).sum::<usize>() > 1024
+        || command_args
+            .iter()
+            .any(|arg| arg.is_empty() || arg.len() > 128 || arg.contains('\0'))
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_execution_command_args",
+            "argumentos do comando excedem o contrato tipado",
+        ));
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&package.content_base64)
+    else {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_execution_package_base64",
+            "pacote não é base64 válido",
+        ));
+    };
+    if bytes.is_empty() || bytes.len() > 1024 * 1024 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_execution_package_size",
+            "pacote deve ter entre 1 byte e 1 MiB",
+        ));
+    }
+    let digest = hex::encode(Sha256::digest(&bytes));
+    Ok(Some(ValidatedProjectPackage {
+        format,
+        entry_name,
+        command_args,
+        bytes,
+        digest,
+    }))
+}
+
+fn project_source_manifest(format: &str, package_digest: &str) -> serde_json::Value {
+    let runtime = if format == "node22_script" {
+        serde_json::json!({
+            "key": "node22-playwright",
+            "node": "22.12.0",
+            "playwright_core": "1.66.1",
+            "chrome_headless_shell": "161.0.8219.4",
+            "ffmpeg_revision": "1013",
+            "dependency_source": "upstream_verified_sha256",
+        })
+    } else {
+        serde_json::json!({
+            "key": "static-project-payload",
+            "dependency_source": "payload_digest_no_external_fetch",
+        })
+    };
+    serde_json::json!({
+        "schema": "fio-project-execution-source-v1",
+        "package_origin": "workspace_api_inline_package",
+        "package_digest": package_digest,
+        "runtime": runtime,
+        "authorization": "tool_policy_grant_and_cost_reservation",
+        "network": "default_deny",
+        "rootfs_digest_verified_at_execution": true,
+    })
+}
+
 fn request_hash(
     request: &ExecuteToolRequest,
     client_key: &str,
     arguments: &serde_json::Value,
+    package: Option<&ValidatedProjectPackage>,
 ) -> Vec<u8> {
     let canonical = canonical_json(&serde_json::json!({
         "tool_key": request.tool_key,
@@ -833,6 +973,12 @@ fn request_hash(
         "reservation_key": request.reservation_key,
         "reason": request.reason,
         "arguments": arguments,
+        "package": package.map(|package| serde_json::json!({
+            "format": package.format,
+            "entry_name": package.entry_name,
+            "command_args": package.command_args,
+            "digest": package.digest,
+        })),
         "delay_seconds": request.delay_seconds.unwrap_or(0).clamp(0, 300),
     }));
     Sha256::digest(canonical.as_bytes()).to_vec()
@@ -870,7 +1016,12 @@ pub async fn execute_tool(
         .arguments
         .clone()
         .unwrap_or_else(|| serde_json::json!({}));
-    let hash = request_hash(&request, &client_key, &arguments);
+    let project_package =
+        match validate_project_package(&request.tool_key, request.package.as_ref()) {
+            Ok(package) => package,
+            Err(response) => return response,
+        };
+    let hash = request_hash(&request, &client_key, &arguments, project_package.as_ref());
     let mut context = ExecutionContext {
         tool_key: request.tool_key.clone(),
         project_id: request.project_id,
@@ -949,6 +1100,27 @@ pub async fn execute_tool(
     };
     let execution_id: Uuid = execution.get("id");
     context.execution_id = Some(execution_id);
+    if let Some(package) = &project_package {
+        let inserted_package = sqlx::query(
+            "INSERT INTO project_execution_packages (
+               workspace_id, execution_id, package_format, entry_name, command_args,
+               package, package_digest, source_manifest
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(auth.workspace_id)
+        .bind(execution_id)
+        .bind(&package.format)
+        .bind(&package.entry_name)
+        .bind(serde_json::json!(package.command_args))
+        .bind(&package.bytes)
+        .bind(&package.digest)
+        .bind(project_source_manifest(&package.format, &package.digest))
+        .execute(&mut *tx)
+        .await;
+        if inserted_package.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
     let evaluation = match evaluate_policy(&mut tx, auth.workspace_id, &context, "admission").await
     {
         Ok(evaluation) => evaluation,
@@ -992,14 +1164,20 @@ pub async fn execute_tool(
     if evaluation.allowed {
         let job_id = Uuid::new_v4();
         let job_payload = serde_json::json!({"execution_id": execution_id});
+        let job_kind = if context.tool_key == "project.test_run" {
+            "project.test_run"
+        } else {
+            "tool_execution"
+        };
         let job = sqlx::query(
             "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
-             VALUES ($1,$2,'tool_execution',$3,$4)",
+             VALUES ($1,$2,$5,$3,$4)",
         )
         .bind(auth.workspace_id)
         .bind(job_id)
         .bind(format!("tool-execution:{execution_id}"))
         .bind(job_payload)
+        .bind(job_kind)
         .execute(&mut *tx)
         .await;
         if job.is_err() {
@@ -1009,11 +1187,12 @@ pub async fn execute_tool(
             chrono::Utc::now().timestamp() + request.delay_seconds.unwrap_or(0).clamp(0, 300);
         let queue = sqlx::query(
             "INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
-             VALUES ($1,$2,'tool_execution','pending',100,$3,1)",
+             VALUES ($1,$2,$4,'pending',100,$3,1)",
         )
         .bind(auth.workspace_id)
         .bind(job_id)
         .bind(now_unix)
+        .bind(job_kind)
         .execute(&mut *tx)
         .await;
         if queue.is_err() {
@@ -1051,6 +1230,183 @@ pub async fn execute_tool(
     } else {
         (StatusCode::FORBIDDEN, Json(response)).into_response()
     }
+}
+
+pub async fn cancel_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(execution_id): Path<Uuid>,
+) -> Response {
+    let auth = match authenticate(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(status) => return status.into_response(),
+    };
+    if !valid_csrf(&headers, &auth) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tx = match begin_policy_tx(&state, auth.workspace_id, auth.user_id).await {
+        Ok(tx) => tx,
+        Err(status) => return status.into_response(),
+    };
+    let execution =
+        sqlx::query("SELECT * FROM tool_executions WHERE workspace_id = $1 AND id = $2 FOR UPDATE")
+            .bind(auth.workspace_id)
+            .bind(execution_id)
+            .fetch_optional(&mut *tx)
+            .await;
+    let Ok(Some(execution)) = execution else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let status = execution.get::<String, _>("status");
+    if status == "cancelled" {
+        let response = execution_json(&execution);
+        let _ = tx.commit().await;
+        return (StatusCode::OK, Json(response)).into_response();
+    }
+    if status != "queued" {
+        return error(
+            StatusCode::CONFLICT,
+            "execution_not_cancellable",
+            "somente execuções ainda pendentes na fila podem ser canceladas antes do efeito",
+        );
+    }
+    let job = sqlx::query(
+        "SELECT queue.id, queue.state
+         FROM jobs job
+         JOIN job_queue_index queue ON queue.workspace_id = job.workspace_id AND queue.id = job.id
+         WHERE job.workspace_id = $1 AND job.payload->>'execution_id' = $2
+         FOR UPDATE OF queue",
+    )
+    .bind(auth.workspace_id)
+    .bind(execution_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(Some(job)) = job else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if job.get::<String, _>("state") != "pending" {
+        return error(
+            StatusCode::CONFLICT,
+            "execution_already_claimed",
+            "a execução já foi reivindicada; o resultado passa a ser reconciliado sem fingir cancelamento",
+        );
+    }
+    let job_id = job.get::<Uuid, _>("id");
+    let cancelled_job = sqlx::query(
+        "UPDATE job_queue_index
+         SET state = 'cancelled', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND state = 'pending'",
+    )
+    .bind(auth.workspace_id)
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await;
+    if cancelled_job.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let tool = sqlx::query("SELECT operation_kind, capability FROM tool_registry WHERE key = $1")
+        .bind(execution.get::<String, _>("tool_key"))
+        .fetch_optional(&mut *tx)
+        .await;
+    let Ok(Some(tool)) = tool else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let capability = tool.get::<String, _>("capability");
+    let operation_kind = tool.get::<String, _>("operation_kind");
+    let released = sqlx::query(
+        "UPDATE cost_reservations
+         SET state = 'released', updated_at = now()
+         WHERE workspace_id = $1 AND operation_kind = $2 AND operation_key = $3 AND state = 'reserved'",
+    )
+    .bind(auth.workspace_id)
+    .bind(operation_kind)
+    .bind(execution.get::<String, _>("reservation_key"))
+    .execute(&mut *tx)
+    .await;
+    if released.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let admission = sqlx::query(
+        "SELECT policy_revision, grant_revision FROM tool_policy_audit
+         WHERE workspace_id = $1 AND execution_id = $2 AND phase = 'admission' AND decision = 'allowed'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(auth.workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(admission) = admission else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let audit = sqlx::query(
+        "INSERT INTO tool_policy_audit (
+           workspace_id, id, tool_key, capability, grant_id, execution_id, project_id, goal_id,
+           client_key, phase, decision, deny_reason, policy_revision, grant_revision,
+           reason, result, context, created_by_user_id
+         ) VALUES ($1,$2,$3,$14,$4,$5,$6,$7,$8,'execution','denied','cancelled_before_execution',
+                   $9,$10,$11,'cancelado pelo espaço antes da microVM; reserva liberada sem custo',
+                   $12,$13)",
+    )
+    .bind(auth.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(execution.get::<String, _>("tool_key"))
+    .bind(execution.get::<Option<Uuid>, _>("grant_id"))
+    .bind(execution_id)
+    .bind(execution.get::<Option<Uuid>, _>("project_id"))
+    .bind(execution.get::<Option<Uuid>, _>("goal_id"))
+    .bind(execution.get::<String, _>("client_key"))
+    .bind(
+        admission
+            .as_ref()
+            .map(|row| row.get::<i32, _>("policy_revision"))
+            .unwrap_or(1),
+    )
+    .bind(
+        admission
+            .as_ref()
+            .and_then(|row| row.get::<Option<i32>, _>("grant_revision")),
+    )
+    .bind(execution.get::<String, _>("reason"))
+    .bind(serde_json::json!({"cancelled_by_user": auth.user_id}))
+    .bind(auth.user_id)
+    .bind(&capability)
+    .execute(&mut *tx)
+    .await;
+    if audit.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let updated = sqlx::query(
+        "UPDATE tool_executions
+         SET status = 'cancelled', terminal_reason = 'cancelled_before_execution',
+             result = jsonb_build_object('schema','fio-tool-execution-cancelled-v1','outcome','cancelled_before_effect','charge_amount',0),
+             updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND status = 'queued'
+         RETURNING *",
+    )
+    .bind(auth.workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(Some(updated)) = updated else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let transition = sqlx::query(
+        "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
+         VALUES ($1,$2,$3,'pending','cancelled','execução cancelada antes da microVM')",
+    )
+    .bind(auth.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await;
+    if transition.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let response = execution_json(&updated);
+    if tx.commit().await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::OK, Json(response)).into_response()
 }
 
 pub async fn get_execution(

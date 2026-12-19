@@ -1,5 +1,6 @@
 use fio_adapters::plan_entitlements::{
-    check_model_plan_access, execution_credits_from_metering, execution_metering_worst_case,
+    check_model_plan_access, check_plan_execution_state, execution_credits_from_metering,
+    execution_metering_from_contract, execution_metering_worst_case,
 };
 use fio_adapters::queue::{JobClaim, claim_jobs_for_kinds, load_job_payload};
 use fio_firecracker::agent::{AgentRunInput, AgentRunOutput, run_agent_once};
@@ -7,7 +8,9 @@ use fio_firecracker::contract::{
     CommandSpec, NetworkPolicy, OutputPolicy, ResourceLimits, WorkKind, WorkRequest, now_unix,
     sha256_file_hex,
 };
+use fio_firecracker::project::{ProjectRunInput, run_project_once};
 use fio_firecracker::{FirecrackerConfig, FirecrackerOrchestrator};
+use fio_guest_protocol::ProjectPackageFormat;
 use fio_model::{
     DeterministicAdapter, DeterministicBehavior, OpenAiCompatibleAdapter, PriceBook,
     extract_report_fields,
@@ -21,6 +24,7 @@ use uuid::Uuid;
 
 const JOB_KIND: &str = "agent.model_inference";
 const PLAN_JOB_KIND: &str = "agent.plan_step";
+const PROJECT_TEST_JOB_KIND: &str = "project.test_run";
 
 #[derive(Clone)]
 struct WorkerConfig {
@@ -37,6 +41,7 @@ struct WorkerConfig {
     executor_slots: i32,
     kernel: PathBuf,
     rootfs: PathBuf,
+    project_rootfs: PathBuf,
     package: PathBuf,
     firecracker: FirecrackerConfig,
 }
@@ -87,6 +92,10 @@ impl WorkerConfig {
                 std::env::var("FIO_FC_AGENT_ROOTFS")
                     .unwrap_or_else(|_| "ops/firecracker/agent-runtime.ext4".into()),
             ),
+            project_rootfs: PathBuf::from(
+                std::env::var("FIO_FC_PROJECT_RUNTIME_ROOTFS")
+                    .unwrap_or_else(|_| "ops/firecracker/project-runtime.ext4".into()),
+            ),
             package: PathBuf::from(
                 std::env::var("FIO_FC_EMPTY_PACKAGE")
                     .unwrap_or_else(|_| "ops/firecracker/empty-package.bin".into()),
@@ -114,6 +123,21 @@ impl WorkerConfig {
 }
 
 const EXECUTOR_ADVISORY_NAMESPACE: i32 = 840_215;
+const PLAN_ADMISSION_ADVISORY_NAMESPACE: i32 = 840_216;
+
+async fn lock_workspace_plan_admission(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let bytes = workspace_id.as_bytes();
+    let key = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(PLAN_ADMISSION_ADVISORY_NAMESPACE)
+        .bind(key)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
 
 struct ExecutorAdmission {
     connection: Option<sqlx::pool::PoolConnection<Postgres>>,
@@ -433,6 +457,7 @@ async fn load_and_mark_running(
             "objetivo mudou antes da execução; autorização expirou".into()
         ));
     }
+    lock_workspace_plan_admission(&mut tx, claim.workspace_id).await?;
     match check_model_plan_access(&mut tx, claim.workspace_id, Some(invocation_id)).await {
         Ok(Ok(_)) => {}
         Ok(Err(reason)) => {
@@ -1968,6 +1993,1111 @@ async fn process_plan_claim(
     }))
 }
 
+struct ProjectExecutionStart {
+    execution_id: Uuid,
+    goal_id: Uuid,
+    project_id: Uuid,
+    reservation_key: String,
+    reservation_id: Uuid,
+    reservation_worst_case: i64,
+    currency: String,
+    period_start: chrono::NaiveDate,
+    provider_subscription_id: String,
+    package_format: String,
+    entry_name: String,
+    command_args: Vec<String>,
+    package: Vec<u8>,
+    package_digest: String,
+    policy_revision: i32,
+    grant_revision: i32,
+    execution_metering: serde_json::Value,
+}
+
+async fn load_project_execution_start(
+    pool: &PgPool,
+    claim: &JobClaim,
+    payload: &serde_json::Value,
+) -> Result<Result<ProjectExecutionStart, String>, sqlx::Error> {
+    let execution_id = parse_uuid(payload, "execution_id")
+        .map_err(|error| sqlx::Error::Protocol(format!("payload inválido: {error}")))?;
+    let mut tx = pool.begin().await?;
+    set_workspace_context(&mut tx, claim.workspace_id).await?;
+    let row = sqlx::query(
+        "SELECT execution.status, execution.tool_key, execution.project_id, execution.goal_id,
+                execution.reservation_key, execution.grant_id,
+                package.package_format, package.entry_name, package.command_args,
+                package.package, package.package_digest
+         FROM tool_executions execution
+         JOIN project_execution_packages package
+           ON package.workspace_id = execution.workspace_id
+          AND package.execution_id = execution.id
+         WHERE execution.workspace_id = $1 AND execution.id = $2
+         FOR UPDATE OF execution",
+    )
+    .bind(claim.workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(Err("execução de projeto não encontrada".into()));
+    };
+    if row.get::<String, _>("tool_key") != PROJECT_TEST_JOB_KIND {
+        tx.rollback().await?;
+        return Ok(Err(
+            "trabalho de projeto vinculado à ferramenta errada".into()
+        ));
+    }
+    if row.get::<String, _>("status") != "queued" {
+        tx.rollback().await?;
+        return Ok(Err("execução de projeto não está mais aguardando".into()));
+    }
+
+    let admission = sqlx::query(
+        "SELECT policy_revision, grant_revision FROM tool_policy_audit
+         WHERE workspace_id = $1 AND execution_id = $2 AND phase = 'admission' AND decision = 'allowed'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(claim.workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(admission) = admission else {
+        tx.rollback().await?;
+        return Ok(Err("auditoria de admissão ausente".into()));
+    };
+    let policy_revision = admission.get::<i32, _>("policy_revision");
+    let expected_grant_revision = admission.get::<Option<i32>, _>("grant_revision");
+    let registry_current = sqlx::query_scalar::<_, i32>(
+        "SELECT registry_revision FROM tool_registry
+         WHERE key = 'project.test_run' AND enabled = true AND pilot_allowed = true",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if registry_current != Some(policy_revision) {
+        tx.rollback().await?;
+        return Ok(Err("revisão da política mudou antes do efeito".into()));
+    }
+    let grant_id = row.get::<Option<Uuid>, _>("grant_id");
+    let Some(grant_id) = grant_id else {
+        tx.rollback().await?;
+        return Ok(Err("concessão ausente antes do efeito".into()));
+    };
+    let grant = sqlx::query(
+        "SELECT revision FROM tool_grants
+         WHERE workspace_id = $1 AND id = $2
+           AND revoked_at IS NULL AND valid_from <= now()
+           AND (valid_until IS NULL OR valid_until > now())
+           AND uses_consumed <= uses_allowed
+         FOR UPDATE",
+    )
+    .bind(claim.workspace_id)
+    .bind(grant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(grant) = grant else {
+        tx.rollback().await?;
+        return Ok(Err(
+            "concessão revogada, vencida ou esgotada antes do efeito".into(),
+        ));
+    };
+    let grant_revision = grant.get::<i32, _>("revision");
+    if expected_grant_revision != Some(grant_revision) {
+        tx.rollback().await?;
+        return Ok(Err("revisão da concessão mudou antes do efeito".into()));
+    }
+
+    let project_id = row.get::<Option<Uuid>, _>("project_id").unwrap_or_default();
+    let project_ok = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM projects project
+           JOIN installations installation
+             ON installation.workspace_id = project.workspace_id
+            AND installation.id = project.installation_id
+           WHERE project.workspace_id = $1 AND project.id = $2
+             AND project.status = 'active' AND installation.status = 'active'
+         )",
+    )
+    .bind(claim.workspace_id)
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !project_ok {
+        tx.rollback().await?;
+        return Ok(Err(
+            "projeto ou instalação não está ativo antes do efeito".into()
+        ));
+    }
+    let goal_id = row.get::<Option<Uuid>, _>("goal_id").unwrap_or_default();
+    let goal_ok = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM goals
+           WHERE workspace_id = $1 AND id = $2
+             AND state IN ('ready','running','waiting_event','waiting_decision','verifying')
+         )",
+    )
+    .bind(claim.workspace_id)
+    .bind(goal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !goal_ok {
+        tx.rollback().await?;
+        return Ok(Err("objetivo não está mais apto à execução".into()));
+    }
+
+    let reservation_key = row.get::<String, _>("reservation_key");
+    let reservation = sqlx::query(
+        "SELECT id, goal_id, period_start, provider_subscription_id, worst_case_amount, currency
+         FROM cost_reservations
+         WHERE workspace_id = $1 AND operation_kind = 'microvm' AND operation_key = $2
+           AND state = 'reserved'
+         FOR UPDATE",
+    )
+    .bind(claim.workspace_id)
+    .bind(&reservation_key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(reservation) = reservation else {
+        tx.rollback().await?;
+        return Ok(Err("reserva de execução não está mais reservada".into()));
+    };
+    if reservation.get::<Uuid, _>("goal_id") != goal_id
+        || reservation.get::<i64, _>("worst_case_amount") < 1
+    {
+        tx.rollback().await?;
+        return Ok(Err(
+            "reserva de execução não corresponde ao objetivo/custo".into()
+        ));
+    }
+
+    lock_workspace_plan_admission(&mut tx, claim.workspace_id).await?;
+    let access = match check_plan_execution_state(&mut tx, claim.workspace_id).await? {
+        Ok(access) => access,
+        Err(reason) => {
+            tx.rollback().await?;
+            return Ok(Err(reason));
+        }
+    };
+    let Some(execution_metering) = execution_metering_from_contract(&access.contract, 30_000)
+    else {
+        tx.rollback().await?;
+        return Ok(Err(
+            "contrato comercial sem conversão válida de minutos de execução".into(),
+        ));
+    };
+    let Some(worst_case_execution_credits) = execution_metering_worst_case(&execution_metering)
+    else {
+        tx.rollback().await?;
+        return Ok(Err("medição de execução sem pior caso válido".into()));
+    };
+    if reservation.get::<i64, _>("worst_case_amount") < worst_case_execution_credits {
+        tx.rollback().await?;
+        return Ok(Err(
+            "reserva insuficiente para o pior caso de execução".into()
+        ));
+    }
+
+    let running_operations = sqlx::query_scalar::<_, i64>(
+        "SELECT (
+           SELECT count(*) FROM model_invocations
+           WHERE workspace_id = $1 AND status = 'running'
+         ) + (
+           SELECT count(*) FROM tool_executions
+           WHERE workspace_id = $1 AND tool_key = 'project.test_run'
+             AND status = 'running' AND id <> $2
+         )",
+    )
+    .bind(claim.workspace_id)
+    .bind(execution_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if running_operations >= i64::from(access.concurrent_operations) {
+        tx.rollback().await?;
+        return Ok(Err(
+            "simultaneidade do plano ocupada antes da execução".into()
+        ));
+    }
+
+    let updated = sqlx::query(
+        "UPDATE tool_executions SET status = 'running', updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND status = 'queued'",
+    )
+    .bind(claim.workspace_id)
+    .bind(execution_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        tx.rollback().await?;
+        return Ok(Err("execução de projeto já estava em andamento".into()));
+    }
+    let command_args = row
+        .get::<serde_json::Value, _>("command_args")
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let start = ProjectExecutionStart {
+        execution_id,
+        goal_id,
+        project_id,
+        reservation_key,
+        reservation_id: reservation.get("id"),
+        reservation_worst_case: reservation.get("worst_case_amount"),
+        currency: reservation.get("currency"),
+        period_start: reservation.get("period_start"),
+        provider_subscription_id: reservation.get("provider_subscription_id"),
+        package_format: row.get("package_format"),
+        entry_name: row.get("entry_name"),
+        command_args,
+        package: row.get("package"),
+        package_digest: row.get("package_digest"),
+        policy_revision,
+        grant_revision,
+        execution_metering,
+    };
+    tx.commit().await?;
+    Ok(Ok(start))
+}
+
+fn project_package_format(format: &str) -> Result<ProjectPackageFormat, String> {
+    match format {
+        "executable" => Ok(ProjectPackageFormat::Executable),
+        "tar_static" => Ok(ProjectPackageFormat::TarStatic),
+        "node22_script" => Ok(ProjectPackageFormat::Node22Script),
+        _ => Err("formato de pacote desconhecido".into()),
+    }
+}
+
+fn project_work_request(
+    config: &WorkerConfig,
+    start: &ProjectExecutionStart,
+    workspace_id: Uuid,
+) -> Result<WorkRequest, String> {
+    let package_format = project_package_format(&start.package_format)?;
+    let now = now_unix();
+    let revision_digest = digest_text(&format!(
+        "{}:{}:{}:{}:{}:{}",
+        start.execution_id,
+        start.package_digest,
+        start.policy_revision,
+        start.grant_revision,
+        start.reservation_key,
+        start.project_id
+    ));
+    Ok(WorkRequest {
+        contract_version: fio_firecracker::contract::EXECUTOR_CONTRACT_VERSION,
+        operation_id: start.execution_id,
+        operation_key: format!("project-test:{}", start.execution_id),
+        workspace_opaque: digest_text(&workspace_id.to_string()),
+        work_kind: WorkKind::ProjectCode,
+        revision_set_digest: revision_digest,
+        input_package_digest: start.package_digest.clone(),
+        kernel_digest: sha256_file_hex(&config.kernel)
+            .map_err(|error| format!("digest do kernel: {error}"))?,
+        rootfs_digest: sha256_file_hex(&config.project_rootfs)
+            .map_err(|error| format!("digest da rootfs de projeto: {error}"))?,
+        commands: vec![CommandSpec {
+            program: if package_format == ProjectPackageFormat::Node22Script {
+                "runtime:node22".into()
+            } else {
+                start.entry_name.clone()
+            },
+            args: start.command_args.clone(),
+            working_dir: "/work".into(),
+            allowed_env_keys: vec![],
+        }],
+        limits: ResourceLimits {
+            vcpu_count: if package_format == ProjectPackageFormat::Node22Script {
+                2
+            } else {
+                1
+            },
+            memory_mib: if package_format == ProjectPackageFormat::Node22Script {
+                768
+            } else {
+                128
+            },
+            disk_mib: 128,
+            process_limit: if package_format == ProjectPackageFormat::Node22Script {
+                128
+            } else {
+                32
+            },
+            max_runtime_ms: 30_000,
+            inactivity_timeout_ms: 25_000,
+            max_output_bytes: 1024 * 1024,
+        },
+        network: NetworkPolicy {
+            default_deny: true,
+            allowed_control_channels: vec![format!(
+                "vsock:{}",
+                fio_guest_protocol::PROJECT_VSOCK_PORT
+            )],
+        },
+        output: OutputPolicy {
+            allowed_artifact_kinds: vec![
+                "stdout".into(),
+                "stderr".into(),
+                "exit".into(),
+                "file".into(),
+            ],
+            max_artifacts: 16,
+            max_total_bytes: 1024 * 1024,
+        },
+        context: None,
+        issued_at_unix: now,
+        expires_at_unix: now + 120,
+    })
+}
+
+async fn finish_project_execution_success(
+    pool: &PgPool,
+    worker_id: &str,
+    claim: &JobClaim,
+    start: &ProjectExecutionStart,
+    output: &fio_firecracker::project::ProjectRunOutput,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    set_workspace_context(&mut tx, claim.workspace_id).await?;
+    lock_period(
+        &mut tx,
+        claim.workspace_id,
+        start.period_start,
+        &start.provider_subscription_id,
+    )
+    .await?;
+    sqlx::query(
+        "SELECT 1 AS found FROM cost_reservations WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(claim.workspace_id)
+    .bind(start.reservation_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let execution_context = sqlx::query(
+        "SELECT created_by_user_id, project_id, goal_id, client_key, grant_id, reason
+         FROM tool_executions WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(claim.workspace_id)
+    .bind(start.execution_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let execution_ms = i64::try_from(output.total_ms.min(i64::MAX as u128)).unwrap_or(i64::MAX);
+    let charge = execution_credits_from_metering(&start.execution_metering, execution_ms)
+        .unwrap_or(start.reservation_worst_case)
+        .min(start.reservation_worst_case);
+    let receipt_key = format!("project-test-run:{}", start.execution_id);
+    sqlx::query(
+        "INSERT INTO usage_entries (
+           workspace_id, id, reservation_id, goal_id, period_start, provider_subscription_id, receipt_key,
+           entry_kind, amount, external_amount, currency, reason
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'debit',$8,0,$9,$10)",
+    )
+    .bind(claim.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(start.reservation_id)
+    .bind(start.goal_id)
+    .bind(start.period_start)
+    .bind(&start.provider_subscription_id)
+    .bind(&receipt_key)
+    .bind(charge)
+    .bind(&start.currency)
+    .bind(format!(
+        "execução de projeto em microVM exclusiva por {} ms ({} crédito(s)); operação {}",
+        output.total_ms, charge, output.operation_id
+    ))
+    .execute(&mut *tx)
+    .await?;
+    let settled = sqlx::query(
+        "UPDATE cost_reservations
+         SET state = 'settled', updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND state IN ('reserved','uncertain')",
+    )
+    .bind(claim.workspace_id)
+    .bind(start.reservation_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if settled != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    let artifact_files = output
+        .artifact_files
+        .iter()
+        .map(|file| {
+            serde_json::json!({
+                "path": file.path,
+                "size_bytes": file.size_bytes,
+                "sha256": file.sha256,
+            })
+        })
+        .collect::<Vec<_>>();
+    let result = serde_json::json!({
+        "schema": "fio-project-test-result-v1",
+        "outcome": if output.result.timed_out { "timed_out" } else if output.result.exit_code == Some(0) { "passed" } else { "failed" },
+        "exit_code": output.result.exit_code,
+        "timed_out": output.result.timed_out,
+        "stdout_digest": output.result.stdout_digest,
+        "stderr_digest": output.result.stderr_digest,
+        "stdout_excerpt": output.result.stdout.chars().take(1000).collect::<String>(),
+        "stderr_excerpt": output.result.stderr.chars().take(1000).collect::<String>(),
+        "output_truncated": output.result.truncated,
+        "artifact_digest": output.result.artifact_digest,
+        "artifact_count": output.result.artifact_count,
+        "artifact_files": artifact_files,
+        "microvm_id": output.microvm_id,
+        "boot_config_ms": output.boot_config_ms,
+        "channel_ms": output.channel_ms,
+        "total_ms": output.total_ms,
+        "destroyed_at_epoch_seconds": output.destroyed_at_epoch_seconds,
+        "network": "default_deny",
+        "isolation": "firecracker_kvm_exclusive_disposable_microvm",
+        "charge_amount": charge,
+        "receipt_key": receipt_key,
+    });
+    let updated_execution = sqlx::query(
+        "UPDATE tool_executions
+         SET status = 'completed', result = $3, terminal_reason = '', updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND status = 'running'",
+    )
+    .bind(claim.workspace_id)
+    .bind(start.execution_id)
+    .bind(&result)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated_execution != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    let finished = sqlx::query(
+        "UPDATE job_queue_index
+         SET state = 'done', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND state = 'running'
+           AND lease_owner = $3 AND lease_generation = $4",
+    )
+    .bind(claim.workspace_id)
+    .bind(claim.job_id)
+    .bind(worker_id)
+    .bind(claim.lease_generation)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if finished != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
+         VALUES ($1,$2,$3,'running','done','execução de projeto concluída e custo reconciliado')",
+    )
+    .bind(claim.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(claim.job_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO tool_policy_audit (
+           workspace_id, id, tool_key, capability, grant_id, execution_id, project_id, goal_id,
+           client_key, phase, decision, deny_reason, policy_revision, grant_revision,
+           reason, result, context, created_by_user_id
+         ) VALUES ($1,$2,'project.test_run','test',$3,$4,$5,$6,$7,'execution','allowed','',
+                   $8,$9,$10,'execução isolada concluída e custo reconciliado',$11,$12)",
+    )
+    .bind(claim.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(execution_context.get::<Option<Uuid>, _>("grant_id"))
+    .bind(start.execution_id)
+    .bind(execution_context.get::<Option<Uuid>, _>("project_id"))
+    .bind(execution_context.get::<Option<Uuid>, _>("goal_id"))
+    .bind(execution_context.get::<String, _>("client_key"))
+    .bind(start.policy_revision)
+    .bind(Some(start.grant_revision))
+    .bind(execution_context.get::<String, _>("reason"))
+    .bind(serde_json::json!({
+        "microvm_id": output.microvm_id,
+        "exit_code": output.result.exit_code,
+        "timed_out": output.result.timed_out,
+        "artifact_count": output.result.artifact_count,
+        "charge_amount": charge,
+    }))
+    .bind(execution_context.get::<Uuid, _>("created_by_user_id"))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn finish_project_execution_failure(
+    pool: &PgPool,
+    worker_id: &str,
+    claim: &JobClaim,
+    start: &ProjectExecutionStart,
+    error_kind: &str,
+    before_effect: bool,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    set_workspace_context(&mut tx, claim.workspace_id).await?;
+    let reservation_status = if before_effect {
+        "released"
+    } else {
+        "uncertain"
+    };
+    let reservation_updated = sqlx::query(
+        "UPDATE cost_reservations
+         SET state = $3, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND state = 'reserved'",
+    )
+    .bind(claim.workspace_id)
+    .bind(start.reservation_id)
+    .bind(reservation_status)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if reservation_updated != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    let execution_status = if before_effect { "failed" } else { "uncertain" };
+    let result = serde_json::json!({
+        "schema": "fio-project-test-result-v1",
+        "outcome": if before_effect { "failed_before_effect" } else { "uncertain" },
+        "error_kind": error_kind,
+        "charge_amount": 0,
+        "reservation_state": reservation_status,
+    });
+    let updated_execution = sqlx::query(
+        "UPDATE tool_executions
+         SET status = $3, result = $4, terminal_reason = $5, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND status IN ('queued','running')",
+    )
+    .bind(claim.workspace_id)
+    .bind(start.execution_id)
+    .bind(execution_status)
+    .bind(&result)
+    .bind(error_kind)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated_execution != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    let finished = sqlx::query(
+        "UPDATE job_queue_index
+         SET state = 'done', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND state = 'running'
+           AND lease_owner = $3 AND lease_generation = $4",
+    )
+    .bind(claim.workspace_id)
+    .bind(claim.job_id)
+    .bind(worker_id)
+    .bind(claim.lease_generation)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if finished != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
+         VALUES ($1,$2,$3,'running','done',$4)",
+    )
+    .bind(claim.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(claim.job_id)
+    .bind(if before_effect {
+        "execução recusada antes do efeito e reserva liberada"
+    } else {
+        "resultado de execução incerto; reserva preservada para reconciliação"
+    })
+    .execute(&mut *tx)
+    .await?;
+    let execution_context = sqlx::query(
+        "SELECT created_by_user_id, project_id, goal_id, client_key, grant_id, reason
+         FROM tool_executions WHERE workspace_id = $1 AND id = $2",
+    )
+    .bind(claim.workspace_id)
+    .bind(start.execution_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO tool_policy_audit (
+           workspace_id, id, tool_key, capability, grant_id, execution_id, project_id, goal_id,
+           client_key, phase, decision, deny_reason, policy_revision, grant_revision,
+           reason, result, context, created_by_user_id
+         ) VALUES ($1,$2,'project.test_run','test',$3,$4,$5,$6,$7,'execution','allowed','',
+                   $8,$9,$10,$11,$12,$13)",
+    )
+    .bind(claim.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(execution_context.get::<Option<Uuid>, _>("grant_id"))
+    .bind(start.execution_id)
+    .bind(execution_context.get::<Option<Uuid>, _>("project_id"))
+    .bind(execution_context.get::<Option<Uuid>, _>("goal_id"))
+    .bind(execution_context.get::<String, _>("client_key"))
+    .bind(start.policy_revision)
+    .bind(Some(start.grant_revision))
+    .bind(execution_context.get::<String, _>("reason"))
+    .bind(if before_effect {
+        "política válida; infraestrutura ou contrato impediu qualquer efeito"
+    } else {
+        "política válida; resultado operacional incerto preservado para reconciliação"
+    })
+    .bind(serde_json::json!({
+        "error_kind": error_kind,
+        "before_effect": before_effect,
+        "charge_amount": 0,
+    }))
+    .bind(execution_context.get::<Uuid, _>("created_by_user_id"))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn fail_project_execution_before_start(
+    pool: &PgPool,
+    worker_id: &str,
+    claim: &JobClaim,
+    payload: &serde_json::Value,
+    reason: &str,
+) -> Result<serde_json::Value, String> {
+    let execution_id = parse_uuid(payload, "execution_id")?;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    set_workspace_context(&mut tx, claim.workspace_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let execution = sqlx::query(
+        "SELECT status, reservation_key, created_by_user_id, project_id, goal_id, client_key,
+                reason, arguments_summary, grant_id
+         FROM tool_executions
+         WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(claim.workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(execution) = execution else {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({"processed": true, "outcome": "stale_result_discarded"}));
+    };
+    let was_running = execution.get::<String, _>("status") == "running";
+    if execution.get::<String, _>("status") == "queued" {
+        let reservation_key = execution.get::<String, _>("reservation_key");
+        let admission = sqlx::query(
+            "SELECT policy_revision, grant_revision FROM tool_policy_audit
+             WHERE workspace_id = $1 AND execution_id = $2 AND phase = 'admission' AND decision = 'allowed'
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(claim.workspace_id)
+        .bind(execution_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "INSERT INTO tool_policy_audit (
+               workspace_id, id, tool_key, capability, grant_id, execution_id, project_id, goal_id,
+               client_key, phase, decision, deny_reason, policy_revision, grant_revision,
+               reason, result, context, created_by_user_id
+             ) VALUES ($1,$2,'project.test_run','test',$3,$4,$5,$6,$7,'execution','denied',
+                       'authorization_expired_before_effect',$8,$9,$10,
+                       'autorização revalidada mudou antes do efeito; nenhum código executado',
+                       $11,$12)",
+        )
+        .bind(claim.workspace_id)
+        .bind(Uuid::new_v4())
+        .bind(execution.get::<Option<Uuid>, _>("grant_id"))
+        .bind(execution_id)
+        .bind(execution.get::<Option<Uuid>, _>("project_id"))
+        .bind(execution.get::<Option<Uuid>, _>("goal_id"))
+        .bind(execution.get::<String, _>("client_key"))
+        .bind(
+            admission
+                .as_ref()
+                .map(|row| row.get::<i32, _>("policy_revision"))
+                .unwrap_or(1),
+        )
+        .bind(
+            admission
+                .as_ref()
+                .and_then(|row| row.get::<Option<i32>, _>("grant_revision")),
+        )
+        .bind(execution.get::<String, _>("reason"))
+        .bind(serde_json::json!({
+            "arguments": execution.get::<serde_json::Value, _>("arguments_summary"),
+            "detail": reason,
+        }))
+        .bind(execution.get::<Uuid, _>("created_by_user_id"))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "UPDATE cost_reservations
+             SET state = 'released', updated_at = now()
+             WHERE workspace_id = $1 AND operation_kind = 'microvm' AND operation_key = $2
+               AND state = 'reserved'",
+        )
+        .bind(claim.workspace_id)
+        .bind(&reservation_key)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "UPDATE tool_executions
+             SET status = 'failed', terminal_reason = $3,
+                 result = jsonb_build_object('schema','fio-project-test-result-v1','outcome','failed_before_effect','error_kind',$3,'charge_amount',0),
+                 updated_at = now()
+             WHERE workspace_id = $1 AND id = $2 AND status = 'queued'",
+        )
+        .bind(claim.workspace_id)
+        .bind(execution_id)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    } else if execution.get::<String, _>("status") == "running" {
+        let reservation_key = execution.get::<String, _>("reservation_key");
+        let admission = sqlx::query(
+            "SELECT policy_revision, grant_revision FROM tool_policy_audit
+             WHERE workspace_id = $1 AND execution_id = $2 AND phase = 'admission' AND decision = 'allowed'
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(claim.workspace_id)
+        .bind(execution_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "INSERT INTO tool_policy_audit (
+               workspace_id, id, tool_key, capability, grant_id, execution_id, project_id, goal_id,
+               client_key, phase, decision, deny_reason, policy_revision, grant_revision,
+               reason, result, context, created_by_user_id
+             ) VALUES ($1,$2,'project.test_run','test',$3,$4,$5,$6,$7,'execution','allowed','',
+                       $8,$9,$10,'worker interrompido; resultado preservado como incerto sem repetição automática',
+                       $11,$12)",
+        )
+        .bind(claim.workspace_id)
+        .bind(Uuid::new_v4())
+        .bind(execution.get::<Option<Uuid>, _>("grant_id"))
+        .bind(execution_id)
+        .bind(execution.get::<Option<Uuid>, _>("project_id"))
+        .bind(execution.get::<Option<Uuid>, _>("goal_id"))
+        .bind(execution.get::<String, _>("client_key"))
+        .bind(
+            admission
+                .as_ref()
+                .map(|row| row.get::<i32, _>("policy_revision"))
+                .unwrap_or(1),
+        )
+        .bind(
+            admission
+                .as_ref()
+                .and_then(|row| row.get::<Option<i32>, _>("grant_revision")),
+        )
+        .bind(execution.get::<String, _>("reason"))
+        .bind(serde_json::json!({
+            "arguments": execution.get::<serde_json::Value, _>("arguments_summary"),
+            "error_kind": "worker_interrupted",
+        }))
+        .bind(execution.get::<Uuid, _>("created_by_user_id"))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "UPDATE cost_reservations
+             SET state = 'uncertain', updated_at = now()
+             WHERE workspace_id = $1 AND operation_kind = 'microvm' AND operation_key = $2
+               AND state = 'reserved'",
+        )
+        .bind(claim.workspace_id)
+        .bind(&reservation_key)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "UPDATE tool_executions
+             SET status = 'uncertain', terminal_reason = 'worker_interrupted_execution_uncertain',
+                 result = jsonb_build_object('schema','fio-project-test-result-v1','outcome','uncertain','error_kind','worker_interrupted','charge_amount',0,'reservation_state','uncertain'),
+                 updated_at = now()
+             WHERE workspace_id = $1 AND id = $2 AND status = 'running'",
+        )
+        .bind(claim.workspace_id)
+        .bind(execution_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    let finished = sqlx::query(
+        "UPDATE job_queue_index
+         SET state = 'done', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND state = 'running'
+           AND lease_owner = $3 AND lease_generation = $4",
+    )
+    .bind(claim.workspace_id)
+    .bind(claim.job_id)
+    .bind(worker_id)
+    .bind(claim.lease_generation)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .rows_affected();
+    if finished != 1 {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({"processed": true, "outcome": "stale_result_discarded"}));
+    }
+    sqlx::query(
+        "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
+         VALUES ($1,$2,$3,'running','done',$4)",
+    )
+    .bind(claim.workspace_id)
+    .bind(Uuid::new_v4())
+    .bind(claim.job_id)
+    .bind(if was_running {
+        "worker interrompido; execução preservada como incerta sem nova cobrança"
+    } else {
+        "execução de projeto recusada antes do efeito"
+    })
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(serde_json::json!({
+        "processed": true,
+        "outcome": if was_running { "uncertain" } else { "failed_before_effect" },
+        "execution_id": execution_id,
+        "reason": reason,
+    }))
+}
+
+async fn process_project_test_claim(
+    pool: &PgPool,
+    config: &WorkerConfig,
+    orchestrator: &FirecrackerOrchestrator,
+    worker_id: &str,
+    claim: &JobClaim,
+) -> Result<serde_json::Value, String> {
+    let payload = load_job_payload(pool, claim.workspace_id, claim.job_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "payload do trabalho de projeto ausente".to_string())?;
+    let Some(admission) = ExecutorAdmission::try_acquire(pool, config.executor_slots)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        let requeued = requeue_claim_for_capacity(
+            pool,
+            worker_id,
+            claim,
+            "capacidade de microVM temporariamente ocupada",
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        return Ok(serde_json::json!({
+            "processed": true,
+            "outcome": if requeued { "executor_capacity_wait" } else { "stale_result_discarded" },
+            "capacity_slots": config.executor_slots,
+        }));
+    };
+    let start = match load_project_execution_start(pool, claim, &payload).await {
+        Ok(Ok(start)) => start,
+        Ok(Err(reason)) => {
+            admission.release().await;
+            if reason.contains("simultaneidade do plano") {
+                let requeued = requeue_claim_for_capacity(
+                    pool,
+                    worker_id,
+                    claim,
+                    "simultaneidade do plano temporariamente ocupada",
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                return Ok(serde_json::json!({
+                    "processed": true,
+                    "outcome": if requeued { "plan_capacity_wait" } else { "stale_result_discarded" },
+                    "reason": reason,
+                }));
+            }
+            if let Ok(execution_id) = parse_uuid(&payload, "execution_id") {
+                let _ = orchestrator.cleanup_instance(execution_id).await;
+            }
+            return fail_project_execution_before_start(pool, worker_id, claim, &payload, &reason)
+                .await;
+        }
+        Err(error) => {
+            admission.release().await;
+            return Err(error.to_string());
+        }
+    };
+
+    if let Err(error) = orchestrator.preflight() {
+        return match finish_project_execution_failure(
+            pool,
+            worker_id,
+            claim,
+            &start,
+            "executor_unavailable",
+            true,
+        )
+        .await
+        {
+            Ok(true) => Ok(serde_json::json!({
+                "processed": true,
+                "outcome": "failed_before_effect",
+                "execution_id": start.execution_id,
+                "error_kind": "executor_unavailable",
+                "detail": error.to_string(),
+            })),
+            Ok(false) => {
+                Ok(serde_json::json!({"processed": true, "outcome": "stale_result_discarded"}))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    let Some(control_secret) = config.control_secret.clone() else {
+        return match finish_project_execution_failure(
+            pool,
+            worker_id,
+            claim,
+            &start,
+            "control_secret_missing",
+            true,
+        )
+        .await
+        {
+            Ok(true) => Ok(serde_json::json!({
+                "processed": true,
+                "outcome": "failed_before_effect",
+                "execution_id": start.execution_id,
+                "error_kind": "control_secret_missing",
+            })),
+            Ok(false) => {
+                Ok(serde_json::json!({"processed": true, "outcome": "stale_result_discarded"}))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+    };
+    let package_format = project_package_format(&start.package_format)?;
+    let work = match project_work_request(config, &start, claim.workspace_id) {
+        Ok(work) => work,
+        Err(error) => {
+            return match finish_project_execution_failure(
+                pool,
+                worker_id,
+                claim,
+                &start,
+                "invalid_execution_contract",
+                true,
+            )
+            .await
+            {
+                Ok(true) => Ok(serde_json::json!({
+                    "processed": true,
+                    "outcome": "failed_before_effect",
+                    "execution_id": start.execution_id,
+                    "error_kind": "invalid_execution_contract",
+                    "detail": error,
+                })),
+                Ok(false) => {
+                    Ok(serde_json::json!({"processed": true, "outcome": "stale_result_discarded"}))
+                }
+                Err(error) => Err(error.to_string()),
+            };
+        }
+    };
+    let output = run_project_once(
+        orchestrator,
+        ProjectRunInput {
+            workspace_id: claim.workspace_id,
+            work,
+            control_secret,
+            payload: start.package.clone(),
+            entry_name: start.entry_name.clone(),
+            package_format,
+            wall_timeout: Duration::from_secs(30),
+            cpu_seconds: 20,
+            max_processes: if package_format == ProjectPackageFormat::Node22Script {
+                96
+            } else {
+                24
+            },
+            memory_bytes: if package_format == ProjectPackageFormat::Node22Script {
+                384 * 1024 * 1024
+            } else {
+                64 * 1024 * 1024
+            },
+            output_bytes: 16 * 1024,
+            read_only_rootfs: true,
+            kernel_image: config.kernel.clone(),
+            rootfs_image: config.project_rootfs.clone(),
+        },
+    )
+    .await;
+    admission.release().await;
+    match output {
+        Ok(output) => {
+            match finish_project_execution_success(pool, worker_id, claim, &start, &output).await {
+                Ok(true) => Ok(serde_json::json!({
+                    "processed": true,
+                    "outcome": "completed",
+                    "execution_id": start.execution_id,
+                    "microvm_id": output.microvm_id,
+                    "exit_code": output.result.exit_code,
+                    "timed_out": output.result.timed_out,
+                    "destroyed_at": output.destroyed_at_epoch_seconds,
+                })),
+                Ok(false) => {
+                    Ok(serde_json::json!({"processed": true, "outcome": "stale_result_discarded"}))
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        Err(error) => {
+            let error_kind = match error {
+                fio_firecracker::FirecrackerError::InvalidSpec(_) => "invalid_execution_contract",
+                fio_firecracker::FirecrackerError::KvmUnavailable(_)
+                | fio_firecracker::FirecrackerError::FirecrackerUnavailable(_) => {
+                    "executor_unavailable"
+                }
+                _ => "execution_uncertain",
+            };
+            let before_effect = matches!(
+                error_kind,
+                "invalid_execution_contract" | "executor_unavailable"
+            );
+            match finish_project_execution_failure(
+                pool,
+                worker_id,
+                claim,
+                &start,
+                error_kind,
+                before_effect,
+            )
+            .await
+            {
+                Ok(true) => Ok(serde_json::json!({
+                    "processed": true,
+                    "outcome": if before_effect { "failed_before_effect" } else { "uncertain" },
+                    "execution_id": start.execution_id,
+                    "error_kind": error_kind,
+                    "detail": error.to_string(),
+                })),
+                Ok(false) => {
+                    Ok(serde_json::json!({"processed": true, "outcome": "stale_result_discarded"}))
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        }
+    }
+}
+
 async fn process_once(pool: &PgPool, config: &WorkerConfig) -> Result<serde_json::Value, String> {
     let orchestrator = FirecrackerOrchestrator::new(config.firecracker.clone());
     let claims = claim_jobs_for_kinds(
@@ -1976,7 +3106,11 @@ async fn process_once(pool: &PgPool, config: &WorkerConfig) -> Result<serde_json
         1,
         unix_seconds(),
         45,
-        &[JOB_KIND.to_string(), PLAN_JOB_KIND.to_string()],
+        &[
+            JOB_KIND.to_string(),
+            PLAN_JOB_KIND.to_string(),
+            PROJECT_TEST_JOB_KIND.to_string(),
+        ],
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -1992,6 +3126,8 @@ async fn process_once(pool: &PgPool, config: &WorkerConfig) -> Result<serde_json
             .map_err(|error| error.to_string())?;
     if kind == PLAN_JOB_KIND {
         process_plan_claim(pool, &config.worker_id, claim).await
+    } else if kind == PROJECT_TEST_JOB_KIND {
+        process_project_test_claim(pool, config, &orchestrator, &config.worker_id, claim).await
     } else {
         process_claim(pool, config, &orchestrator, claim).await
     }

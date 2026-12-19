@@ -181,15 +181,25 @@ fn period_json(
     commercial_today: chrono::NaiveDate,
 ) -> serde_json::Value {
     let limit = row.get::<i64, _>("limit_amount");
+    let period_start = row.get::<chrono::NaiveDate, _>("period_start");
+    let period_end = row.get::<chrono::NaiveDate, _>("period_end");
+    let temporal_state = if period_start > commercial_today {
+        "scheduled"
+    } else if period_end <= commercial_today {
+        "expired"
+    } else {
+        "current"
+    };
     serde_json::json!({
-        "period_start": row.get::<chrono::NaiveDate, _>("period_start").to_string(),
-        "period_end": row.get::<chrono::NaiveDate, _>("period_end").to_string(),
+        "period_start": period_start.to_string(),
+        "period_end": period_end.to_string(),
+        "temporal_state": temporal_state,
         "plan_key": row.get::<String, _>("plan_key"),
         "catalog_version": row.get::<i32, _>("catalog_version"),
         "provider_subscription_id": row.get::<String, _>("provider_subscription_id"),
         "access_state": row.get::<String, _>("access_state"),
         "closure_effective_date": row.try_get::<Option<chrono::NaiveDate>, _>("period_closure_effective_date").ok().flatten().map(|value| value.to_string()),
-        "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > commercial_today,
+        "scheduled": period_start > commercial_today,
         "period_kind": if row.get::<bool, _>("renewal_period") { "renewal" } else { "initial" },
         "limit_amount": limit,
         "currency": row.get::<String, _>("currency"),
@@ -3536,11 +3546,21 @@ fn billing_portal_periods_json(
     rows.iter()
         .enumerate()
         .map(|(index, row)| {
+            let period_start = row.get::<chrono::NaiveDate, _>("period_start");
+            let period_end = row.get::<chrono::NaiveDate, _>("period_end");
+            let temporal_state = if period_start > commercial_today {
+                "scheduled"
+            } else if period_end <= commercial_today {
+                "expired"
+            } else {
+                "current"
+            };
             serde_json::json!({
-                "period_start": row.get::<chrono::NaiveDate, _>("period_start"),
-                "period_end": row.get::<chrono::NaiveDate, _>("period_end"),
+                "period_start": period_start,
+                "period_end": period_end,
+                "temporal_state": temporal_state,
                 "access_state": row.get::<String, _>("access_state"),
-                "scheduled": row.get::<chrono::NaiveDate, _>("period_start") > commercial_today,
+                "scheduled": period_start > commercial_today,
                 "period_kind": if index == 0 { "initial" } else { "renewal" },
             })
         })

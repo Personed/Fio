@@ -7,6 +7,7 @@
     "commercial_clock_midcycle_current_plan": "pro",
     "commercial_clock_midcycle_current_period_start": "2027-02-19",
     "commercial_clock_midcycle_portal_period_unscheduled": true,
+    "commercial_clock_midcycle_portal_temporal_state": "current",
     "commercial_clock_midcycle_requires_selection_error": "plan_change_requires_selection",
     "commercial_clock_midcycle_requires_selection_counts": [
       4,
@@ -34,7 +35,7 @@
     "commercial_clock_recovery_reservation_state": "reserved",
     "commercial_clock_recovery_period_count": "2",
     "commercial_clock_cancellation_available_before_clock": true,
-    "commercial_clock_cancellation_effective_date": "2027-02-26",
+    "commercial_clock_cancellation_effective_date": "2027-03-27",
     "commercial_clock_expired_reversal_error": "cancellation_reversal_expired"
   }
 }

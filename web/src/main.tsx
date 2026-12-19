@@ -29,6 +29,7 @@ type PeriodoPlano = {
   closure_effective_date?: string | null;
   access_state: string;
   scheduled?: boolean;
+  temporal_state?: 'scheduled' | 'current' | 'expired';
   period_kind?: 'initial' | 'renewal';
   limit_amount: number;
   currency: string;
@@ -39,12 +40,14 @@ type PeriodoPlano = {
 type PeriodoComercialMinimo = {
   period_start: string;
   period_end: string;
+  temporal_state?: 'scheduled' | 'current' | 'expired';
 };
 
 function rotuloPeriodoComercial(periodo: PeriodoComercialMinimo, rotuloBase: string, closureEffectiveDate?: string | null) {
-  if (!closureEffectiveDate || periodo.period_end <= closureEffectiveDate) return rotuloBase;
-  if (periodo.period_start >= closureEffectiveDate) return 'franquia encerrada pela data efetiva';
-  return 'franquia limitada pela data efetiva do encerramento';
+  if (closureEffectiveDate && periodo.period_start >= closureEffectiveDate) return 'franquia encerrada pela data efetiva';
+  if (closureEffectiveDate && periodo.period_end > closureEffectiveDate) return 'franquia limitada pela data efetiva do encerramento';
+  if (periodo.temporal_state === 'expired') return 'vencida';
+  return rotuloBase;
 }
 
 type CatalogoPlano = {
@@ -244,6 +247,7 @@ type PortalPeriodoTeste = {
   period_end: string;
   access_state: string;
   scheduled: boolean;
+  temporal_state?: 'scheduled' | 'current' | 'expired';
   period_kind?: 'initial' | 'renewal';
 };
 

@@ -621,7 +621,7 @@ assert checkout_midcycle_account['current']['access_state']=='active',checkout_m
 status,checkout_midcycle_portal=portal_public_get(checkout_portal_token)
 assert status==200,(status,checkout_midcycle_portal)
 checkout_midcycle_portal_period=next((row for row in checkout_midcycle_portal['periods'] if row['period_start']==upgrade_renewal['period_start']),None)
-assert checkout_midcycle_portal_period and checkout_midcycle_portal_period['scheduled'] is False,checkout_midcycle_portal
+assert checkout_midcycle_portal_period and checkout_midcycle_portal_period['scheduled'] is False and checkout_midcycle_portal_period['temporal_state']=='current',checkout_midcycle_portal
 
 # Downgrade com excedentes não escolhe nada automaticamente: exige seleção explícita e usa o teto futuro imediatamente.
 downgrade_fixture_sql=f"""INSERT INTO installations (workspace_id,id,provider,external_id,status,account_login,permissions,access_state,plan_state) VALUES ('{checkout_workspace}','11111111-1111-4111-8111-111111111111','github','inst-downgrade','active','octo-org','{{}}','active','included');
@@ -1826,6 +1826,7 @@ print(json.dumps({
  'commercial_clock_midcycle_current_plan':checkout_midcycle_account['current']['plan_key'],
  'commercial_clock_midcycle_current_period_start':checkout_midcycle_account['current']['period_start'],
  'commercial_clock_midcycle_portal_period_unscheduled':checkout_midcycle_portal_period['scheduled'] is False,
+ 'commercial_clock_midcycle_portal_temporal_state':checkout_midcycle_portal_period['temporal_state'],
  'commercial_clock_midcycle_requires_selection_error':downgrade_needs_selection.get('error'),
  'commercial_clock_midcycle_requires_selection_counts':[downgrade_needs_selection.get('included_projects'),downgrade_needs_selection.get('target_active_projects')],
  'commercial_clock_midcycle_future_cap_error':future_cap_include.get('error'),

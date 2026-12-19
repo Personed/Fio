@@ -35,7 +35,7 @@ project_pid=$!
 wait "$agent_pid"
 wait "$project_pid"
 
-for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied runtime runtime-browser runtime-sequence v29 sequence timeout cpu memory disk network fork tamper; do
+for mode in success large args package package-bad package-link package-checksum artifact artifact-link artifact-denied runtime runtime-browser runtime-pipeline runtime-pipeline-failure runtime-pipeline-timeout runtime-sequence v29 sequence timeout cpu memory disk network fork tamper; do
   sudo rm -rf "$work" "$outdir/$mode-artifacts" 2>/dev/null || rm -rf "$work" "$outdir/$mode-artifacts"
   run_as_root FIO_ARTIFACT_EXPORT_DIR="$outdir/$mode-artifacts" FIO_FC_WORKDIR="$work" "$runner" "$mode" >"$outdir/$mode.json" 2>"$outdir/$mode.err"
 done
@@ -118,6 +118,26 @@ assert runtime_sequence['distinct_microvms'] is True
 assert runtime_sequence['first']['result']['exit_code']==48
 assert runtime_sequence['second']['result']['exit_code']==48
 assert runtime_sequence['first']['microvm_id']!=runtime_sequence['second']['microvm_id']
+pipeline=load('runtime-pipeline.json')
+assert pipeline['result']['exit_code']==53
+assert [command['entry_name'] for command in pipeline['result']['commands']]==['prepare.js','test.js','report.js']
+assert [command['stdout'] for command in pipeline['result']['commands']]==['pipeline-prepare-ok\n','pipeline-test-ok\n','pipeline-report-ok\n']
+assert all(not command['timed_out'] for command in pipeline['result']['commands'])
+assert any(file['path']=='pipeline-report.json' for file in pipeline['artifact_files'])
+assert pipeline['destroyed_at_epoch_seconds']>0
+pipeline_failure=load('runtime-pipeline-failure.json')
+assert pipeline_failure['result']['exit_code']==7
+assert [command['entry_name'] for command in pipeline_failure['result']['commands']]==['prepare.js','fail.js']
+assert pipeline_failure['result']['commands'][1]['exit_code']==7
+assert all(file['path']!='never.txt' for file in pipeline_failure['artifact_files'])
+assert pipeline_failure['destroyed_at_epoch_seconds']>0
+pipeline_timeout=load('runtime-pipeline-timeout.json')
+assert pipeline_timeout['result']['timed_out'] is True
+assert [command['entry_name'] for command in pipeline_timeout['result']['commands']]==['wait.js','slow.js']
+assert pipeline_timeout['result']['commands'][0]['exit_code']==0
+assert pipeline_timeout['result']['commands'][1]['timed_out'] is True
+assert all(file['path']!='after-timeout.txt' for file in pipeline_timeout['artifact_files'])
+assert pipeline_timeout['destroyed_at_epoch_seconds']>0
 browser=load('runtime-browser.json')
 assert browser['result']['exit_code']==50
 assert browser['result']['stdout']=='browser-ok\n'
@@ -186,6 +206,10 @@ print(json.dumps({
   'artifact_link_rejected': artifact_link['result']['artifact_count']==0,
   'artifact_policy_denied': artifact_denied['result']['artifact_count']==0,
   'runtime_node_exit': runtime['result']['exit_code'],
+  'runtime_pipeline_exit': pipeline['result']['exit_code'],
+  'runtime_pipeline_command_count': len(pipeline['result']['commands']),
+  'runtime_pipeline_failure_stopped': len(pipeline_failure['result']['commands'])==2,
+  'runtime_pipeline_total_deadline': len(pipeline_timeout['result']['commands'])==2 and pipeline_timeout['result']['commands'][1]['timed_out'],
   'runtime_browser_exit': browser['result']['exit_code'],
   'runtime_browser_video_bytes': videos[0]['size_bytes'],
   'runtime_workdisk_reset': runtime_sequence['first']['result']['exit_code']==48 and runtime_sequence['second']['result']['exit_code']==48,

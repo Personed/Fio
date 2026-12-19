@@ -40,6 +40,7 @@ fn work_request(
             program: "fio-agent".into(),
             args: vec![],
             working_dir: "/".into(),
+            package_entry: None,
             allowed_env_keys: vec![],
         }],
         limits: ResourceLimits {

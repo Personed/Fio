@@ -1,9 +1,10 @@
 use fio_guest_protocol::{
     PROJECT_ARTIFACT_CHUNK_BYTES, PROJECT_ARTIFACT_MAX_BYTES, PROJECT_ARTIFACT_MAX_FILE_BYTES,
-    PROJECT_ARTIFACT_MAX_FILES, PROJECT_PAYLOAD_CHUNK_BYTES, PROJECT_PAYLOAD_MAX_BYTES,
-    PROJECT_PROTOCOL_VERSION, PROJECT_VSOCK_PORT, ProjectGuestFrame, ProjectHostFrame,
-    ProjectPackageFormat, ProjectResult, ProjectResultAuthFields, ProjectWorkContext,
-    compute_project_auth, encode_frame, frame_payload_length,
+    PROJECT_ARTIFACT_MAX_FILES, PROJECT_MAX_COMMANDS, PROJECT_PAYLOAD_CHUNK_BYTES,
+    PROJECT_PAYLOAD_MAX_BYTES, PROJECT_PROTOCOL_VERSION, PROJECT_VSOCK_PORT, ProjectCommandContext,
+    ProjectCommandResult, ProjectGuestFrame, ProjectHostFrame, ProjectPackageFormat, ProjectResult,
+    ProjectResultAuthFields, ProjectWorkContext, compute_project_auth, encode_frame,
+    frame_payload_length,
 };
 use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
@@ -220,18 +221,25 @@ fn validate_tar_checksum(header: &[u8]) -> Result<(), String> {
 
 fn extract_tar_static(
     payload: &[u8],
-    entry_name: &str,
+    entry_names: &[String],
     entry_requires_exec: bool,
     runtime_script: bool,
 ) -> Result<(), String> {
-    if !valid_package_path(entry_name) {
+    if entry_names.is_empty()
+        || entry_names
+            .iter()
+            .any(|entry_name| !valid_package_path(entry_name))
+    {
         return Err("caminho de entrada do pacote inseguro".into());
     }
     let mut offset = 0_usize;
     let mut seen_end = false;
     let mut file_count = 0_u32;
     let mut extracted_bytes = 0_u64;
-    let mut entry_found = false;
+    let mut missing_entries = entry_names
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
     let mut paths = std::collections::BTreeSet::new();
     while offset.saturating_add(512) <= payload.len() {
         let header = &payload[offset..offset + 512];
@@ -299,8 +307,8 @@ fn extract_tar_static(
                 permissions.set_mode(u32::try_from(mode).unwrap_or(0o500));
                 std::fs::set_permissions(&target, permissions)
                     .map_err(|error| format!("permissões do arquivo extraído: {error}"))?;
-                if name == entry_name {
-                    entry_found = !entry_requires_exec || mode & 0o111 != 0;
+                if missing_entries.contains(&name) && (!entry_requires_exec || mode & 0o111 != 0) {
+                    missing_entries.remove(&name);
                 }
             }
             b'5' => {
@@ -324,7 +332,7 @@ fn extract_tar_static(
     if !seen_end {
         return Err("pacote sem bloco final".into());
     }
-    if !entry_found {
+    if !missing_entries.is_empty() {
         return Err("entrada contratada ausente ou sem permissão necessária".into());
     }
     Ok(())
@@ -565,63 +573,120 @@ fn terminate_remaining_processes() {
     }
 }
 
-fn execute_payload(
-    context: &ProjectWorkContext,
-    payload: &[u8],
-) -> Result<(Option<i32>, bool, String, std::fs::File, std::fs::File), String> {
-    if payload.is_empty() || payload.len() as u64 > PROJECT_PAYLOAD_MAX_BYTES {
-        return Err("payload fora do limite contratado".into());
+fn valid_entry_for_format(package_format: ProjectPackageFormat, entry_name: &str) -> bool {
+    match package_format {
+        ProjectPackageFormat::Executable => valid_entry_name(entry_name),
+        ProjectPackageFormat::TarStatic => valid_package_path(entry_name),
+        ProjectPackageFormat::Node22Script => valid_script_entry(entry_name),
     }
+}
+
+struct SpawnedCommandResult {
+    exit_code: Option<i32>,
+    timed_out: bool,
+    execution_error: String,
+    stdout_read: std::fs::File,
+    stderr_read: std::fs::File,
+}
+
+fn finalize_command_result(
+    index: u32,
+    entry_name: &str,
+    outcome: SpawnedCommandResult,
+    output_bytes: u64,
+    started: Instant,
+) -> ProjectCommandResult {
+    let SpawnedCommandResult {
+        exit_code,
+        timed_out,
+        execution_error,
+        mut stdout_read,
+        mut stderr_read,
+    } = outcome;
+    let (stdout, stdout_truncated) =
+        read_capped(&mut stdout_read, output_bytes).unwrap_or_else(|_| (Vec::new(), false));
+    let (stderr, stderr_truncated) =
+        read_capped(&mut stderr_read, output_bytes).unwrap_or_else(|_| (Vec::new(), false));
+    let mut stderr_bytes = stderr;
+    if !execution_error.is_empty() {
+        if !stderr_bytes.is_empty() {
+            stderr_bytes.push(b'\n');
+        }
+        stderr_bytes.extend_from_slice(execution_error.as_bytes());
+    }
+    let stdout_text = String::from_utf8_lossy(&stdout).to_string();
+    let stderr_text = String::from_utf8_lossy(&stderr_bytes).to_string();
+    ProjectCommandResult {
+        index,
+        entry_name: entry_name.to_string(),
+        exit_code,
+        timed_out,
+        stdout_digest: hex::encode(Sha256::digest(stdout_text.as_bytes())),
+        stderr_digest: hex::encode(Sha256::digest(stderr_text.as_bytes())),
+        stdout: stdout_text,
+        stderr: stderr_text,
+        truncated: stdout_truncated || stderr_truncated,
+        duration_ms: started.elapsed().as_millis() as u64,
+    }
+}
+
+fn empty_command_result(
+    index: u32,
+    entry_name: &str,
+    error: &str,
+    timed_out: bool,
+) -> ProjectCommandResult {
+    let stderr_text = error.to_string();
+    ProjectCommandResult {
+        index,
+        entry_name: entry_name.to_string(),
+        exit_code: None,
+        timed_out,
+        stdout: String::new(),
+        stderr_digest: hex::encode(Sha256::digest(stderr_text.as_bytes())),
+        stderr: stderr_text,
+        stdout_digest: hex::encode(Sha256::digest([])),
+        truncated: false,
+        duration_ms: 0,
+    }
+}
+
+fn spawn_project_command(
+    context: &ProjectWorkContext,
+    command_spec: &ProjectCommandContext,
+    index: u32,
+    wall_timeout_ms: u64,
+    cpu_seconds: u64,
+) -> Result<SpawnedCommandResult, String> {
     let runtime_script = context.package_format == ProjectPackageFormat::Node22Script;
     let program = if runtime_script {
         "/opt/node/bin/node".to_string()
     } else {
-        format!("/work/{}", context.entry_name)
+        format!("/work/{}", command_spec.entry_name)
     };
-    match context.package_format {
-        ProjectPackageFormat::Executable => {
-            if !valid_entry_name(&context.entry_name) {
-                return Err("nome de entrada inseguro".into());
-            }
-            std::fs::write(&program, payload)
-                .map_err(|error| format!("gravar payload: {error}"))?;
-            let mut permissions = std::fs::metadata(&program)
-                .map_err(|error| format!("permissões do payload: {error}"))?
-                .permissions();
-            use std::os::unix::fs::PermissionsExt;
-            permissions.set_mode(0o500);
-            std::fs::set_permissions(&program, permissions)
-                .map_err(|error| format!("marcar payload executável: {error}"))?;
-        }
-        ProjectPackageFormat::TarStatic => {
-            extract_tar_static(payload, &context.entry_name, true, false)?
-        }
-        ProjectPackageFormat::Node22Script => {
-            extract_tar_static(payload, &context.entry_name, false, true)?
-        }
-    }
+    let stdout_path = format!("/work/stdout-{index}");
+    let stderr_path = format!("/work/stderr-{index}");
     let stdout_file = OpenOptions::new()
         .create(true)
         .truncate(true)
         .write(true)
-        .open("/work/stdout")
+        .open(&stdout_path)
         .map_err(|error| format!("stdout: {error}"))?;
     let stderr_file = OpenOptions::new()
         .create(true)
         .truncate(true)
         .write(true)
-        .open("/work/stderr")
+        .open(&stderr_path)
         .map_err(|error| format!("stderr: {error}"))?;
     let stdout_read = OpenOptions::new()
         .read(true)
-        .open("/work/stdout")
+        .open(&stdout_path)
         .map_err(|error| format!("leitura de stdout: {error}"))?;
     let stderr_read = OpenOptions::new()
         .read(true)
-        .open("/work/stderr")
+        .open(&stderr_path)
         .map_err(|error| format!("leitura de stderr: {error}"))?;
 
-    let cpu_seconds = context.cpu_seconds;
     let max_processes = context.max_processes;
     let memory_bytes = context.memory_bytes;
     let enforce_address_space = !runtime_script;
@@ -636,15 +701,13 @@ fn execute_payload(
         .env_clear()
         .current_dir("/work");
     if runtime_script {
-        symlink("/opt/playwright/node_modules", "/work/node_modules")
-            .map_err(|error| format!("ligar dependências fixadas do runtime: {error}"))?;
         command
-            .arg(format!("/work/{}", context.entry_name))
+            .arg(format!("/work/{}", command_spec.entry_name))
             .env("HOME", "/tmp")
             .env("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")
             .env("NODE_ENV", "production");
     }
-    command.args(&context.command_args);
+    command.args(&command_spec.args);
     unsafe {
         command.pre_exec(move || {
             if libc::setpgid(0, 0) != 0 {
@@ -679,20 +742,20 @@ fn execute_payload(
         .spawn()
         .map_err(|error| format!("executar payload: {error}"))?;
     let started = Instant::now();
-    let timeout = Duration::from_millis(context.wall_timeout_ms);
+    let timeout = Duration::from_millis(wall_timeout_ms);
     loop {
         if let Some(status) = child
             .try_wait()
             .map_err(|error| format!("aguardar payload: {error}"))?
         {
             terminate_remaining_processes();
-            return Ok((
-                status.code(),
-                false,
-                String::new(),
+            return Ok(SpawnedCommandResult {
+                exit_code: status.code(),
+                timed_out: false,
+                execution_error: String::new(),
                 stdout_read,
                 stderr_read,
-            ));
+            });
         }
         if started.elapsed() >= timeout {
             unsafe {
@@ -700,16 +763,157 @@ fn execute_payload(
             }
             let _ = child.wait();
             terminate_remaining_processes();
-            return Ok((
-                None,
-                true,
-                "tempo limite excedido".into(),
+            return Ok(SpawnedCommandResult {
+                exit_code: None,
+                timed_out: true,
+                execution_error: "tempo limite excedido".into(),
                 stdout_read,
                 stderr_read,
-            ));
+            });
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn execute_project_command(
+    context: &ProjectWorkContext,
+    command_spec: &ProjectCommandContext,
+    index: u32,
+    wall_timeout_ms: u64,
+    cpu_seconds: u64,
+) -> ProjectCommandResult {
+    let started = Instant::now();
+    match spawn_project_command(context, command_spec, index, wall_timeout_ms, cpu_seconds) {
+        Ok(outcome) => finalize_command_result(
+            index,
+            &command_spec.entry_name,
+            outcome,
+            context.output_bytes,
+            started,
+        ),
+        Err(error) => empty_command_result(index, &command_spec.entry_name, &error, false),
+    }
+}
+
+fn children_cpu_microseconds() -> u64 {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) } != 0 {
+        return 0;
+    }
+    let usage = unsafe { usage.assume_init() };
+    let user = usage.ru_utime.tv_sec as u64 * 1_000_000 + usage.ru_utime.tv_usec as u64;
+    let system = usage.ru_stime.tv_sec as u64 * 1_000_000 + usage.ru_stime.tv_usec as u64;
+    user.saturating_add(system)
+}
+
+fn execute_pipeline(
+    context: &ProjectWorkContext,
+    payload: &[u8],
+) -> Result<Vec<ProjectCommandResult>, String> {
+    if payload.is_empty() || payload.len() as u64 > PROJECT_PAYLOAD_MAX_BYTES {
+        return Err("payload fora do limite contratado".into());
+    }
+    if context.commands.is_empty() || context.commands.len() > PROJECT_MAX_COMMANDS {
+        return Err("pipeline fora do limite contratado".into());
+    }
+    if context.package_format == ProjectPackageFormat::Executable && context.commands.len() != 1 {
+        return Err("executável único não forma pipeline".into());
+    }
+    for command_spec in &context.commands {
+        if !valid_entry_for_format(context.package_format, &command_spec.entry_name)
+            || !valid_command_args(&command_spec.args)
+        {
+            return Err("comando do pipeline fora do contrato confinado".into());
+        }
+    }
+    if context
+        .commands
+        .iter()
+        .flat_map(|command| command.args.iter())
+        .map(String::len)
+        .sum::<usize>()
+        > 2048
+    {
+        return Err("argumentos agregados do pipeline fora do contrato".into());
+    }
+
+    let runtime_script = context.package_format == ProjectPackageFormat::Node22Script;
+    let pipeline_started = Instant::now();
+    match context.package_format {
+        ProjectPackageFormat::Executable => {
+            let command_spec = &context.commands[0];
+            let program = format!("/work/{}", command_spec.entry_name);
+            std::fs::write(&program, payload)
+                .map_err(|error| format!("gravar payload: {error}"))?;
+            let mut permissions = std::fs::metadata(&program)
+                .map_err(|error| format!("permissões do payload: {error}"))?
+                .permissions();
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o500);
+            std::fs::set_permissions(&program, permissions)
+                .map_err(|error| format!("marcar payload executável: {error}"))?;
+        }
+        ProjectPackageFormat::TarStatic => {
+            let entries = context
+                .commands
+                .iter()
+                .map(|command| command.entry_name.clone())
+                .collect::<Vec<_>>();
+            extract_tar_static(payload, &entries, true, false)?
+        }
+        ProjectPackageFormat::Node22Script => {
+            let entries = context
+                .commands
+                .iter()
+                .map(|command| command.entry_name.clone())
+                .collect::<Vec<_>>();
+            extract_tar_static(payload, &entries, false, true)?
+        }
+    }
+    if runtime_script {
+        symlink("/opt/playwright/node_modules", "/work/node_modules")
+            .map_err(|error| format!("ligar dependências fixadas do runtime: {error}"))?;
+    }
+
+    let mut results = Vec::new();
+    let total_cpu_micros = context.cpu_seconds.saturating_mul(1_000_000);
+    for (index, command_spec) in context.commands.iter().enumerate() {
+        let used_cpu_micros = children_cpu_microseconds();
+        if used_cpu_micros >= total_cpu_micros {
+            results.push(empty_command_result(
+                index as u32,
+                &command_spec.entry_name,
+                "limite total de CPU do pipeline excedido antes do início do comando",
+                false,
+            ));
+            break;
+        }
+        let remaining_cpu_seconds = (total_cpu_micros - used_cpu_micros).div_ceil(1_000_000);
+        let elapsed_ms = pipeline_started.elapsed().as_millis() as u64;
+        if elapsed_ms >= context.wall_timeout_ms {
+            results.push(empty_command_result(
+                index as u32,
+                &command_spec.entry_name,
+                "tempo limite excedido antes do início do comando",
+                true,
+            ));
+            break;
+        }
+        let remaining_ms = context.wall_timeout_ms - elapsed_ms;
+        let result = execute_project_command(
+            context,
+            command_spec,
+            index as u32,
+            remaining_ms,
+            remaining_cpu_seconds,
+        );
+        let stop = result.timed_out || result.exit_code != Some(0);
+        results.push(result);
+        if stop {
+            break;
+        }
+    }
+    Ok(results)
 }
 
 fn main() {
@@ -784,13 +988,30 @@ fn main() {
         || !hex64(&context.payload_digest)
         || context.payload_bytes == 0
         || context.payload_bytes > PROJECT_PAYLOAD_MAX_BYTES
-        || !valid_command_args(&context.command_args)
-        || (context.package_format == ProjectPackageFormat::Node22Script
-            && !valid_script_entry(&context.entry_name))
+        || context.commands.is_empty()
+        || context.commands.len() > PROJECT_MAX_COMMANDS
+        || context
+            .commands
+            .iter()
+            .any(|command| !valid_command_args(&command.args))
+        || context
+            .commands
+            .iter()
+            .any(|command| !valid_entry_for_format(context.package_format, &command.entry_name))
+        || context
+            .commands
+            .iter()
+            .flat_map(|command| command.args.iter())
+            .map(String::len)
+            .sum::<usize>()
+            > 2048
         || context.protocol_version != PROJECT_PROTOCOL_VERSION
         || context.credential_expires_at_unix <= now
         || context.wall_timeout_ms == 0
         || context.wall_timeout_ms > 30_000
+        || context.cpu_seconds == 0
+        || context.max_processes == 0
+        || context.memory_bytes == 0
         || context.output_bytes == 0
         || context.output_bytes > 16 * 1024
         || context.artifact_bytes_limit > PROJECT_ARTIFACT_MAX_BYTES
@@ -803,48 +1024,43 @@ fn main() {
         Ok(payload) => payload,
         Err(error) => fail(&error),
     };
-    let (exit_code, timed_out, execution_error, mut stdout_read, mut stderr_read) =
-        match execute_payload(&context, &payload) {
-            Ok(result) => result,
-            Err(error) => (
-                None,
-                false,
-                error,
-                std::fs::File::open("/work/stdout")
-                    .unwrap_or_else(|_| std::fs::File::open("/dev/null").unwrap()),
-                std::fs::File::open("/work/stderr")
-                    .unwrap_or_else(|_| std::fs::File::open("/dev/null").unwrap()),
-            ),
-        };
+    let command_results = match execute_pipeline(&context, &payload) {
+        Ok(results) => results,
+        Err(error) => {
+            let entry_name = context
+                .commands
+                .first()
+                .map(|command| command.entry_name.as_str())
+                .unwrap_or("pipeline");
+            vec![empty_command_result(0, entry_name, &error, false)]
+        }
+    };
     let (artifact_tar, artifact_count, artifact_error) =
         match collect_artifacts(context.artifact_bytes_limit, context.artifact_count_limit) {
             Ok((tar, count)) => (tar, count, String::new()),
             Err(error) => (Vec::new(), 0, error),
         };
-    let (stdout, stdout_truncated) =
-        read_capped(&mut stdout_read, context.output_bytes).unwrap_or_else(|_| (Vec::new(), false));
-    let (stderr, stderr_truncated) =
-        read_capped(&mut stderr_read, context.output_bytes).unwrap_or_else(|_| (Vec::new(), false));
-    let mut stderr_bytes = stderr;
-    if !execution_error.is_empty() {
-        if !stderr_bytes.is_empty() {
-            stderr_bytes.push(b'\n');
-        }
-        stderr_bytes.extend_from_slice(execution_error.as_bytes());
-    }
+    let outcome_index = command_results
+        .iter()
+        .position(|command| command.timed_out || command.exit_code != Some(0))
+        .unwrap_or(command_results.len().saturating_sub(1));
+    let outcome = &command_results[outcome_index];
+    let exit_code = outcome.exit_code;
+    let timed_out = outcome.timed_out;
+    let stdout_text = outcome.stdout.clone();
+    let mut stderr_text = outcome.stderr.clone();
     if !artifact_error.is_empty() {
-        if !stderr_bytes.is_empty() {
-            stderr_bytes.push(b'\n');
+        if !stderr_text.is_empty() {
+            stderr_text.push('\n');
         }
-        stderr_bytes.extend_from_slice(artifact_error.as_bytes());
+        stderr_text.push_str(&artifact_error);
     }
-    let stdout_text = String::from_utf8_lossy(&stdout).to_string();
-    let stderr_text = String::from_utf8_lossy(&stderr_bytes).to_string();
     let stdout_digest = hex::encode(Sha256::digest(stdout_text.as_bytes()));
     let stderr_digest = hex::encode(Sha256::digest(stderr_text.as_bytes()));
-    let truncated = stdout_truncated || stderr_truncated;
+    let truncated = command_results.iter().any(|command| command.truncated);
     let artifact_bytes = artifact_tar.len() as u64;
     let artifact_digest = hex::encode(Sha256::digest(&artifact_tar));
+    let command_auth = command_results.iter().map(Into::into).collect::<Vec<_>>();
     let response_auth = compute_project_auth(
         &context.credential_token,
         &ProjectResultAuthFields {
@@ -858,6 +1074,7 @@ fn main() {
             artifact_bytes,
             artifact_count,
             artifact_digest: artifact_digest.clone(),
+            commands: command_auth,
         },
     );
     let result = ProjectResult {
@@ -873,6 +1090,7 @@ fn main() {
         artifact_bytes,
         artifact_count,
         artifact_digest,
+        commands: command_results,
         response_auth,
     };
     for (index, chunk) in artifact_tar

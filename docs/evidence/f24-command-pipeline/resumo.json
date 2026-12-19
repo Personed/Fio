@@ -1,0 +1,147 @@
+{
+  "schema": "fio-f24-command-pipeline-evidence-v1",
+  "generated_at_utc": "2026-12-19T10:20:41Z",
+  "environment": {
+    "isolation": "firecracker_kvm_exclusive_disposable_microvm",
+    "database": "postgresql_real",
+    "network": "default_deny",
+    "rootfs_sha256": "e835e76891e237cb40d5d3b42131f2b6e4e050948305c0f4cac2595d4541dcc4",
+    "host_fallback": "rejected"
+  },
+  "direct_kvm": {
+    "pipeline": {
+      "total_ms": 1598,
+      "boot_config_ms": 47,
+      "exit_code": 53,
+      "commands": [
+        {
+          "index": 0,
+          "entry_name": "prepare.js",
+          "exit_code": 0,
+          "timed_out": false,
+          "duration_ms": 142,
+          "stdout": "pipeline-prepare-ok\n"
+        },
+        {
+          "index": 1,
+          "entry_name": "test.js",
+          "exit_code": 0,
+          "timed_out": false,
+          "duration_ms": 20,
+          "stdout": "pipeline-test-ok\n"
+        },
+        {
+          "index": 2,
+          "entry_name": "report.js",
+          "exit_code": 53,
+          "timed_out": false,
+          "duration_ms": 40,
+          "stdout": "pipeline-report-ok\n"
+        }
+      ],
+      "artifact_paths": [
+        "intermediate.json",
+        "pipeline-report.json"
+      ],
+      "destroyed_at_epoch_seconds": 1797675443
+    },
+    "failure_stop": {
+      "total_ms": 1575,
+      "exit_code": 7,
+      "commands": [
+        {
+          "index": 0,
+          "entry_name": "prepare.js",
+          "exit_code": 0,
+          "timed_out": false,
+          "duration_ms": 142,
+          "stdout": "pipeline-prepare-ok\n"
+        },
+        {
+          "index": 1,
+          "entry_name": "fail.js",
+          "exit_code": 7,
+          "timed_out": false,
+          "duration_ms": 40,
+          "stdout": "pipeline-failing\n"
+        }
+      ],
+      "artifact_paths": [],
+      "never_command_absent": true
+    },
+    "total_wall_deadline": {
+      "total_ms": 2909,
+      "exit_code": null,
+      "timed_out": true,
+      "commands": [
+        {
+          "index": 0,
+          "entry_name": "wait.js",
+          "exit_code": 0,
+          "timed_out": false,
+          "duration_ms": 869,
+          "stdout": "pipeline-wait-ok\n"
+        },
+        {
+          "index": 1,
+          "entry_name": "slow.js",
+          "exit_code": null,
+          "timed_out": true,
+          "duration_ms": 648,
+          "stdout": ""
+        }
+      ],
+      "after_timeout_absent": true
+    }
+  },
+  "operational_integration": {
+    "execution_status": "completed",
+    "outcome": "passed",
+    "pipeline": {
+      "command_count": 3,
+      "shared_workdir": "/work",
+      "stop_on_failure": true
+    },
+    "commands": [
+      {
+        "index": 0,
+        "entry_name": "prepare.js",
+        "exit_code": 0,
+        "timed_out": false,
+        "duration_ms": 162,
+        "stdout": "prepare-ok\n"
+      },
+      {
+        "index": 1,
+        "entry_name": "test.js",
+        "exit_code": 0,
+        "timed_out": false,
+        "duration_ms": 1230,
+        "stdout": "test-ok\nnetwork_error\n"
+      },
+      {
+        "index": 2,
+        "entry_name": "report.js",
+        "exit_code": 0,
+        "timed_out": false,
+        "duration_ms": 40,
+        "stdout": "report-ok\n"
+      }
+    ],
+    "network_error_observed": true,
+    "artifact_import": {
+      "state": "completed_with_rejections",
+      "imported_count": 2,
+      "rejected_count": 1,
+      "secret_rejected_before_storage": true
+    },
+    "charge_amount": 1,
+    "total_ms": 2926,
+    "boot_config_ms": 49,
+    "microvm_discarded": true,
+    "negative_requests_rejected": [
+      "mismatched_legacy_pipeline",
+      "oversized_pipeline"
+    ]
+  }
+}

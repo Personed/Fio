@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub const EXECUTOR_CONTRACT_VERSION: u16 = 2;
+pub const EXECUTOR_CONTRACT_VERSION: u16 = 3;
 const SHA256_HEX_LEN: usize = 64;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -47,6 +47,9 @@ pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
     pub working_dir: String,
+    /// Entrada confinada do pacote associada ao comando, quando aplicável.
+    #[serde(default)]
+    pub package_entry: Option<String>,
     /// Somente nomes de variáveis permitidas. Valores de ambiente e segredos nunca entram no contrato.
     pub allowed_env_keys: Vec<String>,
 }
@@ -133,13 +136,43 @@ impl WorkRequest {
                 "ao menos um comando permitido é obrigatório",
             ));
         }
-        if self
-            .commands
-            .iter()
-            .any(|command| command.program.trim().is_empty() || command.program.contains('/'))
+        if self.commands.iter().any(|command| {
+            command.program.trim().is_empty()
+                || ((command.package_entry.is_none() || self.work_kind != WorkKind::ProjectCode)
+                    && command.program.contains('/'))
+        }) {
+            return Err(ContractError::InvalidRequest(
+                "comandos sem pacote precisam nomear programa permitido, sem caminho arbitrário",
+            ));
+        }
+        if self.work_kind == WorkKind::ProjectCode
+            && self
+                .commands
+                .iter()
+                .any(|command| command.package_entry.is_none())
         {
             return Err(ContractError::InvalidRequest(
-                "comandos precisam nomear programa permitido, sem caminho arbitrário",
+                "código de projeto exige entrada de pacote por comando",
+            ));
+        }
+        if self.commands.iter().any(|command| {
+            command.package_entry.as_deref().is_some_and(|entry| {
+                entry.is_empty()
+                    || entry.len() > 128
+                    || entry.starts_with('/')
+                    || entry.split('/').any(|component| {
+                        component.is_empty()
+                            || component == "."
+                            || component == ".."
+                            || component.len() > 64
+                            || !component.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                            })
+                    })
+            })
+        }) {
+            return Err(ContractError::InvalidRequest(
+                "entrada de pacote precisa ser caminho confinado relativo",
             ));
         }
         if self
@@ -858,6 +891,7 @@ mod tests {
                 program: "fio-worker".into(),
                 args: vec!["--contract".into()],
                 working_dir: "/work".into(),
+                package_entry: (kind == WorkKind::ProjectCode).then(|| "fio-worker".to_string()),
                 allowed_env_keys: vec!["LANG".into()],
             }],
             limits: ResourceLimits {
@@ -955,6 +989,32 @@ mod tests {
             .push("GITHUB_TOKEN".into());
         assert!(matches!(
             secret_env.validate(now),
+            Err(ContractError::InvalidRequest(_))
+        ));
+
+        let mut missing_entry = request(WorkKind::ProjectCode);
+        missing_entry.commands[0].package_entry = None;
+        assert!(matches!(
+            missing_entry.validate(now),
+            Err(ContractError::InvalidRequest(_))
+        ));
+        let mut unsafe_entry = request(WorkKind::ProjectCode);
+        unsafe_entry.commands[0].package_entry = Some("../evil".into());
+        assert!(matches!(
+            unsafe_entry.validate(now),
+            Err(ContractError::InvalidRequest(_))
+        ));
+
+        let mut nested_entry = request(WorkKind::ProjectCode);
+        nested_entry.commands[0].program = "bin/test".into();
+        nested_entry.commands[0].package_entry = Some("bin/test".into());
+        nested_entry.validate(now).unwrap();
+
+        let mut agent_path = request(WorkKind::AgentRuntime);
+        agent_path.commands[0].program = "bin/agent".into();
+        agent_path.commands[0].package_entry = Some("bin/agent".into());
+        assert!(matches!(
+            agent_path.validate(now),
             Err(ContractError::InvalidRequest(_))
         ));
     }

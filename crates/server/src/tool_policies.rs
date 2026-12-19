@@ -50,17 +50,32 @@ pub struct ExecuteToolRequest {
 }
 
 #[derive(Deserialize)]
+pub struct ProjectExecutionCommandRequest {
+    entry_name: String,
+    command_args: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
 pub struct ProjectExecutionPackageRequest {
     format: String,
     entry_name: String,
     command_args: Option<Vec<String>>,
+    commands: Option<Vec<ProjectExecutionCommandRequest>>,
     content_base64: String,
+}
+
+#[derive(Clone)]
+struct ValidatedProjectCommand {
+    entry_name: String,
+    command_args: Vec<String>,
 }
 
 struct ValidatedProjectPackage {
     format: String,
     entry_name: String,
     command_args: Vec<String>,
+    commands: Vec<ValidatedProjectCommand>,
+    commands_explicit: bool,
     bytes: Vec<u8>,
     digest: String,
 }
@@ -868,6 +883,14 @@ fn valid_project_entry(format: &str, entry_name: &str) -> bool {
     }
 }
 
+fn valid_project_command_args(command_args: &[String]) -> bool {
+    command_args.len() <= 16
+        && command_args.iter().map(String::len).sum::<usize>() <= 1024
+        && command_args
+            .iter()
+            .all(|arg| !arg.is_empty() && arg.len() <= 128 && !arg.contains('\0'))
+}
+
 fn validate_project_package(
     tool_key: &str,
     package: Option<&ProjectExecutionPackageRequest>,
@@ -898,19 +921,82 @@ fn validate_project_package(
             "formato ou nome de entrada fora do contrato confinado",
         ));
     }
-    let command_args = package.command_args.clone().unwrap_or_default();
-    if command_args.len() > 16
-        || command_args.iter().map(String::len).sum::<usize>() > 1024
-        || command_args
-            .iter()
-            .any(|arg| arg.is_empty() || arg.len() > 128 || arg.contains('\0'))
-    {
+    let legacy_command_args = package.command_args.clone().unwrap_or_default();
+    if !valid_project_command_args(&legacy_command_args) {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "invalid_execution_command_args",
             "argumentos do comando excedem o contrato tipado",
         ));
     }
+    let mut commands = Vec::new();
+    if let Some(requested_commands) = &package.commands {
+        if requested_commands.is_empty() || requested_commands.len() > 4 {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_pipeline",
+                "pipeline deve ter entre 1 e 4 comandos",
+            ));
+        }
+        for requested in requested_commands {
+            let command_entry = requested.entry_name.trim().to_string();
+            let command_args = requested.command_args.clone().unwrap_or_default();
+            if !valid_project_entry(&format, &command_entry) {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_execution_package_entry",
+                    "entrada de comando fora do contrato confinado",
+                ));
+            }
+            if !valid_project_command_args(&command_args) {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_execution_command_args",
+                    "argumentos do comando excedem o contrato tipado",
+                ));
+            }
+            commands.push(ValidatedProjectCommand {
+                entry_name: command_entry,
+                command_args,
+            });
+        }
+        let first = &commands[0];
+        if first.entry_name != entry_name
+            || (package.command_args.is_some() && first.command_args != legacy_command_args)
+        {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_pipeline",
+                "o primeiro comando precisa coincidir com os campos legados do pacote",
+            ));
+        }
+    } else {
+        commands.push(ValidatedProjectCommand {
+            entry_name: entry_name.clone(),
+            command_args: legacy_command_args.clone(),
+        });
+    }
+    if format == "executable" && commands.len() != 1 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_execution_pipeline",
+            "executável único não forma pipeline",
+        ));
+    }
+    if commands
+        .iter()
+        .flat_map(|command| command.command_args.iter())
+        .map(String::len)
+        .sum::<usize>()
+        > 2048
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_execution_command_args",
+            "argumentos agregados do pipeline excedem o contrato tipado",
+        ));
+    }
+    let first_command = commands[0].clone();
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&package.content_base64)
     else {
         return Err(error(
@@ -929,8 +1015,10 @@ fn validate_project_package(
     let digest = hex::encode(Sha256::digest(&bytes));
     Ok(Some(ValidatedProjectPackage {
         format,
-        entry_name,
-        command_args,
+        entry_name: first_command.entry_name,
+        command_args: first_command.command_args,
+        commands,
+        commands_explicit: package.commands.is_some(),
         bytes,
         digest,
     }))
@@ -994,7 +1082,11 @@ async fn validate_project_criterion_link(
     Ok(())
 }
 
-fn project_source_manifest(format: &str, package_digest: &str) -> serde_json::Value {
+fn project_source_manifest(
+    format: &str,
+    package_digest: &str,
+    commands: &[ValidatedProjectCommand],
+) -> serde_json::Value {
     let runtime = if format == "node22_script" {
         serde_json::json!({
             "key": "node22-playwright",
@@ -1015,17 +1107,24 @@ fn project_source_manifest(format: &str, package_digest: &str) -> serde_json::Va
         "package_origin": "workspace_api_inline_package",
         "package_digest": package_digest,
         "runtime": runtime,
+        "pipeline": {
+            "command_count": commands.len(),
+            "stop_on_failure": true,
+            "shared_workdir": "/work",
+            "entries": commands.iter().map(|command| command.entry_name.clone()).collect::<Vec<_>>(),
+        },
         "authorization": "tool_policy_grant_and_cost_reservation",
         "network": "default_deny",
         "rootfs_digest_verified_at_execution": true,
     })
 }
 
-fn request_hash(
+fn request_hash_inner(
     request: &ExecuteToolRequest,
     client_key: &str,
     arguments: &serde_json::Value,
     package: Option<&ValidatedProjectPackage>,
+    include_commands: bool,
 ) -> Vec<u8> {
     let canonical = canonical_json(&serde_json::json!({
         "tool_key": request.tool_key,
@@ -1035,15 +1134,46 @@ fn request_hash(
         "reservation_key": request.reservation_key,
         "reason": request.reason,
         "arguments": arguments,
-        "package": package.map(|package| serde_json::json!({
-            "format": package.format,
-            "entry_name": package.entry_name,
-            "command_args": package.command_args,
-            "digest": package.digest,
-        })),
+        "package": package.map(|package| {
+            let mut value = serde_json::json!({
+                "format": package.format,
+                "entry_name": package.entry_name,
+                "command_args": package.command_args,
+                "digest": package.digest,
+            });
+            if include_commands {
+                value["commands"] = serde_json::json!(package
+                    .commands
+                    .iter()
+                    .map(|command| serde_json::json!({
+                        "entry_name": command.entry_name,
+                        "command_args": command.command_args,
+                    }))
+                    .collect::<Vec<_>>());
+            }
+            value
+        }),
         "delay_seconds": request.delay_seconds.unwrap_or(0).clamp(0, 300),
     }));
     Sha256::digest(canonical.as_bytes()).to_vec()
+}
+
+fn request_hash(
+    request: &ExecuteToolRequest,
+    client_key: &str,
+    arguments: &serde_json::Value,
+    package: Option<&ValidatedProjectPackage>,
+) -> Vec<u8> {
+    request_hash_inner(request, client_key, arguments, package, true)
+}
+
+fn legacy_request_hash(
+    request: &ExecuteToolRequest,
+    client_key: &str,
+    arguments: &serde_json::Value,
+    package: Option<&ValidatedProjectPackage>,
+) -> Vec<u8> {
+    request_hash_inner(request, client_key, arguments, package, false)
 }
 
 pub async fn execute_tool(
@@ -1108,6 +1238,10 @@ pub async fn execute_tool(
             Err(response) => return response,
         };
     let hash = request_hash(&request, &client_key, &arguments, project_package.as_ref());
+    let legacy_hash = project_package
+        .as_ref()
+        .filter(|package| !package.commands_explicit)
+        .map(|package| legacy_request_hash(&request, &client_key, &arguments, Some(package)));
     let mut context = ExecutionContext {
         tool_key: request.tool_key.clone(),
         project_id: request.project_id,
@@ -1168,7 +1302,8 @@ pub async fn execute_tool(
             let Ok(Some(existing)) = existing else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
-            if existing.get::<Vec<u8>, _>("request_hash") != hash {
+            let existing_hash = existing.get::<Vec<u8>, _>("request_hash");
+            if existing_hash != hash && legacy_hash.as_ref() != Some(&existing_hash) {
                 return error(
                     StatusCode::CONFLICT,
                     "idempotency_payload_mismatch",
@@ -1192,17 +1327,31 @@ pub async fn execute_tool(
         let inserted_package = sqlx::query(
             "INSERT INTO project_execution_packages (
                workspace_id, execution_id, package_format, entry_name, command_args,
-               package, package_digest, source_manifest
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+               commands, package, package_digest, source_manifest
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
         .bind(auth.workspace_id)
         .bind(execution_id)
         .bind(&package.format)
         .bind(&package.entry_name)
         .bind(serde_json::json!(package.command_args))
+        .bind(serde_json::json!(
+            package
+                .commands
+                .iter()
+                .map(|command| serde_json::json!({
+                    "entry_name": command.entry_name,
+                    "command_args": command.command_args,
+                }))
+                .collect::<Vec<_>>()
+        ))
         .bind(&package.bytes)
         .bind(&package.digest)
-        .bind(project_source_manifest(&package.format, &package.digest))
+        .bind(project_source_manifest(
+            &package.format,
+            &package.digest,
+            &package.commands,
+        ))
         .execute(&mut *tx)
         .await;
         if inserted_package.is_err() {

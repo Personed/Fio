@@ -6,7 +6,8 @@ use uuid::Uuid;
 pub const CONTROL_VSOCK_PORT: u32 = 1052;
 pub const PROJECT_VSOCK_PORT: u32 = 1053;
 pub const MAX_FRAME_BYTES: u32 = 64 * 1024;
-pub const PROJECT_PROTOCOL_VERSION: u16 = 4;
+pub const PROJECT_PROTOCOL_VERSION: u16 = 5;
+pub const PROJECT_MAX_COMMANDS: usize = 4;
 pub const PROJECT_PAYLOAD_MAX_BYTES: u64 = 1024 * 1024;
 pub const PROJECT_PAYLOAD_CHUNK_BYTES: usize = 16 * 1024;
 pub const PROJECT_ARTIFACT_MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -67,15 +68,20 @@ pub enum ProjectPackageFormat {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCommandContext {
+    pub entry_name: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectWorkContext {
     pub operation_id: Uuid,
     pub lease_generation: u32,
     pub workspace_opaque: String,
     pub credential_token: String,
     pub credential_expires_at_unix: u64,
-    pub entry_name: String,
     pub package_format: ProjectPackageFormat,
-    pub command_args: Vec<String>,
+    pub commands: Vec<ProjectCommandContext>,
     pub payload_digest: String,
     pub payload_bytes: u64,
     pub protocol_version: u16,
@@ -86,6 +92,20 @@ pub struct ProjectWorkContext {
     pub output_bytes: u64,
     pub artifact_bytes_limit: u64,
     pub artifact_count_limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCommandResult {
+    pub index: u32,
+    pub entry_name: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub stdout_digest: String,
+    pub stderr_digest: String,
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +122,7 @@ pub struct ProjectResult {
     pub artifact_bytes: u64,
     pub artifact_count: u32,
     pub artifact_digest: String,
+    pub commands: Vec<ProjectCommandResult>,
     pub response_auth: String,
 }
 
@@ -173,6 +194,33 @@ pub fn compute_proposal_auth(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCommandAuthFields {
+    pub index: u32,
+    pub entry_name: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub stdout_digest: String,
+    pub stderr_digest: String,
+    pub truncated: bool,
+    pub duration_ms: u64,
+}
+
+impl From<&ProjectCommandResult> for ProjectCommandAuthFields {
+    fn from(result: &ProjectCommandResult) -> Self {
+        Self {
+            index: result.index,
+            entry_name: result.entry_name.clone(),
+            exit_code: result.exit_code,
+            timed_out: result.timed_out,
+            stdout_digest: result.stdout_digest.clone(),
+            stderr_digest: result.stderr_digest.clone(),
+            truncated: result.truncated,
+            duration_ms: result.duration_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectResultAuthFields {
     pub operation_id: Uuid,
     pub lease_generation: u32,
@@ -184,11 +232,12 @@ pub struct ProjectResultAuthFields {
     pub artifact_bytes: u64,
     pub artifact_count: u32,
     pub artifact_digest: String,
+    pub commands: Vec<ProjectCommandAuthFields>,
 }
 
 pub fn compute_project_auth(credential_token: &str, fields: &ProjectResultAuthFields) -> String {
     let payload = serde_json::json!([
-        "fio-project-result-v1",
+        "fio-project-result-v2",
         fields.operation_id,
         fields.lease_generation,
         fields.exit_code,
@@ -199,6 +248,7 @@ pub fn compute_project_auth(credential_token: &str, fields: &ProjectResultAuthFi
         fields.artifact_bytes,
         fields.artifact_count,
         fields.artifact_digest,
+        fields.commands,
     ]);
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let mut mac = Hmac::<Sha256>::new_from_slice(credential_token.as_bytes())

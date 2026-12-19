@@ -105,7 +105,19 @@ script=r'''
 const fs = require('fs');
 const net = require('net');
 fs.mkdirSync('/work/out', { recursive: true });
-fs.writeFileSync('/work/out/result.json', JSON.stringify({ ok: true, args: process.argv.slice(2) }));
+const runtimeManifest = JSON.parse(fs.readFileSync('/opt/fio/runtime-manifest.json', 'utf8'));
+const systemPackageRows = fs.readFileSync('/opt/fio/system-packages.tsv', 'utf8')
+  .trim().split('\n').filter((line) => !line.startsWith('#')).length;
+fs.writeFileSync('/work/out/result.json', JSON.stringify({
+  ok: true,
+  args: process.argv.slice(2),
+  runtime: {
+    ubuntu_snapshot: runtimeManifest.ubuntu_snapshot,
+    system_package_rows: systemPackageRows,
+    system_package_manifest_sha256: runtimeManifest.system_package_manifest_sha256,
+    node: runtimeManifest.node,
+  },
+}));
 fs.writeFileSync('/work/out/secret.txt', 'token=abc123456789');
 console.log('artefato escrito');
 let network_blocked = false;
@@ -297,6 +309,7 @@ content=path.read_bytes()
 assert hashlib.sha256(content).hexdigest()+'.bin' == path.name, (path,hashlib.sha256(content).hexdigest())
 parsed=json.loads(content.decode())
 assert parsed['ok'] is True and '--teste-sintetico' in parsed['args'],parsed
+assert parsed['runtime']=={'ubuntu_snapshot':'20261218T000000Z','system_package_rows':53,'system_package_manifest_sha256':'fc4cba9d6b4798025d485f3289ebfd9b5a7d8b623b0fa7d205cf067923b55924','node':'22.12.0'},parsed
 assert b'abc123456789' not in content
 PY
 
@@ -496,4 +509,4 @@ login test-github-user-other
 other_status=$(curl -sS -o /tmp/fio-project-exec-body -w '%{http_code}' -H "Cookie: fio_session=$session_cookie" "$base/v1/tool-executions/$execution_id")
 [[ "$other_status" == "404" ]]
 
-echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"
+echo "execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva com runtime de sistema por snapshot autorizado, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço"

@@ -1,0 +1,59 @@
+{
+  "schema": "f24-runtime-provenance-evidence-v1",
+  "collected_at_utc": "2026-12-19",
+  "synthetic_data_only": true,
+  "rootfs": {
+    "ubuntu_snapshot": "20261218T000000Z",
+    "system_packages": 53,
+    "system_package_manifest_sha256": "fc4cba9d6b4798025d485f3289ebfd9b5a7d8b623b0fa7d205cf067923b55924",
+    "image_sha256": "f92ff8e5082c2fbe5551c65a92dfc4cb76aca8c48f19c71bcc18e3c1e90b055f",
+    "virtual_size_mib": 768,
+    "filesystem_used_mib": 478,
+    "copyright_files": 53,
+    "shared_read_only_hardlink": true,
+    "node": "22.12.0",
+    "playwright_core": "1.66.1",
+    "chrome_headless_shell": "161.0.8219.4",
+    "before": {
+      "virtual_size_mib": 512,
+      "filesystem_used_mib": 457,
+      "allocated_mib": 474
+    },
+    "after": {
+      "virtual_size_mib": 768,
+      "filesystem_used_mib": 478,
+      "allocated_mib": 499
+    }
+  },
+  "supply_chain_validation": {
+    "dependency_closure": "passed",
+    "missing_xkb_data_rejected": true,
+    "wrong_gcc_12_base_version_rejected": true,
+    "missing_libxau6_redownloaded_from_signed_snapshot": true,
+    "all_53_packages_redownloaded_from_signed_snapshot_and_matched": true,
+    "host_system_libraries_copied": false,
+    "builder_without_ubuntu_keyring": "fails_closed"
+  },
+  "kvm_validation": {
+    "command": "just test-kvm",
+    "result": "passed",
+    "agent_boot_ms": 63,
+    "runtime_node_exit": 48,
+    "runtime_browser_exit": 50,
+    "runtime_browser_video_bytes": 5245,
+    "runtime_workdisk_reset": true,
+    "v29_artifact_count": 12,
+    "network_blocked": true,
+    "no_kvm_fallback": true,
+    "project_execution_integration": "passed",
+    "artifact_import_to_evidence": "passed",
+    "goal_plan_flow": "passed"
+  },
+  "remaining_gaps": [
+    "project_dependency_manifest",
+    "real_repository_import",
+    "multi_command_pipelines",
+    "physical_executor_separation_and_capacity_benchmark",
+    "bit_reproducible_ext4_image"
+  ]
+}

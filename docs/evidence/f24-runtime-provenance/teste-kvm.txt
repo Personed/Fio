@@ -1,0 +1,54 @@
+./scripts/test_kvm_agent.sh
+{
+  "single_boot_ms": 63,
+  "single_total_ms": 1321,
+  "sequence_restored": true,
+  "concurrent_distinct": true,
+  "idle_removed": true,
+  "orphans_reconciled": 1,
+  "invalid_model_behaviors_rejected": 4,
+  "no_kvm_fallback": true
+}
+prova KVM do agente validada em reports/kvm-agent
+./scripts/test_kvm_project.sh
+{
+  "success_exit": 42,
+  "large_streamed_exit": 43,
+  "contract_args_exit": 45,
+  "package_exit": 44,
+  "package_traversal_rejected": true,
+  "package_link_rejected": true,
+  "package_checksum_rejected": true,
+  "artifact_chunked_exit": 46,
+  "artifact_file_bytes": 122880,
+  "artifact_link_rejected": true,
+  "artifact_policy_denied": true,
+  "runtime_node_exit": 48,
+  "runtime_browser_exit": 50,
+  "runtime_browser_video_bytes": 5245,
+  "runtime_workdisk_reset": true,
+  "v29_exit": 51,
+  "v29_artifact_count": 12,
+  "agent_project_concurrent_distinct": true,
+  "sequence_distinct_microvms": true,
+  "timeout_destroyed": true,
+  "cpu_limited": true,
+  "memory_blocked": true,
+  "disk_limited": true,
+  "network_blocked": true,
+  "fork_saturation_contained": true,
+  "tamper_rejected": true,
+  "orphans_reconciled": 1,
+  "no_kvm_fallback": true
+}
+prova KVM de projeto validada em reports/kvm-project
+./scripts/test_model_invocation_kvm.sh
+sucesso: succeeded:2:true · reserva settled · uso 1:2 · fila done
+falha controlada: uncertain:invalid_plan · reserva uncertain · nova tentativa autorizada attempt=2
+inferência KVM validada: fila durável, microVM descartada, recibo sanitizado, custo liquidado uma vez, incerteza preservada, retry autorizado, microVMs distintas, admission control com reenfileiramento antes do efeito, expiração de configuração e expiração por mudança do objetivo, reverificação de assinatura, simultaneidade do plano com reenfileiramento e recusa sem KVM
+./scripts/test_project_execution_integration.sh
+execução de projeto validada: fila durável sem custo/microVM em espera, pacote digestado, concessão/reserva/plano revalidados, Node fixado em microVM KVM exclusiva com runtime de sistema por snapshot autorizado, simultaneidade do plano serializada, rede bloqueada, artefato confinado, descarte, custo único reconciliado, bytes de artefato persistidos em evidência sanitizada com segredo bloqueado e staging limpo, cancelamento pendente/em execução com destruição e reconciliação sem custo indevido, recuperação de queda com remoção de resíduo e sem repetição/custo, pacote imutável, repetição sem duplicar e isolamento por espaço
+./scripts/test_goal_plan_flow.sh
+658b0981-9671-4461-8a23-0b38c14f2b12:1
+plano criado: 083e0652-c18a-4fd3-89cf-39952a3ffada · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência
+fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada, regra delimitada separada, decisão de envio com destinatário/texto/mídia/ambiente/custo e outbox única/expiração com liberação, e invalidação por HEAD/concessão individual/ferramenta/orçamento, e isolamento

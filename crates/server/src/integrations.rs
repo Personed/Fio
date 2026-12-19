@@ -1320,7 +1320,8 @@ async fn process_github_webhook(
         action.as_deref(),
         &raw_payload,
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 async fn persist_normalized_github_event(
@@ -1446,7 +1447,45 @@ async fn persist_normalized_github_event(
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await
+    if let Some(project_id) = repository_id {
+        crate::project_facts::upsert_fact_in_tx(
+            &mut tx,
+            workspace_id,
+            crate::project_facts::ProjectFactInput {
+                project_id,
+                github_event,
+                action,
+                payload: raw_payload,
+                normalized: &normalized,
+                source_event_id: event_id,
+            },
+        )
+        .await?;
+    }
+    match (github_event, action) {
+        ("installation", Some("deleted" | "suspend")) => {
+            crate::project_facts::revoke_project_facts_in_tx(
+                &mut tx,
+                workspace_id,
+                None,
+                installation_id,
+            )
+            .await?;
+        }
+        ("installation_repositories", Some("removed"))
+        | ("repository", Some("removed" | "privatized" | "private")) => {
+            crate::project_facts::revoke_project_facts_in_tx(
+                &mut tx,
+                workspace_id,
+                repository_id,
+                installation_id,
+            )
+            .await?;
+        }
+        _ => {}
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 fn normalize_github_payload(
@@ -1502,6 +1541,7 @@ fn normalize_github_payload(
                 "head_sha": sha,
                 "base_changed": payload.get("changes").and_then(|value| value.get("base")).is_some(),
                 "reopened": action == Some("reopened"),
+                "url": pr.and_then(|value| value.get("html_url")),
             });
         }
         "pull_request_review" | "pull_request_review_comment" | "issue_comment" | "issues" => {
@@ -1520,6 +1560,9 @@ fn normalize_github_payload(
                 "number": number,
                 "review_state": payload.get("review").and_then(|value| value.get("state")),
                 "comment_id": payload.get("comment").and_then(|value| value.get("id")),
+                "url": payload.get("issue").and_then(|value| value.get("html_url"))
+                    .or_else(|| payload.get("review").and_then(|value| value.get("html_url")))
+                    .or_else(|| payload.get("comment").and_then(|value| value.get("html_url"))),
             });
         }
         "check_run" | "check_suite" => {
@@ -1541,6 +1584,7 @@ fn normalize_github_payload(
                 "conclusion": object.get("conclusion"),
                 "name": object.get("name"),
                 "head_sha": sha,
+                "url": object.get("html_url").or_else(|| object.get("details_url")),
             });
         }
         "deployment_status" => {
@@ -1558,6 +1602,8 @@ fn normalize_github_payload(
                 "state": payload.get("deployment_status").and_then(|value| value.get("state")),
                 "environment": payload.get("deployment").and_then(|value| value.get("environment")),
                 "sha": sha,
+                "url": payload.get("deployment_status").and_then(|value| value.get("target_url"))
+                    .or_else(|| payload.get("deployment").and_then(|value| value.get("url"))),
             });
         }
         "installation" | "installation_repositories" => {

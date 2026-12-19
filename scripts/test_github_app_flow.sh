@@ -279,10 +279,10 @@ sha_count=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github
 [[ "$sha_count" == "1" ]]
 
 post_webhook delivery-push-1 push '{"ref":"refs/heads/main","before":"antes","after":"depois","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"head_commit":{"timestamp":"2026-01-02T00:00:00Z"}}'
-post_webhook delivery-check-1 check_run '{"action":"completed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"check_run":{"name":"testes","status":"completed","conclusion":"success","head_sha":"depois","updated_at":"2026-01-02T00:01:00Z"}}'
-post_webhook delivery-issue-1 issues '{"action":"reopened","number":9,"installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"issue":{"number":9},"issues":{"updated_at":"2026-01-02T00:02:00Z"}}'
-post_webhook delivery-review-1 pull_request_review '{"action":"submitted","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"review":{"state":"approved"},"pull_request_review":{"updated_at":"2026-01-02T00:03:00Z"}}'
-post_webhook delivery-deploy-1 deployment_status '{"action":"created","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"deployment":{"sha":"depois","environment":"homologacao"},"deployment_status":{"state":"success","updated_at":"2026-01-02T00:04:00Z"}}'
+post_webhook delivery-check-1 check_run '{"action":"completed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"check_run":{"name":"testes","status":"completed","conclusion":"success","head_sha":"depois","updated_at":"2026-01-02T00:01:00Z","details_url":"https://example.test/checks/1"}}'
+post_webhook delivery-issue-1 issues '{"action":"reopened","number":9,"installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"issue":{"number":9,"html_url":"https://example.test/issues/9"},"issues":{"updated_at":"2026-01-02T00:02:00Z"}}'
+post_webhook delivery-review-1 pull_request_review '{"action":"submitted","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"review":{"state":"approved","html_url":"https://example.test/reviews/1"},"pull_request_review":{"updated_at":"2026-01-02T00:03:00Z"}}'
+post_webhook delivery-deploy-1 deployment_status '{"action":"created","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"deployment":{"sha":"depois","environment":"homologacao"},"deployment_status":{"state":"success","updated_at":"2026-01-02T00:04:00Z","target_url":"https://example.test/deploy/1"}}'
 sleep 1
 normalized_count=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
   -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM github_events WHERE delivery_id IN ('delivery-push-1','delivery-check-1','delivery-issue-1','delivery-review-1','delivery-deploy-1')" \
@@ -300,6 +300,37 @@ duplicate_jobs=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_g
   -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM jobs WHERE dedupe_key = 'github:delivery-rename-1'" \
   | tail -1 | tr -d '[:space:]')
 [[ "$duplicate_jobs" == "1" ]]
+
+post_webhook delivery-push-head-new push '{"ref":"refs/heads/main","before":"depois","after":"head-novo","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"head_commit":{"timestamp":"2026-01-02T00:05:00Z"}}'
+post_webhook delivery-pr-stale-open pull_request '{"action":"synchronize","number":7,"installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"pull_request":{"state":"open","html_url":"https://example.test/pull/7","updated_at":"2026-01-02T00:01:30Z","head":{"sha":"sha-antigo"},"base":{"sha":"base-sha","ref":"main"}},"sender":{"type":"User"}}'
+post_webhook delivery-pr-closed-unmerged pull_request '{"action":"closed","number":7,"installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"pull_request":{"state":"closed","merged":false,"html_url":"https://example.test/pull/7","updated_at":"2026-01-02T00:06:00Z","head":{"sha":"head-pr"},"base":{"sha":"base-sha","ref":"main"}},"sender":{"type":"Bot"}}'
+sleep 1
+project_id=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT id FROM projects WHERE external_id = '11'" \
+  | tail -1 | tr -d '[:space:]')
+[[ -n "$project_id" ]]
+expect_status 200 -H "Cookie: $owner_cookies" \
+  "$base/v1/projects/$project_id/facts/summary"
+python3 - <<'PY2'
+import json
+with open('/tmp/fio-github-body') as f:
+    data=json.load(f)
+evaluation=data['evaluation']
+assert data['project']['head_sha'] == 'head-novo'
+assert evaluation['head_sha'] == 'head-novo'
+assert evaluation['check_state'] == 'unknown'
+assert evaluation['outdated_green_checks'] == 1
+assert evaluation['missing'] == ['resultado de check para HEAD atual']
+assert 'HEAD' in evaluation['next_action']
+facts=data['facts']
+pr=[fact for fact in facts if fact['type']=='pull_request' and fact['key']=='pull_request:7']
+assert pr and pr[0]['state'] == 'closed_unmerged'
+assert pr[0]['author_kind'] == 'automation'
+assert pr[0]['details'].get('url') == 'https://example.test/pull/7'
+assert any(fact['type']=='issue' and fact['state']=='open' for fact in facts)
+assert any(fact['type']=='check' and fact['sha']=='depois' and fact['details'].get('url') for fact in facts)
+assert any(fact['type']=='branch' and fact['sha']=='head-novo' for fact in facts)
+PY2
 
 expect_status 400 -X POST \
   -H 'content-type: application/json' \
@@ -319,6 +350,20 @@ expect_status 409 -X POST \
   "$base/v1/integrations/github/installations/$installation_id/sync"
 expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/integrations/github/installations"
 [[ "$(json_eval 'data[0]["access_state"]')" == "revoked" ]]
+obsolete_facts=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_github_test -tA \
+  -c "SELECT set_config('app.workspace_id', '$owner_workspace', false); SELECT count(*) FROM project_facts WHERE project_id = '$project_id' AND obsolete = false" \
+  | tail -1 | tr -d '[:space:]')
+[[ "$obsolete_facts" == "0" ]]
+expect_status 200 -H "Cookie: $owner_cookies" \
+  "$base/v1/projects/$project_id/facts/summary"
+python3 - <<'PY3'
+import json
+with open('/tmp/fio-github-body') as f:
+    data=json.load(f)
+assert data['facts']
+assert all(fact['obsolete'] for fact in data['facts'])
+assert data['evaluation']['open_pull_requests'] == 0
+PY3
 
 login test-github-user-other
 # Uma instalação sem os escopos mínimos expõe a matriz e as permissões ausentes sem pedir escrita.
@@ -341,5 +386,8 @@ expect_status 200 -H "Cookie: $other_cookies" "$base/v1/integrations/github/inst
 expect_status 404 \
   -H "Cookie: $other_cookies" \
   "$base/v1/integrations/github/installations/$installation_id/repositories"
+expect_status 404 \
+  -H "Cookie: $other_cookies" \
+  "$base/v1/projects/$project_id/facts/summary"
 
 echo "fluxo GitHub App validado: estado único, concessão mínima, sincronização, renomeação, remoção, suspensão, revogação e isolamento de espaços"

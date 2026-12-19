@@ -2,7 +2,7 @@
 
 Um agente na nuvem para acompanhar vários projetos de software, do pedido do cliente à demonstração da entrega.
 
-**Fase atual · Base inicial em construção.** O repositório contém o planejamento, um monólito Rust inicial, autenticação com sessões revogáveis, vínculo inicial de GitHub App com concessões por repositório, fila durável com caixa de saída transacional, objetivos versionados com retomada, agendadores de trabalho/envio, automação inicial de benchmarks de capacidade e a base da interface web em um ambiente local reproduzível. Integrações reais de repositório, agente completo e cobrança ainda serão implementados nas próximas issues.
+**Fase atual · Base inicial em construção.** O repositório contém o planejamento, um monólito Rust inicial, autenticação com sessões revogáveis, vínculo inicial de GitHub App com concessões por repositório, fila durável com caixa de saída transacional, objetivos versionados com retomada, projeção inicial de fatos GitHub, agendadores de trabalho/envio, automação inicial de benchmarks de capacidade e a base da interface web em um ambiente local reproduzível. Integrações reais de repositório, agente completo e cobrança ainda serão implementados nas próximas issues.
 
 [Começar por F01](https://github.com/Personed/Fio/issues/2) · [Acompanhar o plano](https://github.com/Personed/Fio/issues/1) · [Consultar os sete marcos](https://github.com/Personed/Fio/milestones)
 

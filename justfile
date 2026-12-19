@@ -17,6 +17,7 @@ check:
 
 test:
     cargo test --workspace
+    ./scripts/test_db_isolation.sh
     cd web && npm run build
 
 e2e:

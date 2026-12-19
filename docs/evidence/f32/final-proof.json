@@ -1,0 +1,80 @@
+{
+  "schema": "f32-subscription-sync-final-proof-v1",
+  "command": "./scripts/test_plan_catalog.sh",
+  "environment": "PostgreSQL real local; provedor comercial test-local; sem cobrança ou canal externo real",
+  "acceptance_evidence": {
+    "signature_raw_body_environment_and_binding": {
+      "invalid_signature_rejected": true,
+      "environment_mismatch_error": "billing_environment_mismatch",
+      "environment_mismatch_audited_without_commercial_effect": "0|0",
+      "homonym_binding_workspace_count": "2",
+      "forged_contact_workspace_fields_status": 400
+    },
+    "event_and_invoice_effect_deduplication": {
+      "event_replay": true,
+      "two_events_one_subscription_effect": true,
+      "same_effect_after_upgrade_uses_historical_paid_amount": true,
+      "same_effect_after_cancellation_does_not_reopen": true,
+      "divergent_effect_error": "renewal_amount_mismatch"
+    },
+    "state_representations": {
+      "payment_pending_before_confirmation_no_period": true,
+      "active_periods": [
+        "2026-12-19/2027-01-19",
+        "2027-01-19/2027-02-19",
+        "2027-02-19/2027-03-19"
+      ],
+      "past_due_then_recovery": "active",
+      "cancel_effective_date": "2027-03-19",
+      "closure_status_and_effective_date": [
+        "closed",
+        "2027-03-19"
+      ],
+      "refund_rows_total": "2|9900",
+      "adjustments_and_closures_immutable": true
+    },
+    "scheduled_reconciliation": {
+      "initial_scheduled": true,
+      "first_status": "consistent|0",
+      "stale_detected": "evt-reconcile-stale",
+      "missing_period_detected": "2099-01-01",
+      "inverted_failure_informational": "evt-payment-failure-depois-recuperacao",
+      "lost_event_detected_without_commercial_effect": [
+        "sub_test_reconciliacao_perdida",
+        "1|1|0"
+      ],
+      "immutable_trail": true
+    },
+    "homonymous_contacts_and_cancelled_invoice_redelivery": {
+      "shared_identity_counts": "2|2|2",
+      "rls_visible_counts": [
+        "1",
+        "1"
+      ],
+      "exact_processed_invoice_replay": true,
+      "new_invoice_after_cancellation_error": "subscription_not_active",
+      "cancelled_workspace_period_usage_outbox_counts": "3|0|0",
+      "other_workspace_period_usage_outbox_counts": "3|0|0"
+    },
+    "required_proof": {
+      "duplicate_renewal_by_two_events": true,
+      "payment_failure_with_recovery": [
+        true,
+        "active"
+      ],
+      "cancellation": true,
+      "refund": true,
+      "lost_event": "sub_test_reconciliacao_perdida",
+      "single_eligible_period_rows": [
+        "solo:active:300:2026-12-19:2027-01-19",
+        "solo:active:300:2027-01-19:2027-02-19",
+        "pro:active:1200:2027-02-19:2027-03-19"
+      ]
+    }
+  },
+  "external_or_future_limits": [
+    "test-local é o provedor do piloto; provedor externo real permanece fora desta issue e exigirá novo esquema/credenciais",
+    "permissões completas de canal externo ainda dependem das integrações futuras; esta prova verifica que a reentrega não cria outbox, custo, período nem reabre assinatura",
+    "correção operacional de inconsistências isoladas permanece manual/revisada por decisão de segurança"
+  ]
+}

@@ -1957,7 +1957,7 @@ function PortalCobrancaTeste({ token }: { token: string }) {
           {portal.subscription ? (
             <>
               <p>{portal.subscription.plan_key} · {portal.subscription.status === 'active' ? 'ativa' : portal.subscription.status === 'past_due' ? 'pagamento pendente' : portal.subscription.status === 'closed' ? 'encerrada' : 'cancelada'} · {(portal.subscription.amount_minor / 100).toLocaleString('pt-BR', { style: 'currency', currency: portal.subscription.currency })} / {portal.subscription.periodicity === 'monthly' ? 'mês' : 'período'}</p>
-              {portal.subscription.status !== 'closed' && portal.subscription.cancel_effective_date && <p>Renovação cancelada; o acesso confirmado continua até {dataLocal(portal.subscription.cancel_effective_date)}.</p>}
+              {portal.subscription.status !== 'closed' && portal.subscription.cancel_effective_date && <p>Renovação cancelada; {portal.subscription.cancellation_reversal_available ? 'o acesso confirmado continua até' : 'o período confirmado terminou em'} {dataLocal(portal.subscription.cancel_effective_date)}.</p>}
               {portal.subscription.closure_effective_date && <p>Assinatura encerrada pelo provedor de teste com vigência registrada em {dataLocal(portal.subscription.closure_effective_date)}; períodos e ajustes não foram reescritos.</p>}
               {portal.latest_cancellation?.reversal && <p><small>Cancelamento de {dataLocal(portal.latest_cancellation.effective_date)} revertido em {new Date(portal.latest_cancellation.reversal.reversed_at).toLocaleString('pt-BR')} pela confirmação de teste; o evento permanece auditado.</small></p>}
               {(portal.payment_adjustments?.length ?? 0) > 0 && (
@@ -3174,7 +3174,7 @@ function App() {
                     )}
                     {contaPlano.billing_subscription?.status === 'cancelled' && contaPlano.billing_subscription.cancel_effective_date && (
                       <>
-                        <p>Renovação cancelada em modo teste; o acesso pago continua até {formatarData(contaPlano.billing_subscription.cancel_effective_date)}. Leitura, histórico e exportação permanecem após o fim.</p>
+                        <p>Renovação cancelada em modo teste; {contaPlano.billing_subscription.cancellation_reversal_available ? 'o acesso pago continua até' : 'o período pago terminou em'} {formatarData(contaPlano.billing_subscription.cancel_effective_date)}. Leitura, histórico e exportação permanecem após o fim.</p>
                         {reversaoCancelamentoPossivel && (
                           <div className="card-actions">
                             {confirmarReversaoCancelamento ? (

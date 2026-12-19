@@ -34,6 +34,17 @@ type PeriodoPlano = {
   usage: UsoPlano;
 };
 
+type PeriodoComercialMinimo = {
+  period_start: string;
+  period_end: string;
+};
+
+function rotuloPeriodoComercial(periodo: PeriodoComercialMinimo, rotuloBase: string, closureEffectiveDate?: string | null) {
+  if (!closureEffectiveDate || periodo.period_end <= closureEffectiveDate) return rotuloBase;
+  if (periodo.period_start >= closureEffectiveDate) return 'franquia encerrada pela data efetiva';
+  return 'franquia limitada pela data efetiva do encerramento';
+}
+
 type CatalogoPlano = {
   plan_key: string;
   version: number;
@@ -1865,7 +1876,7 @@ function PortalCobrancaTeste({ token }: { token: string }) {
               )}
               <ul>
                 {portal.periods.map((periodo) => (
-                  <li key={`${periodo.period_start}-${periodo.period_end}`}>{dataLocal(periodo.period_start)}–{dataLocal(periodo.period_end)}: {periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : rotuloAcesso(periodo.access_state)}</li>
+                  <li key={`${periodo.period_start}-${periodo.period_end}`}>{dataLocal(periodo.period_start)}–{dataLocal(periodo.period_end)}: {rotuloPeriodoComercial(periodo, periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : rotuloAcesso(periodo.access_state), portal.subscription?.closure_effective_date)}</li>
                 ))}
               </ul>
               {!['cancelled', 'closed'].includes(portal.subscription.status) && (
@@ -2172,6 +2183,7 @@ function App() {
     [activeProjectId, projetos],
   );
   const avaliacaoConvertivel = Boolean(contaPlano?.current && contaPlano.current.plan_key === 'trial' && contaPlano.current.access_state === 'trialing' && !contaPlano.billing_subscription);
+  const assinaturaEncerrada = contaPlano?.billing_subscription?.status === 'closed';
   const mudancaPlanoAgendada = contaPlano?.latest_plan_change?.status === 'scheduled' ? contaPlano.latest_plan_change : null;
   const dataEfetivaMudanca = contaPlano?.history[0]?.period_end ?? contaPlano?.current?.period_end ?? '';
   const planoMudancaAlvoKey = contaPlano?.billing_subscription?.plan_key === 'solo' ? 'pro' : contaPlano?.billing_subscription?.plan_key === 'pro' ? 'solo' : null;
@@ -2984,7 +2996,7 @@ function App() {
                       <p>Renovação cancelada em modo teste; o acesso pago continua até {formatarData(contaPlano.billing_subscription.cancel_effective_date)}. Leitura, histórico e exportação permanecem após o fim.</p>
                     )}
                     {contaPlano.billing_subscription?.status === 'closed' && (
-                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; a retirada de acesso pago ainda depende da política completa de encerramento.</p>
+                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; novas despesas pagas param na data efetiva. Prévias, retenção e reativação com novo consentimento ainda dependem das próximas fatias.</p>
                     )}
                     {(contaPlano.payment_adjustments?.length ?? 0) > 0 && (
                       <details>
@@ -3008,7 +3020,7 @@ function App() {
                       </div>
                     )}
                     {contaPlano.history.slice(0, 3).map((periodo) => (
-                      <p key={`${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : rotuloEstadoPlano(periodo.access_state)}.</small></p>
+                      <p key={`${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {rotuloPeriodoComercial(periodo, periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : rotuloEstadoPlano(periodo.access_state), contaPlano.billing_subscription?.closure_effective_date)}.</small></p>
                     ))}
                     {erroCheckout && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && <p className="erro" role="alert">{erroCheckout}</p>}
                     {contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status) && (
@@ -3032,7 +3044,7 @@ function App() {
                           <p><small>Cancelamento: leitura, histórico e exportação preservados; cobrança real indisponível neste piloto.</small></p>
                           {contaPlano.current && !avaliacaoConvertivel && <p><small>Já há período vigente; use a mudança programada exibida acima quando houver assinatura ativa.</small></p>}
                           {avaliacaoConvertivel && ['solo', 'pro'].includes(plano.plan_key) && <p><small>Conversão da avaliação: o período pago começa ao fim da avaliação em {formatarData(contaPlano.current!.period_end)}; se ela terminar antes da confirmação, começa na confirmação. Não há prorrateio nem sobreposição de franquias. A cobrança de teste é confirmada no checkout.</small></p>}
-                          {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && (!contaPlano.current || avaliacaoConvertivel) && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
+                          {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && !assinaturaEncerrada && (!contaPlano.current || avaliacaoConvertivel) && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
                             <button type="button" disabled={checkoutOcupado === plano.plan_key || !papeisComerciaisValidos()} onClick={() => criarCheckoutTeste(plano.plan_key as 'solo' | 'pro')}>{checkoutOcupado === plano.plan_key ? 'Criando…' : avaliacaoConvertivel ? `Converter avaliação para ${plano.display_name}` : 'Criar checkout de teste'}</button>
                           )}
                         </article>

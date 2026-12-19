@@ -1,0 +1,65 @@
+{
+  "schema": "f34-closure-access-evidence-v1",
+  "command": "./scripts/test_plan_catalog.sh",
+  "result": "passed",
+  "policy": {
+    "cancelled_paid_period_preserved_before_closure_effective": true,
+    "future_closure_effective_preserves_current_access": true,
+    "closure_effective_blocks_current_access": true,
+    "refund_alone_has_no_access_mutation": "documented_financial_adjustment_only",
+    "period_end_blocks_paid_execution_error": "plan_not_entitled",
+    "paid_execution_after_confirmed_new_period": "reserved"
+  },
+  "enforcement": {
+    "project_withdrawal_allowed_without_data_removal": true,
+    "project_inclusion_error_after_closure": "project_plan_capacity",
+    "paid_execution_error_after_closure": "plan_not_entitled",
+    "installation_project_goal_reservation_counts": "1|1|plan_limited|1|0"
+  },
+  "immutability": {
+    "closure_immutable": true,
+    "closure_no_commercial_effect": "1|3|0",
+    "periods_are_not_rewritten": "asserted_by_closure_commercial_counts_equal_before_after"
+  },
+  "scope_limits": [
+    "retirada dedicada de acesso a prévias ainda não implementada",
+    "retenção automatizada por classe de dado ainda não implementada",
+    "reativação com novo consentimento ainda não implementada",
+    "relógio de teste ainda não é um serviço dedicado; datas limite são exercitadas por eventos/períodos sintéticos em PostgreSQL real"
+  ],
+  "workspace_isolation": {
+    "predicate_same_workspace": "t",
+    "predicate_cross_workspace": "f",
+    "function_security": "SECURITY INVOKER; execute granted only to fio_app"
+  },
+  "browser": {
+    "browser": "Chromium headless shell real via Playwright",
+    "account": {
+      "closed_copy_visible": true,
+      "no_current_period_visible": true,
+      "history_preserved_visible": true,
+      "checkout_button_absent": true,
+      "closed_status_visible": true,
+      "closure_period_label_visible": true,
+      "mobile_360_no_horizontal_overflow": true,
+      "console_errors": [],
+      "screenshots": [
+        "docs/evidence/f34/closure-access-account-desktop.webp",
+        "docs/evidence/f34/closure-access-account-mobile.webp"
+      ]
+    },
+    "billing_portal": {
+      "closed_status_visible": true,
+      "closure_period_label_visible": true,
+      "scheduled_label_absent_for_closed_periods": true,
+      "cancel_button_absent": true,
+      "mobile_360_no_horizontal_overflow": true,
+      "console_errors": [],
+      "screenshots": [
+        "docs/evidence/f34/closure-access-portal-desktop.webp",
+        "docs/evidence/f34/closure-access-portal-mobile.webp"
+      ]
+    },
+    "data": "sintético; sem cartão, segredo, telefone ou token em evidência"
+  }
+}

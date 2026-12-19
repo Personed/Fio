@@ -85,6 +85,7 @@ pub(crate) async fn lock_current_period(
            AND period_start <= CURRENT_DATE
            AND period_end > CURRENT_DATE
            AND access_state <> 'cancelled'
+           AND NOT fio_billing_closure_active(workspace_id, provider_subscription_id)
          ORDER BY period_start DESC
          LIMIT 1
          FOR UPDATE",
@@ -208,6 +209,13 @@ pub async fn reserve_cost(
         Ok(tx) => tx,
         Err(status) => return status.into_response(),
     };
+    match check_plan_execution_state(&mut tx, auth.workspace_id).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(reason)) => {
+            return error(StatusCode::FORBIDDEN, "plan_not_entitled", &reason);
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
     let (period_start, workspace_limit, workspace_currency) = match lock_current_period(
         &mut tx,
         auth.workspace_id,
@@ -218,13 +226,6 @@ pub async fn reserve_cost(
         Ok(period) => period,
         Err(status) => return status.into_response(),
     };
-    match check_plan_execution_state(&mut tx, auth.workspace_id).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(reason)) => {
-            return error(StatusCode::FORBIDDEN, "plan_not_entitled", &reason);
-        }
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
     if request.currency != workspace_currency {
         return error(
             StatusCode::CONFLICT,

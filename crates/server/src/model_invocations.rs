@@ -238,6 +238,14 @@ pub async fn create_model_invocation(
         );
     }
 
+    let plan_access = match check_model_plan_access(&mut tx, auth.workspace_id, None).await {
+        Ok(Ok(access)) => access,
+        Ok(Err(reason)) => {
+            return error(StatusCode::FORBIDDEN, "plan_not_entitled", &reason);
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+
     let (period_start, workspace_limit, workspace_currency) = match lock_current_period(
         &mut tx,
         auth.workspace_id,
@@ -247,14 +255,6 @@ pub async fn create_model_invocation(
     {
         Ok(period) => period,
         Err(status) => return status.into_response(),
-    };
-
-    let plan_access = match check_model_plan_access(&mut tx, auth.workspace_id, None).await {
-        Ok(Ok(access)) => access,
-        Ok(Err(reason)) => {
-            return error(StatusCode::FORBIDDEN, "plan_not_entitled", &reason);
-        }
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
 
     let goal = sqlx::query(

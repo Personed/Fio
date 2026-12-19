@@ -76,6 +76,7 @@ pub async fn apply_check_signal_in_tx(
             "github.check_run",
             &signal_key,
             Some(input.sha),
+            input.project_id,
             result,
             "check",
             proof,
@@ -150,6 +151,7 @@ pub async fn apply_push_signal_in_tx(
             "github.push",
             &signal_key,
             Some(input.sha),
+            input.project_id,
             "outdated",
             "check",
             proof,
@@ -218,6 +220,7 @@ async fn record_goal_signal(
     signal_type: &str,
     signal_key: &str,
     sha: Option<&str>,
+    project_id: Uuid,
     result: &str,
     evidence_kind: &str,
     proof: serde_json::Value,
@@ -283,6 +286,19 @@ async fn record_goal_signal(
         "model_invocations": 0,
     }))
     .execute(&mut **tx)
+    .await?;
+    crate::goal_dependencies::apply_dependency_signal_tx(
+        tx,
+        workspace_id,
+        goal.goal_id,
+        goal.revision,
+        project_id,
+        criterion_key,
+        signal_type,
+        signal_key,
+        result,
+        source_event_id,
+    )
     .await?;
     Ok(())
 }

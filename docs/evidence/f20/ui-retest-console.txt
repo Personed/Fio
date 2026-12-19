@@ -1,0 +1,1 @@
+Console sem erros/exceções. Apenas logs normais de desenvolvimento do Vite/React DevTools e uma reconexão ao reiniciar o servidor local.

@@ -271,6 +271,43 @@ type InvocacaoModelo = {
   goal_revision?: number | null;
 };
 
+type DependenciaObjetivo = {
+  predecessor_goal_id: string;
+  dependent_goal_id: string;
+  criterion_key: string;
+  expected_revision: number;
+  fact_scope: { signal_types?: string[]; project_ids?: string[] };
+  release_condition: Record<string, unknown>;
+  release_mode: 'wait_fix' | 'use_stable';
+  revision_vector: Record<string, unknown>;
+  status: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type EventoDependencia = {
+  predecessor_goal_id: string;
+  dependent_goal_id: string;
+  criterion_key: string;
+  event_key: string;
+  event_type: string;
+  reason: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+};
+
+type DependenciasObjetivo = {
+  dependencies: DependenciaObjetivo[];
+  events: EventoDependencia[];
+};
+
+type NovaDependenciaObjetivo = {
+  predecessor_goal_id: string;
+  criterion_key: string;
+  release_mode: 'wait_fix' | 'use_stable';
+};
+
 type EdicaoPasso = {
   id: string;
   action: PlanoPasso['action'];
@@ -1125,6 +1162,96 @@ function FormularioEnvioTeste({
   );
 }
 
+function SecaoDependenciasObjetivo({
+  objetivo,
+  objetivos,
+  dependencias,
+  projecoes,
+  ocupado,
+  onCriar,
+}: {
+  objetivo: Objetivo;
+  objetivos: Objetivo[];
+  dependencias?: DependenciasObjetivo;
+  projecoes: Record<string, ProjecaoEntrega>;
+  ocupado: boolean;
+  onCriar: (dependentGoalId: string, entrada: NovaDependenciaObjetivo) => Promise<boolean>;
+}) {
+  const [predecessorId, setPredecessorId] = useState('');
+  const [criterionKey, setCriterionKey] = useState('c1');
+  const [releaseMode, setReleaseMode] = useState<'wait_fix' | 'use_stable'>('wait_fix');
+  const terminais = ['succeeded', 'failed', 'cancelled'];
+  const candidatos = objetivos.filter((item) => item.id !== objetivo.id && !terminais.includes(item.state));
+  const predecessor = candidatos.find((item) => item.id === predecessorId) ?? candidatos[0];
+  const criterios = predecessor ? projecoes[predecessor.id]?.criteria ?? [] : [];
+  const criterioOptions = criterios.length > 0 ? criterios : [{ key: 'c1', description: 'critério principal informado na criação', required: true, status: '', proof_state: '', proof_summary: '', linked_facts: [] }];
+  const criterioValido = criterioOptions.some((criterio) => criterio.key === criterionKey) ? criterionKey : criterioOptions[0]?.key ?? 'c1';
+  const tituloObjetivo = (id: string) => objetivos.find((item) => item.id === id)?.title ?? `${id.slice(0, 8)}…`;
+  const vinculos = dependencias?.dependencies ?? [];
+  const eventos = dependencias?.events ?? [];
+  return (
+    <details className="dependencias-objetivo">
+      <summary>Dependências entre projetos</summary>
+      <p>Escolha explícita do dono. Aguardar correção mantém/retém a entrega em espera; usar estável preserva a entrega atual e registra a correção para a próxima.</p>
+      {vinculos.length > 0 ? (
+        <ul className="lista-dependencias">
+          {vinculos.map((vinculo) => (
+            <li key={`${vinculo.predecessor_goal_id}-${vinculo.dependent_goal_id}-${vinculo.criterion_key}`}>
+              <strong>{tituloObjetivo(vinculo.predecessor_goal_id)}</strong> → <strong>{tituloObjetivo(vinculo.dependent_goal_id)}</strong>
+              <span> · critério {vinculo.criterion_key}, revisão {vinculo.expected_revision}, {vinculo.release_mode === 'wait_fix' ? 'aguardar correção' : 'usar estável'}, {vinculo.status}</span>
+            </li>
+          ))}
+        </ul>
+      ) : <p>Nenhum vínculo registrado para este objetivo.</p>}
+      {eventos.length > 0 && (
+        <ul className="eventos-dependencias">
+          {eventos.slice(-4).map((evento) => (
+            <li key={`${evento.event_key}-${evento.event_type}`}><strong>{evento.event_type}</strong> · {evento.reason}</li>
+          ))}
+        </ul>
+      )}
+      {candidatos.length === 0 ? <p>É preciso ter outro objetivo ativo no mesmo espaço para criar uma dependência.</p> : (
+        <form onSubmit={async (event) => {
+          event.preventDefault();
+          if (!predecessor) return;
+          const criado = await onCriar(objetivo.id, {
+            predecessor_goal_id: predecessor.id,
+            criterion_key: criterioValido,
+            release_mode: releaseMode,
+          });
+          if (criado) {
+            setPredecessorId('');
+            setCriterionKey('c1');
+            setReleaseMode('wait_fix');
+          }
+        }}>
+          <label>Objetivo predecessor
+            <select value={predecessor?.id ?? ''} onChange={(event) => { setPredecessorId(event.target.value); setCriterionKey('c1'); }}>
+              {candidatos.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.state}</option>)}
+            </select>
+          </label>
+          <label>Critério que libera a dependência
+            <select value={criterioValido} onChange={(event) => setCriterionKey(event.target.value)}>
+              {criterioOptions.map((criterio) => <option key={criterio.key} value={criterio.key}>{criterio.key} · {criterio.description}</option>)}
+            </select>
+          </label>
+          <fieldset>
+            <legend>Escolha para esta entrega</legend>
+            <label><input type="radio" checked={releaseMode === 'wait_fix'} onChange={() => setReleaseMode('wait_fix')} /> Aguardar correção</label>
+            <label><input type="radio" checked={releaseMode === 'use_stable'} onChange={() => setReleaseMode('use_stable')} /> Usar versão estável nesta entrega</label>
+          </fieldset>
+          <p className="dependencia-escolha">
+            {releaseMode === 'wait_fix'
+              ? 'Se o objetivo estiver pronto, o servidor o coloca em espera; somente prova exata e elegível retoma.'
+              : 'Se estiver esperando essa dependência, o servidor sai da espera uma vez e preserva a versão atual.'}
+          </p>
+          <button type="submit" disabled={ocupado || !predecessor}>Registrar escolha do dono</button>
+        </form>
+      )}
+    </details>
+  );
+}
+
 function App() {
   const [area, setArea] = useState<Area>('conversa');
   const [saude, setSaude] = useState<Carregamento>('verificando');
@@ -1138,6 +1265,7 @@ function App() {
   const [projecoes, setProjecoes] = useState<Record<string, ProjecaoEntrega>>({});
   const [planos, setPlanos] = useState<Record<string, Plano[]>>({});
   const [invocacoes, setInvocacoes] = useState<Record<string, InvocacaoModelo[]>>({});
+  const [dependencias, setDependencias] = useState<Record<string, DependenciasObjetivo>>({});
   const [decisoesHumanas, setDecisoesHumanas] = useState<DecisaoHumana[]>([]);
   const [decisaoOcupada, setDecisaoOcupada] = useState('');
   const projecaoCursorRef = useRef<Record<string, string>>({});
@@ -1277,6 +1405,16 @@ function App() {
         }),
       );
       setInvocacoes(Object.fromEntries(invocacaoEntries));
+      const dependenciaEntries = await Promise.all(
+        goals.slice(0, 30).map(async (objetivo) => {
+          try {
+            return [objetivo.id, await api<DependenciasObjetivo>(`/v1/goals/${objetivo.id}/dependencies`)] as const;
+          } catch {
+            return [objetivo.id, { dependencies: [], events: [] }] as const;
+          }
+        }),
+      );
+      setDependencias(Object.fromEntries(dependenciaEntries));
       setReconexao((estado) => (estado === 'reconectando' ? 'conectado' : estado));
     } catch {
       setReconexao('erro');
@@ -1527,6 +1665,47 @@ function App() {
     }
   }
 
+  async function criarDependenciaObjetivo(dependentGoalId: string, entrada: NovaDependenciaObjetivo) {
+    setErroAcao('');
+    setDecisaoOcupada(`dependencia-${dependentGoalId}`);
+    try {
+      const predecessor = objetivos.find((item) => item.id === entrada.predecessor_goal_id);
+      await api(`/v1/goals/${dependentGoalId}/dependencies`, mutacao('POST', {
+        predecessor_goal_id: entrada.predecessor_goal_id,
+        criterion_key: entrada.criterion_key,
+        release_mode: entrada.release_mode,
+        fact_scope: {
+          signal_types: ['github.check_run'],
+          ...(predecessor?.project_id ? { project_ids: [predecessor.project_id] } : {}),
+        },
+      }));
+      await carregar(true);
+      return true;
+    } catch (error) {
+      let codigo = '';
+      try {
+        codigo = JSON.parse((error as Error).message)?.error ?? '';
+      } catch {
+        // resposta não JSON mantém o código vazio e usa a causa genérica
+      }
+      const causas: Record<string, string> = {
+        dependency_cycle: 'o vínculo criaria um ciclo entre objetivos',
+        dependency_wait_mismatch: 'a espera atual aponta para outro evento, predecessor ou critério',
+        criterion_not_in_predecessor_revision: 'o critério não existe na revisão escolhida do predecessor',
+        invalid_expected_revision: 'a revisão esperada não existe no predecessor atual',
+        invalid_fact_scope: 'o escopo de fatos é inválido',
+        dependency_conflict: 'já existe vínculo diferente para a mesma chave',
+        goal_terminal: 'objetivo terminal não pode receber novo vínculo',
+        goal_not_found: 'objetivo predecessor ou dependente não existe neste espaço',
+      };
+      const causa = causas[codigo] ?? 'ciclo, espera divergente, critério/revisão inexistente ou escopo inválido impediu a escolha';
+      setErroAcao(`Dependência não registrada: ${causa}.`);
+      return false;
+    } finally {
+      setDecisaoOcupada('');
+    }
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -1579,6 +1758,7 @@ function App() {
                     <React.Fragment key={objetivo.id}>
                       <BlocoEntrega objetivo={objetivo} projecao={projecoes[objetivo.id]} onTransicao={transicao} />
                       <SecaoPlanoObjetivo objetivo={objetivo} planos={planos[objetivo.id] ?? []} invocacoes={invocacoes[objetivo.id] ?? []} onMudou={() => carregar(true)} />
+                      <SecaoDependenciasObjetivo objetivo={objetivo} objetivos={objetivos} dependencias={dependencias[objetivo.id]} projecoes={projecoes} ocupado={decisaoOcupada !== ''} onCriar={criarDependenciaObjetivo} />
                     </React.Fragment>
                   ))}
                 </div>

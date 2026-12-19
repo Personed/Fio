@@ -1,0 +1,43 @@
+{
+  "mode": "teste/sintético local; sem homologação GitHub externa",
+  "predecessorGoal": "ccac4a72-1935-4949-8afc-32ddee19863d",
+  "dependentWaitGoal": "68d91788-2f3c-4fcb-922d-fe6f5015ff56",
+  "stableGoal": "e200734d-979b-4ac4-82b5-cc4683e338c4",
+  "waitFix": {
+    "createdThroughUi": true,
+    "dependentState": "waiting_event",
+    "dependentVersion": 2,
+    "dependencyStatus": "active",
+    "event": "waiting_for_fix",
+    "persistedAfterReload": true
+  },
+  "useStable": {
+    "createdThroughUi": true,
+    "stableState": "ready",
+    "stableVersion": 2,
+    "dependencyStatus": "active",
+    "event": "choice_applied"
+  },
+  "cycleAttempt": {
+    "errorVisible": "Dependência não registrada. Ciclo, espera divergente, critério/revisão inexistente ou escopo inválido impediu a escolha.",
+    "reverseDependencyCountAfter": 0,
+    "predecessorStateAfter": "ready:1"
+  },
+  "xss": {
+    "windowFlag": null,
+    "injectedImgCount": 0,
+    "literalVisible": true
+  },
+  "mobile": {
+    "innerWidth": 360,
+    "documentWidth": 360,
+    "overflowCount": 0
+  },
+  "keyboard": "seta Down alterou o radio selecionado e o foco ficou visível",
+  "darkTheme": {
+    "scheme": "dark",
+    "documentWidth": 360,
+    "overflow": false
+  },
+  "console": "sem erros críticos"
+}

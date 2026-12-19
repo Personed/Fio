@@ -1,0 +1,2 @@
+etapa inicial de evidências validada
+incluindo retry durável de remoção física

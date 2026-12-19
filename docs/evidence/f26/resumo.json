@@ -1,0 +1,41 @@
+{
+  "command": "./scripts/test_evidence_storage.sh",
+  "environment": "PostgreSQL local 14 + servidor Rust em modo de teste; filesystem privado temporário; dados sintéticos",
+  "result": "passed",
+  "verified": [
+    "manifesto criado e replay idempotente",
+    "conflito de idempotência de manifesto e objeto",
+    "teste falho persistido como failed",
+    "mídia textual de cliente sanitizada antes do armazenamento",
+    "segredo em original técnico bloqueado antes de gravar bytes",
+    "imagem destinada ao cliente bloqueada por sanitização binária ausente",
+    "imagem técnica interna aceita como restricted_original",
+    "limite de tamanho retornou 413",
+    "metadados de saída do manifesto foram sanitizados antes da persistência",
+    "link curto criado e conteúdo lido com sessão do espaço",
+    "email, telefone e segredo ausentes do conteúdo servido",
+    "criação de link e leitura cruzada negadas em outro espaço",
+    "URL expirada negada",
+    "checksum divergente retornou 409 e quarentenou objeto",
+    "worker durável removeu objeto expirado do armazenamento",
+    "listagem marcou expirado sem alegar disponibilidade",
+    "criação idempotente concorrente convergiu para um único objeto",
+    "repetição após intenção pendente recuperou escrita e ativação sem duplicar objeto",
+    "limite de quantidade por manifesto retornou 409 no objeto excedente",
+    "falha temporária de remoção física foi preservada e vencida por retry durável"
+  ],
+  "backend_result": {
+    "stage1": "ok",
+    "manifest_id": "94546f77-428c-4596-82cc-f6b15ea14cdf",
+    "client_object": "4537b5ba-955d-4b32-ba4b-0ece872a6190",
+    "technical_object": "6bbd632c-ec55-4308-bee0-111f7aa9f9d0",
+    "failed_manifest": "4a540eeb-d184-44ef-924c-7795408f8c8c",
+    "sha256": "35683a5b8cc929c31b0d095e107280138b98eeb44d9bc7ff57e8f3838b12d20e",
+    "retention_delete_retry": true
+  },
+  "limitations": [
+    "filesystem local do nó de controle, sem replicação multi-nó",
+    "mídia binária de cliente bloqueada até sanitização visual/áudio existir",
+    "sem integração automática com F17/F24 nesta fatia"
+  ]
+}

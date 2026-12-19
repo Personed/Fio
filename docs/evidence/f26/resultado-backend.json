@@ -1,0 +1,9 @@
+{
+  "stage1": "ok",
+  "manifest_id": "94546f77-428c-4596-82cc-f6b15ea14cdf",
+  "client_object": "4537b5ba-955d-4b32-ba4b-0ece872a6190",
+  "technical_object": "6bbd632c-ec55-4308-bee0-111f7aa9f9d0",
+  "failed_manifest": "4a540eeb-d184-44ef-924c-7795408f8c8c",
+  "sha256": "35683a5b8cc929c31b0d095e107280138b98eeb44d9bc7ff57e8f3838b12d20e",
+  "retention_delete_retry": true
+}

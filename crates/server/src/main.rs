@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
@@ -21,6 +22,7 @@ mod conversation;
 mod costs;
 mod decision_requests;
 mod delivery_projection;
+mod evidence;
 mod goal_dependencies;
 mod goal_signals;
 mod goals;
@@ -40,6 +42,7 @@ struct AppState {
     integrations: integrations::GithubIntegrationConfig,
     default_workspace_cost_limit: i64,
     model_control: model_invocations::ModelControlConfig,
+    evidence: evidence::EvidenceConfig,
 }
 
 async fn live() -> Json<LiveStatus> {
@@ -319,6 +322,19 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/usage-entries/{entry_id}/credit-adjustment": {
                 "post": { "summary": "Cria ajuste compensatório imutável sem alterar o lançamento original", "responses": { "201": { "description": "Ajuste criado" }, "200": { "description": "Ajuste repetido" }, "409": { "description": "Ajuste inválido ou recibo divergente" } } }
             },
+            "/v1/goals/{goal_id}/evidence-manifests": {
+                "post": { "summary": "Cria manifesto versionado de evidência", "responses": { "201": { "description": "Manifesto criado" }, "200": { "description": "Manifesto repetido" }, "409": { "description": "Conflito de idempotência" } } },
+                "get": { "summary": "Lista manifestos e metadados de objetos do objetivo", "responses": { "200": { "description": "Manifestos" } } }
+            },
+            "/v1/evidence-manifests/{manifest_id}/objects": {
+                "post": { "summary": "Guarda artefato sanitizado fora do PostgreSQL", "responses": { "201": { "description": "Objeto ativo" }, "422": { "description": "Sanitização ou formato bloqueado" }, "413": { "description": "Tamanho excedido" } } }
+            },
+            "/v1/evidence-objects/{object_id}/links": {
+                "post": { "summary": "Cria link curto autorizado no espaço", "responses": { "201": { "description": "Link criado" }, "410": { "description": "Objeto indisponível" } } }
+            },
+            "/v1/evidence-objects/{object_id}/content": {
+                "get": { "summary": "Serve objeto privado após sessão, espaço, link válido e checksum", "responses": { "200": { "description": "Conteúdo" }, "403": { "description": "Link inválido" }, "409": { "description": "Checksum divergente" }, "410": { "description": "Expirado ou removido" } } }
+            },
             "/v1/goals/{goal_id}/signals": {
                 "get": { "summary": "Lista resultados de sinais que retomaram o objetivo", "responses": { "200": { "description": "Sinais e provas" }, "404": { "description": "Objetivo ausente" } } }
             },
@@ -467,6 +483,22 @@ fn app(state: AppState) -> Router {
             "/v1/clients",
             post(clients::create_client).get(clients::list_clients),
         )
+        .route(
+            "/v1/goals/{goal_id}/evidence-manifests",
+            post(evidence::create_manifest).get(evidence::list_goal_manifests),
+        )
+        .route(
+            "/v1/evidence-manifests/{manifest_id}/objects",
+            post(evidence::create_object),
+        )
+        .route(
+            "/v1/evidence-objects/{object_id}/links",
+            post(evidence::create_link),
+        )
+        .route(
+            "/v1/evidence-objects/{object_id}/content",
+            get(evidence::get_content),
+        )
         .route("/v1/goals", post(goals::create_goal).get(goals::list_goals))
         .route(
             "/v1/goals/{goal_id}",
@@ -533,6 +565,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/goals/{goal_id}/resume", post(goals::resume_goal))
         .route("/v1/goals/{goal_id}/cancel", post(goals::cancel_goal))
         .with_state(state)
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
 }
 
@@ -564,6 +597,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         auth: auth::AuthConfig::from_env(),
         integrations: integrations::GithubIntegrationConfig::from_env(),
         model_control: model_invocations::ModelControlConfig::from_env(),
+        evidence: evidence::EvidenceConfig::from_env(),
         default_workspace_cost_limit: std::env::var("FIO_DEFAULT_WORKSPACE_COST_LIMIT")
             .ok()
             .and_then(|value| value.parse::<i64>().ok())
@@ -596,6 +630,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app_state.db.pool().clone(),
         routine_scheduler_config,
         std::sync::Arc::new(agent_routines::AgentRoutineJobHandler::new(
+            app_state.clone(),
+        )),
+    );
+
+    let evidence_scheduler_config = fio_adapters::scheduler::SchedulerConfig {
+        worker_id: format!("evidence-{address}"),
+        batch_size: 2,
+        lease_seconds: 30,
+        poll_interval: Duration::from_millis(200),
+        kinds: vec!["evidence_retention".into()],
+    };
+    let _evidence_retention_worker = fio_adapters::scheduler::spawn_job_worker(
+        app_state.db.pool().clone(),
+        evidence_scheduler_config,
+        std::sync::Arc::new(evidence::EvidenceRetentionJobHandler::new(
             app_state.clone(),
         )),
     );
@@ -640,6 +689,7 @@ mod tests {
             integrations: crate::integrations::GithubIntegrationConfig::test(),
             default_workspace_cost_limit: 10000,
             model_control: crate::model_invocations::ModelControlConfig::from_env(),
+            evidence: crate::evidence::EvidenceConfig::test(),
         })
         .oneshot(
             Request::builder()
@@ -662,6 +712,7 @@ mod tests {
             integrations: crate::integrations::GithubIntegrationConfig::test(),
             default_workspace_cost_limit: 10000,
             model_control: crate::model_invocations::ModelControlConfig::from_env(),
+            evidence: crate::evidence::EvidenceConfig::test(),
         })
         .oneshot(
             Request::builder()
@@ -684,6 +735,7 @@ mod tests {
             integrations: crate::integrations::GithubIntegrationConfig::test(),
             default_workspace_cost_limit: 10000,
             model_control: crate::model_invocations::ModelControlConfig::from_env(),
+            evidence: crate::evidence::EvidenceConfig::test(),
         })
         .oneshot(
             Request::builder()

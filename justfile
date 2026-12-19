@@ -31,6 +31,7 @@ test:
     ./scripts/test_delivery_projection.sh
     ./scripts/test_model_invocation_api.sh
     ./scripts/test_agent_routines.sh
+    ./scripts/test_evidence_storage.sh
     cd web && npm run build
 
 e2e:
@@ -65,6 +66,9 @@ test-goal-plan:
 
 test-agent-routines:
     ./scripts/test_agent_routines.sh
+
+test-evidence:
+    ./scripts/test_evidence_storage.sh
 
 test-kvm:
     ./scripts/test_kvm_agent.sh

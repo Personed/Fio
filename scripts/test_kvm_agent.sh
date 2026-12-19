@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 outdir="${1:-reports/kvm-agent}"
 mkdir -p "$outdir" ops/firecracker
+./scripts/fetch_firecracker_assets.sh >/dev/null
 : > ops/firecracker/empty-package.bin
 
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then

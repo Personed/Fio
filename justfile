@@ -23,6 +23,7 @@ test:
     ./scripts/test_goal_flow.sh
     ./scripts/test_cost_flow.sh
     ./scripts/test_memory_flow.sh
+    ./scripts/test_tool_policy_flow.sh
     cd web && npm run build
 
 e2e:

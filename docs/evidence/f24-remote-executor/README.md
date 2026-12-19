@@ -15,8 +15,8 @@ Resultado do comando: aprovado, com PostgreSQL real, ponte de controle, processo
 | Prova | Resultado observado |
 | --- | --- |
 | execução remota bem-sucedida | `processed=true`, `accepted=true`, `outcome=completed`, `exit_code=0`, `timed_out=false`, `database_url_used=false` |
-| identidade da microVM | `microvm_id` igual ao UUID da operação e recibo `destroyed_at_epoch_seconds=1797689188` |
-| boot/tempo da microVM | `boot_config_ms=52`, `channel_ms=1889`, `total_ms=1973` |
+| identidade da microVM | `microvm_id` igual ao UUID da operação e recibo `destroyed_at_epoch_seconds=1797689705` |
+| boot/tempo da microVM | `boot_config_ms=57`, `channel_ms=1707`, `total_ms=1803` |
 | saída confinada | `remote-ok` com digest SHA-256 e sem truncamento |
 | artefato remoto | `result.json` de 25 bytes retornou em tar digestado e foi importado pelo pipeline central de evidências |
 | importação central do artefato | `artifact_import.state=completed`, 1 objeto importado, 0 pendente, 0 rejeitado |

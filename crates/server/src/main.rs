@@ -13,6 +13,7 @@ use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 mod auth;
+mod goal_signals;
 mod goals;
 mod integrations;
 mod project_facts;
@@ -172,6 +173,9 @@ async fn openapi() -> Json<serde_json::Value> {
                     "responses": { "200": { "description": "Objetivo editado" }, "409": { "description": "Conflito de versão ou evento tardio" } }
                 }
             },
+            "/v1/goals/{goal_id}/signals": {
+                "get": { "summary": "Lista resultados de sinais que retomaram o objetivo", "responses": { "200": { "description": "Sinais e provas" }, "404": { "description": "Objetivo ausente" } } }
+            },
             "/v1/goals/{goal_id}/pause": {
                 "post": { "summary": "Pausa objetivo com versão esperada", "responses": { "200": { "description": "Pausado" }, "409": { "description": "Conflito" } } }
             },
@@ -225,6 +229,7 @@ fn app(state: AppState) -> Router {
             get(goals::get_goal).patch(goals::patch_goal),
         )
         .route("/v1/goals/{goal_id}/history", get(goals::goal_history))
+        .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
         .route("/v1/goals/{goal_id}/pause", post(goals::pause_goal))
         .route("/v1/goals/{goal_id}/resume", post(goals::resume_goal))
         .route("/v1/goals/{goal_id}/cancel", post(goals::cancel_goal))

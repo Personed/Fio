@@ -332,6 +332,105 @@ assert any(fact['type']=='check' and fact['sha']=='depois' and fact['details'].g
 assert any(fact['type']=='branch' and fact['sha']=='head-novo' for fact in facts)
 PY2
 
+GOAL_BASE="$base" GOAL_SESSION="$owner_session" GOAL_CSRF="$owner_csrf" GOAL_PROJECT="$project_id" python3 - <<'PYG' > /tmp/fio-goal-signal-ids.json
+import http.client, json, os
+conn=http.client.HTTPConnection('127.0.0.1:4102')
+cookies=f"fio_session={os.environ['GOAL_SESSION']}; fio_csrf={os.environ['GOAL_CSRF']}"
+project=os.environ['GOAL_PROJECT']
+def create(key,check,sha):
+    payload={
+      'idempotency_key':'goal-signal-'+key,
+      'title':'Objetivo de sinal '+key,
+      'action':'acompanhar check nomeado',
+      'success_condition':'sinal correto registrado uma vez',
+      'project_id':project,
+      'wait_condition':{'type':'event','event':'github.check_run','check_name':check,'sha':sha,'criterion_key':'c1'},
+      'criteria':[{'key':'c1','description':'check específico comprovado','expected_proof':{'kind':'check'}}]
+    }
+    body=json.dumps(payload)
+    conn.request('POST','/v1/goals',body=body,headers={'content-type':'application/json','cookie':cookies,'x-fio-csrf':os.environ['GOAL_CSRF']})
+    response=conn.getresponse(); data=json.loads(response.read().decode())
+    assert response.status == 201, (response.status,data)
+    return data['id']
+print(json.dumps({
+ 'success':create('success','validacao-tecnica','head-novo'),
+ 'failure':create('failure','build','head-novo'),
+ 'outdated':create('outdated','validacao-tecnica','sha-antigo'),
+ 'absent':create('absent','nunca-chega','head-outro')
+}))
+PYG
+goal_success_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-goal-signal-ids.json"))["success"])')
+goal_failure_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-goal-signal-ids.json"))["failure"])')
+goal_outdated_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-goal-signal-ids.json"))["outdated"])')
+goal_absent_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-goal-signal-ids.json"))["absent"])')
+
+# O objetivo sobrevive ao navegador fechado e à reinicialização do servidor; somente a fila durável o acorda.
+kill "$server_pid" >/dev/null 2>&1 || true
+wait "$server_pid" >/dev/null 2>&1 || true
+DATABASE_URL=postgres://fio_app:fio_app@127.0.0.1:5432/fio_github_test \
+MIGRATION_DATABASE_URL=postgres://fio_migrator:fio_migrator@127.0.0.1:5432/fio_github_test \
+FIO_BIND="$bind" \
+FIO_AUTH_TEST_MODE=true \
+FIO_GITHUB_TEST_MODE=true \
+GITHUB_CLIENT_ID=test-client \
+GITHUB_CLIENT_SECRET=test-secret \
+GITHUB_APP_SLUG=fio-test-app \
+target/debug/fio-server >/tmp/fio-github-flow-restart.log 2>&1 &
+server_pid=$!
+for attempt in $(seq 1 100); do
+  curl -fsS "$base/health/ready" >/dev/null 2>&1 && break
+  sleep 0.5
+  if [[ "$attempt" == 100 ]]; then cat /tmp/fio-github-flow-restart.log >&2; exit 1; fi
+done
+
+post_webhook delivery-goal-check-success check_run '{"action":"completed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"check_run":{"name":"validacao-tecnica","status":"completed","conclusion":"success","head_sha":"head-novo","updated_at":"2026-01-02T00:08:00Z","details_url":"https://example.test/checks/tecnica"}}'
+post_webhook delivery-goal-check-failure check_run '{"action":"completed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"check_run":{"name":"build","status":"completed","conclusion":"failure","head_sha":"head-novo","updated_at":"2026-01-02T00:08:30Z","details_url":"https://example.test/checks/build"}}'
+post_webhook delivery-goal-revision-replaced push '{"ref":"refs/heads/main","before":"head-novo","after":"head-outro","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"head_commit":{"timestamp":"2026-01-02T00:09:00Z"}}'
+post_webhook delivery-goal-check-success check_run '{"action":"completed","installation":{"id":987001},"repository":{"id":11,"name":"alpha-renomeado","full_name":"octo-org/alpha-renomeado"},"check_run":{"name":"validacao-tecnica","status":"completed","conclusion":"success","head_sha":"head-novo","updated_at":"2026-01-02T00:08:00Z","details_url":"https://example.test/checks/tecnica"}}'
+sleep 1
+
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/goals/$goal_success_id"
+[[ "$(json_eval 'data["state"]')" == "verifying" ]]
+[[ "$(json_eval 'data["version"]')" == "2" ]]
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/goals/$goal_success_id/signals"
+python3 - <<'PYS'
+import json
+rows=json.load(open('/tmp/fio-github-body'))
+assert len(rows) == 1, rows
+row=rows[0]
+assert row['result'] == 'proven'
+assert row['evidence_kind'] == 'check'
+assert row['sha'] == 'head-novo'
+assert row['proof']['evidence_scope'] == 'check_especifico'
+assert 'teste_funcional' in row['proof']['does_not_prove']
+assert row['proof']['url'] == 'https://example.test/checks/tecnica'
+PYS
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/goals/$goal_failure_id"
+[[ "$(json_eval 'data["state"]')" == "waiting_decision" ]]
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/goals/$goal_failure_id/signals"
+python3 - <<'PYF'
+import json
+rows=json.load(open('/tmp/fio-github-body'))
+assert len(rows) == 1 and rows[0]['result'] == 'blocked'
+assert rows[0]['proof']['next_revision'] == 'head-novo'
+PYF
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/goals/$goal_outdated_id"
+[[ "$(json_eval 'data["state"]')" == "waiting_decision" ]]
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/goals/$goal_outdated_id/signals"
+python3 - <<'PYO'
+import json
+rows=json.load(open('/tmp/fio-github-body'))
+assert len(rows) == 1 and rows[0]['result'] == 'outdated'
+assert rows[0]['proof']['replacement_sha'] == 'head-outro'
+assert rows[0]['proof']['next_revision'] == 'head-outro'
+assert 'revisão observada substituída' in rows[0]['proof']['reason']
+PYO
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/goals/$goal_absent_id"
+[[ "$(json_eval 'data["state"]')" == "waiting_event" ]]
+[[ "$(json_eval 'data["next_step"]')" == "aguardar evento persistido" ]]
+expect_status 200 -H "Cookie: $owner_cookies" "$base/v1/goals/$goal_absent_id/signals"
+[[ "$(python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' < /tmp/fio-github-body)" == "0" ]]
+
 expect_status 400 -X POST \
   -H 'content-type: application/json' \
   --data '{"action":"suspend","installation":{"id":987001}}' \

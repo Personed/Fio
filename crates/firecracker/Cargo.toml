@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+hex.workspace = true
+hmac.workspace = true
+sha2.workspace = true
 libc = "0.2.177"
 serde.workspace = true
 serde_json.workspace = true

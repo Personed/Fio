@@ -1,6 +1,6 @@
 # ADR 0002 · Execução sob demanda em Firecracker/KVM
 
-**Decisão de arquitetura do Fio · 16 de dezembro de 2026 · Implementação e medições pendentes**
+**Decisão de arquitetura do Fio · 16 de dezembro de 2026 · Contrato v1 implementado; agente convidado e medições reais integrados pendentes**
 
 [SDD](../../SDD.md) · [Capacidade](0001-dados-e-capacidade.md) · [Roteiro](../../ROADMAP.md) · [Validação](../VALIDACAO.md)
 
@@ -20,6 +20,8 @@ Sem Docker, Docker Compose, Docker Engine ou Kubernetes no produto, desenvolvime
 | Orquestrador Rust em nó Linux/KVM separado | Conferir capacidade, criar e destruir VM, gerir canal, rede e recursos e reconciliar órfãos | Sem credenciais permanentes do cliente, acesso ao banco ou autonomia para criar efeitos externos |
 | VM do agente | Receber contexto mínimo, propor plano e solicitar ferramentas tipadas | Sem executar o código do projeto, acesso livre à rede, token da instalação ou escrita direta |
 | VM de trabalho | Uma tarefa delimitada de teste, compilação, edição, navegador ou mídia | Sem estado de outra execução, volume do host, socket de controle, credenciais duráveis ou acesso direto ao banco |
+
+O formato versionado, a autenticação de curta duração, os estados e os recibos estão detalhados no [contrato do executor](../CONTRATO_EXECUTOR.md).
 
 ## Contrato e ciclo
 

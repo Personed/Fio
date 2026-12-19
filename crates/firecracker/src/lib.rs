@@ -1,3 +1,5 @@
+pub mod contract;
+
 use serde::Serialize;
 use std::ffi::CString;
 use std::fs::OpenOptions;

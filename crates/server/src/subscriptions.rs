@@ -216,6 +216,7 @@ pub struct CreatePlanChangeRequest {
 }
 
 #[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BillingTestEvent {
     pub schema: String,
     pub event_id: String,
@@ -2070,6 +2071,58 @@ pub async fn billing_test_webhook(
             .into_response();
     }
     let subscription_status = subscription.get::<String, _>("status");
+    if event_replay {
+        let prior_result = sqlx::query(
+            "SELECT processed_at FROM billing_webhook_events
+             WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(workspace_id)
+        .bind(event_row_id)
+        .fetch_optional(&mut *tx)
+        .await;
+        let prior_result = match prior_result {
+            Ok(row) => row,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let prior_processed = prior_result
+            .and_then(|row| row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("processed_at"))
+            .is_some();
+        if prior_processed {
+            let existing_renewal = sqlx::query(
+                "SELECT period_end FROM usage_periods
+                 WHERE workspace_id=$1 AND provider_subscription_id=$2 AND period_start=$3",
+            )
+            .bind(workspace_id)
+            .bind(provider_subscription_id)
+            .bind(renewal_period_start)
+            .fetch_optional(&mut *tx)
+            .await;
+            let existing_renewal = match existing_renewal {
+                Ok(row) => row,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            if let Some(existing) = existing_renewal {
+                if tx.commit().await.is_err() {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "schema": "fio-billing-renewal-result-v1",
+                        "subscription_id": subscription_id,
+                        "subscription_status": subscription_status,
+                        "provider_subscription_id": provider_subscription_id,
+                        "period_start": renewal_period_start,
+                        "period_end": existing.get::<chrono::NaiveDate, _>("period_end"),
+                        "event_replay": true,
+                        "subscription_replay": true,
+                        "plan_change_applied": false,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     if !matches!(subscription_status.as_str(), "active" | "past_due") {
         fail_billing_event(tx, workspace_id, event_row_id, "subscription_not_active").await;
         return invitation_error(

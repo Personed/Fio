@@ -1,0 +1,32 @@
+{
+  "schema": "fio-billing-homonym-routing-evidence-v1",
+  "command": "./scripts/test_plan_catalog.sh",
+  "result": "passed",
+  "homonymous_contacts": {
+    "shared_client_recipient_delivery_counts": "2|2|2",
+    "rls_visible_counts_checkout_portal": [
+      "1",
+      "1"
+    ],
+    "verified_billing_binding_workspace_count": "2",
+    "same_local_uuids_in_two_workspaces": true
+  },
+  "strict_webhook_schema": {
+    "forged_contact_workspace_fields_status": 400,
+    "effect": "rejected before commercial processing"
+  },
+  "invoice_redelivery_after_cancellation": {
+    "cancelled_workspace_period_usage_outbox_counts": "3|0|0",
+    "other_workspace_period_usage_outbox_counts": "3|0|0",
+    "no_period_cost_or_outbox_created": true,
+    "no_subscription_reopened": true,
+    "exact_processed_invoice_redelivery_reconciled": true,
+    "future_invoice_after_cancellation_error": "subscription_not_active",
+    "exact_replay_subscription_status": "cancelled"
+  },
+  "scope_limits": [
+    "provedor de teste; provedor real ainda não integrado",
+    "permissões completas de canal externo ainda dependem das integrações; esta prova verifica ausência de outbox, custo e período",
+    "identidade de contato não é identidade de cobrança nem credencial de acesso"
+  ]
+}

@@ -534,16 +534,17 @@ pub async fn create_send_decision(
     }
     let send_id = Uuid::new_v4();
     let reservation_key = format!("send-request:{send_id}");
-    let (period_start, workspace_limit, workspace_currency) = match lock_current_period(
-        &mut tx,
-        auth.workspace_id,
-        state.default_workspace_cost_limit,
-    )
-    .await
-    {
-        Ok(period) => period,
-        Err(status) => return status.into_response(),
-    };
+    let (period_start, workspace_limit, workspace_currency, provider_subscription_id) =
+        match lock_current_period(
+            &mut tx,
+            auth.workspace_id,
+            state.default_workspace_cost_limit,
+        )
+        .await
+        {
+            Ok(period) => period,
+            Err(status) => return status.into_response(),
+        };
     if currency != workspace_currency {
         return error(
             StatusCode::CONFLICT,
@@ -551,11 +552,17 @@ pub async fn create_send_decision(
             "a moeda do envio diverge do período do espaço",
         );
     }
-    let (workspace_used, workspace_reserved, _) =
-        match totals_for_period(&mut tx, auth.workspace_id, period_start).await {
-            Ok(totals) => totals,
-            Err(status) => return status.into_response(),
-        };
+    let (workspace_used, workspace_reserved, _) = match totals_for_period(
+        &mut tx,
+        auth.workspace_id,
+        period_start,
+        &provider_subscription_id,
+    )
+    .await
+    {
+        Ok(totals) => totals,
+        Err(status) => return status.into_response(),
+    };
     if workspace_used + workspace_reserved + estimated_cost > workspace_limit {
         return error(
             StatusCode::CONFLICT,
@@ -577,14 +584,15 @@ pub async fn create_send_decision(
     }
     let reservation = sqlx::query(
         "INSERT INTO cost_reservations (
-           workspace_id, id, goal_id, period_start, operation_kind, operation_key,
+           workspace_id, id, goal_id, period_start, provider_subscription_id, operation_kind, operation_key,
            worst_case_amount, currency, state, covered_externally, reason, created_by_user_id
-         ) VALUES ($1,$2,$3,$4,'message',$5,$6,$7,'reserved',false,$8,$9)",
+         ) VALUES ($1,$2,$3,$4,$5,'message',$6,$7,$8,'reserved',false,$9,$10)",
     )
     .bind(auth.workspace_id)
     .bind(Uuid::new_v4())
     .bind(goal_id)
     .bind(period_start)
+    .bind(&provider_subscription_id)
     .bind(&reservation_key)
     .bind(estimated_cost)
     .bind(&currency)
@@ -839,10 +847,12 @@ pub(crate) async fn apply_send_alternative(
         "SELECT count(*) FROM outbox_messages
          WHERE workspace_id = $1
            AND message_unit_key IS NOT NULL
-           AND created_at >= $2::date::timestamptz
-           AND created_at < $3::date::timestamptz",
+           AND provider_subscription_id = $2
+           AND created_at >= $3::date::timestamptz
+           AND created_at < $4::date::timestamptz",
     )
     .bind(workspace_id)
+    .bind(&plan.provider_subscription_id)
     .bind(plan.period_start)
     .bind(plan.period_end)
     .fetch_one(&mut **tx)
@@ -865,8 +875,8 @@ pub(crate) async fn apply_send_alternative(
     });
     sqlx::query(
         "INSERT INTO outbox_messages (
-           workspace_id, id, channel, destination, transport_dedupe_key, business_effect_key, payload, message_unit_key
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+           workspace_id, id, channel, destination, transport_dedupe_key, business_effect_key, payload, message_unit_key, provider_subscription_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     )
     .bind(workspace_id)
     .bind(outbox_id)
@@ -876,6 +886,7 @@ pub(crate) async fn apply_send_alternative(
     .bind(&effect_key)
     .bind(&payload)
     .bind(&effect_key)
+    .bind(&plan.provider_subscription_id)
     .execute(&mut **tx)
     .await
     .map_err(|_| "db".to_string())?;

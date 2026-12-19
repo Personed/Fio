@@ -77,9 +77,9 @@ pub(crate) async fn lock_current_period(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
     _default_limit: i64,
-) -> Result<(chrono::NaiveDate, i64, String), StatusCode> {
+) -> Result<(chrono::NaiveDate, i64, String, String), StatusCode> {
     let row = sqlx::query(
-        "SELECT period_start, limit_amount, currency
+        "SELECT period_start, limit_amount, currency, provider_subscription_id
          FROM usage_periods
          WHERE workspace_id = $1
            AND period_start <= CURRENT_DATE
@@ -99,6 +99,7 @@ pub(crate) async fn lock_current_period(
         row.get("period_start"),
         row.get("limit_amount"),
         row.get("currency"),
+        row.get("provider_subscription_id"),
     ))
 }
 
@@ -106,25 +107,27 @@ pub(crate) async fn totals_for_period(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
     period_start: chrono::NaiveDate,
+    provider_subscription_id: &str,
 ) -> Result<(i64, i64, i64), StatusCode> {
     let row = sqlx::query(
         "SELECT
            COALESCE(sum(CASE WHEN entry_kind = 'debit' THEN amount ELSE -amount END), 0)::bigint AS used,
            COALESCE((
              SELECT sum(worst_case_amount) FROM cost_reservations
-             WHERE workspace_id = $1 AND period_start = $2 AND state IN ('reserved', 'uncertain')
-               AND NOT covered_externally
+             WHERE workspace_id = $1 AND period_start = $2 AND provider_subscription_id = $3
+               AND state IN ('reserved', 'uncertain') AND NOT covered_externally
            ), 0)::bigint AS reserved,
            COALESCE((
              SELECT sum(worst_case_amount) FROM cost_reservations
-             WHERE workspace_id = $1 AND period_start = $2 AND state IN ('reserved', 'uncertain')
-               AND covered_externally
+             WHERE workspace_id = $1 AND period_start = $2 AND provider_subscription_id = $3
+               AND state IN ('reserved', 'uncertain') AND covered_externally
            ), 0)::bigint AS external_reserved
          FROM usage_entries
-         WHERE workspace_id = $1 AND period_start = $2",
+         WHERE workspace_id = $1 AND period_start = $2 AND provider_subscription_id = $3",
     )
     .bind(workspace_id)
     .bind(period_start)
+    .bind(provider_subscription_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -216,16 +219,17 @@ pub async fn reserve_cost(
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    let (period_start, workspace_limit, workspace_currency) = match lock_current_period(
-        &mut tx,
-        auth.workspace_id,
-        state.default_workspace_cost_limit,
-    )
-    .await
-    {
-        Ok(period) => period,
-        Err(status) => return status.into_response(),
-    };
+    let (period_start, workspace_limit, workspace_currency, provider_subscription_id) =
+        match lock_current_period(
+            &mut tx,
+            auth.workspace_id,
+            state.default_workspace_cost_limit,
+        )
+        .await
+        {
+            Ok(period) => period,
+            Err(status) => return status.into_response(),
+        };
     if request.currency != workspace_currency {
         return error(
             StatusCode::CONFLICT,
@@ -293,11 +297,17 @@ pub async fn reserve_cost(
 
     let covered = request.covered_externally.unwrap_or(false);
     if !covered {
-        let (workspace_used, workspace_reserved, _) =
-            match totals_for_period(&mut tx, auth.workspace_id, period_start).await {
-                Ok(totals) => totals,
-                Err(status) => return status.into_response(),
-            };
+        let (workspace_used, workspace_reserved, _) = match totals_for_period(
+            &mut tx,
+            auth.workspace_id,
+            period_start,
+            &provider_subscription_id,
+        )
+        .await
+        {
+            Ok(totals) => totals,
+            Err(status) => return status.into_response(),
+        };
         if workspace_used + workspace_reserved + request.worst_case_amount > workspace_limit {
             return error(
                 StatusCode::CONFLICT,
@@ -323,9 +333,9 @@ pub async fn reserve_cost(
     let id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO cost_reservations (
-           workspace_id, id, goal_id, period_start, operation_kind, operation_key,
+           workspace_id, id, goal_id, period_start, provider_subscription_id, operation_kind, operation_key,
            worst_case_amount, currency, state, covered_externally, reason, created_by_user_id
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'reserved',$9,$10,$11)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'reserved',$10,$11,$12)
          ON CONFLICT (workspace_id, operation_kind, operation_key) DO NOTHING
          RETURNING *",
     )
@@ -333,6 +343,7 @@ pub async fn reserve_cost(
     .bind(id)
     .bind(goal_id)
     .bind(period_start)
+    .bind(&provider_subscription_id)
     .bind(&request.operation_kind)
     .bind(&request.operation_key)
     .bind(request.worst_case_amount)
@@ -385,13 +396,15 @@ async fn lock_period_at(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
     period_start: chrono::NaiveDate,
+    provider_subscription_id: &str,
 ) -> Result<(), StatusCode> {
     let locked = sqlx::query(
         "SELECT 1 AS found FROM usage_periods
-         WHERE workspace_id = $1 AND period_start = $2 FOR UPDATE",
+         WHERE workspace_id = $1 AND period_start = $2 AND provider_subscription_id = $3 FOR UPDATE",
     )
     .bind(workspace_id)
     .bind(period_start)
+    .bind(provider_subscription_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -470,7 +483,7 @@ pub async fn settle_cost(
     }
 
     let initial = sqlx::query(
-        "SELECT goal_id, period_start FROM cost_reservations WHERE workspace_id = $1 AND id = $2",
+        "SELECT goal_id, period_start, provider_subscription_id FROM cost_reservations WHERE workspace_id = $1 AND id = $2",
     )
     .bind(auth.workspace_id)
     .bind(reservation_id)
@@ -481,9 +494,14 @@ pub async fn settle_cost(
     };
     let goal_id: Uuid = initial.get("goal_id");
     let period_start: chrono::NaiveDate = initial.get("period_start");
-    if lock_period_at(&mut tx, auth.workspace_id, period_start)
-        .await
-        .is_err()
+    if lock_period_at(
+        &mut tx,
+        auth.workspace_id,
+        period_start,
+        &initial.get::<String, _>("provider_subscription_id"),
+    )
+    .await
+    .is_err()
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -570,9 +588,9 @@ pub async fn settle_cost(
     let external_amount = if covered { request.actual_amount } else { 0 };
     let inserted = sqlx::query(
         "INSERT INTO usage_entries (
-           workspace_id, id, reservation_id, goal_id, period_start, receipt_key,
+           workspace_id, id, reservation_id, goal_id, period_start, provider_subscription_id, receipt_key,
            entry_kind, amount, external_amount, currency, reason
-         ) VALUES ($1,$2,$3,$4,$5,$6,'debit',$7,$8,$9,$10)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'debit',$8,$9,$10,$11)
          ON CONFLICT (workspace_id, receipt_key) DO NOTHING
          RETURNING *",
     )
@@ -581,6 +599,7 @@ pub async fn settle_cost(
     .bind(reservation_id)
     .bind(goal_id)
     .bind(period_start)
+    .bind(reservation.get::<String, _>("provider_subscription_id"))
     .bind(&request.receipt_key)
     .bind(internal_amount)
     .bind(external_amount)
@@ -832,9 +851,14 @@ pub async fn credit_adjustment(
     }
     let period_start: chrono::NaiveDate = original.get("period_start");
     let goal_id: Uuid = original.get("goal_id");
-    if lock_period_at(&mut tx, auth.workspace_id, period_start)
-        .await
-        .is_err()
+    if lock_period_at(
+        &mut tx,
+        auth.workspace_id,
+        period_start,
+        &original.get::<String, _>("provider_subscription_id"),
+    )
+    .await
+    .is_err()
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -859,9 +883,9 @@ pub async fn credit_adjustment(
     let reason = format!("ajuste de {entry_id}: {}", request.reason);
     let inserted = sqlx::query(
         "INSERT INTO usage_entries (
-           workspace_id, id, reservation_id, goal_id, period_start, receipt_key,
+           workspace_id, id, reservation_id, goal_id, period_start, provider_subscription_id, receipt_key,
            entry_kind, amount, external_amount, currency, reason
-         ) VALUES ($1,$2,$3,$4,$5,$6,'credit_adjustment',$7,0,$8,$9)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'credit_adjustment',$8,0,$9,$10)
          ON CONFLICT (workspace_id, receipt_key) DO NOTHING
          RETURNING *",
     )
@@ -870,6 +894,7 @@ pub async fn credit_adjustment(
     .bind(original.get::<Uuid, _>("reservation_id"))
     .bind(goal_id)
     .bind(period_start)
+    .bind(original.get::<String, _>("provider_subscription_id"))
     .bind(&request.receipt_key)
     .bind(request.amount)
     .bind(&request.currency)
@@ -936,12 +961,12 @@ pub async fn goal_costs(
         return StatusCode::NOT_FOUND.into_response();
     };
     let period = sqlx::query(
-        "SELECT period_start, limit_amount, currency FROM usage_periods
+        "SELECT period_start, limit_amount, currency, provider_subscription_id FROM usage_periods
          WHERE workspace_id = $1
            AND period_start <= CURRENT_DATE
            AND period_end > CURRENT_DATE
            AND access_state <> 'cancelled'
-         ORDER BY period_start DESC
+         ORDER BY period_start DESC, contracted_at DESC
          LIMIT 1",
     )
     .bind(auth.workspace_id)
@@ -951,12 +976,13 @@ pub async fn goal_costs(
         Ok(period) => period,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    let (period_start, workspace_limit, currency) = period
+    let (period_start, workspace_limit, currency, provider_subscription_id) = period
         .map(|row| {
             (
                 row.get("period_start"),
                 row.get("limit_amount"),
                 row.get("currency"),
+                row.get("provider_subscription_id"),
             )
         })
         .unwrap_or_else(|| {
@@ -964,13 +990,20 @@ pub async fn goal_costs(
                 chrono::Utc::now().date_naive().with_day(1).unwrap(),
                 state.default_workspace_cost_limit,
                 "USD".to_string(),
+                String::new(),
             )
         });
-    let (workspace_used, workspace_reserved, external_reserved) =
-        match totals_for_period(&mut tx, auth.workspace_id, period_start).await {
-            Ok(totals) => totals,
-            Err(status) => return status.into_response(),
-        };
+    let (workspace_used, workspace_reserved, external_reserved) = match totals_for_period(
+        &mut tx,
+        auth.workspace_id,
+        period_start,
+        &provider_subscription_id,
+    )
+    .await
+    {
+        Ok(totals) => totals,
+        Err(status) => return status.into_response(),
+    };
     let (goal_used, goal_reserved) =
         match totals_for_goal(&mut tx, auth.workspace_id, goal_id).await {
             Ok(totals) => totals,

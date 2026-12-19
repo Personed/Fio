@@ -25,6 +25,8 @@ type PeriodoPlano = {
   period_end: string;
   plan_key: string;
   catalog_version: number;
+  provider_subscription_id?: string;
+  closure_effective_date?: string | null;
   access_state: string;
   scheduled?: boolean;
   period_kind?: 'initial' | 'renewal';
@@ -165,6 +167,24 @@ type EventoCancelamento = {
   } | null;
 };
 
+type ConsentimentoReativacao = {
+  id: string;
+  prior_billing_subscription_id: string;
+  consent_version: string;
+  notice: string;
+  expires_at: string;
+  consumed_at?: string | null;
+  idempotent_replay?: boolean;
+};
+
+type ReativacaoComercial = {
+  required: boolean;
+  reason?: 'closed_subscription' | 'cancelled_subscription_after_effective_date' | null;
+  consent_version?: string;
+  notice?: string;
+  active_consent?: ConsentimentoReativacao | null;
+};
+
 type MudancaPlano = {
   id: string;
   billing_subscription_id: string;
@@ -236,6 +256,7 @@ type ContaPlano = {
   latest_checkout: CheckoutTeste | null;
   latest_plan_change: MudancaPlano | null;
   latest_cancellation?: EventoCancelamento | null;
+  reactivation?: ReativacaoComercial;
   support: {
     read_access_after_cancel: boolean;
     export_included: boolean;
@@ -1964,6 +1985,8 @@ function App() {
   const [erroCheckout, setErroCheckout] = useState('');
   const [confirmarCancelamentoAssinatura, setConfirmarCancelamentoAssinatura] = useState(false);
   const [confirmarReversaoCancelamento, setConfirmarReversaoCancelamento] = useState(false);
+  const [confirmarReativacao, setConfirmarReativacao] = useState(false);
+  const [consentimentoReativacaoMarcado, setConsentimentoReativacaoMarcado] = useState(false);
   const [confirmarMudancaPlano, setConfirmarMudancaPlano] = useState<'solo' | 'pro' | ''>('');
   const [mudancaPlanoOcupada, setMudancaPlanoOcupada] = useState('');
   const [portalCobrancaUrl, setPortalCobrancaUrl] = useState('');
@@ -2216,6 +2239,11 @@ function App() {
   }, [confirmarReversaoCancelamento]);
 
   useEffect(() => {
+    if (!confirmarReativacao) return;
+    document.getElementById('consentimento-reativacao')?.focus();
+  }, [confirmarReativacao]);
+
+  useEffect(() => {
     if (!confirmarMudancaPlano) return;
     document.getElementById(`confirmar-mudanca-plano-${confirmarMudancaPlano}`)?.focus();
   }, [confirmarMudancaPlano]);
@@ -2241,7 +2269,8 @@ function App() {
     [activeProjectId, projetos],
   );
   const avaliacaoConvertivel = Boolean(contaPlano?.current && contaPlano.current.plan_key === 'trial' && contaPlano.current.access_state === 'trialing' && !contaPlano.billing_subscription);
-  const assinaturaEncerrada = contaPlano?.billing_subscription?.status === 'closed';
+  const consentimentoReativacaoAtivo = Boolean(contaPlano?.reactivation?.active_consent);
+  const reativacaoComercialPermitida = contaPlano?.reactivation?.required !== true || consentimentoReativacaoAtivo;
   const reversaoCancelamentoPossivel = contaPlano?.billing_subscription?.cancellation_reversal_available === true;
   const mudancaPlanoAgendada = contaPlano?.latest_plan_change?.status === 'scheduled' ? contaPlano.latest_plan_change : null;
   const dataEfetivaMudanca = contaPlano?.history[0]?.period_end ?? contaPlano?.current?.period_end ?? '';
@@ -2353,6 +2382,21 @@ function App() {
       setConfirmarReversaoCancelamento(false);
     } catch {
       setErroCheckout('Não foi possível reverter o cancelamento de teste; o estado anterior foi preservado.');
+    } finally {
+      setCheckoutOcupado('');
+    }
+  }
+
+  async function revalidarConsentimentoReativacao() {
+    setErroCheckout('');
+    setCheckoutOcupado('consentimento-reativacao');
+    try {
+      await api('/v1/account/billing-reactivation-consent', mutacao('POST', { confirmed: true }));
+      await atualizarContaPlano();
+      setConfirmarReativacao(false);
+      setConsentimentoReativacaoMarcado(false);
+    } catch {
+      setErroCheckout('Não foi possível registrar o consentimento de reativação; nenhum checkout foi criado.');
     } finally {
       setCheckoutOcupado('');
     }
@@ -3085,7 +3129,27 @@ function App() {
                       </>
                     )}
                     {contaPlano.billing_subscription?.status === 'closed' && (
-                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; novas despesas pagas param na data efetiva. Prévias, retenção e reativação com novo consentimento ainda dependem das próximas fatias.</p>
+                      <p>Assinatura encerrada pelo provedor de teste{contaPlano.billing_subscription.closure_effective_date ? ` com vigência registrada em ${formatarData(contaPlano.billing_subscription.closure_effective_date)}` : ''}. Períodos, ajustes e histórico não foram reescritos; novas despesas pagas param na data efetiva. Reativar exige consentimento explícito e novo checkout; a assinatura encerrada não reabre. Prévias e retenção ainda dependem das próximas fatias.</p>
+                    )}
+                    {contaPlano.reactivation?.required === true && (
+                      <section className="reativacao-conta" aria-label="Consentimento de reativação">
+                        <p><strong>Reativação por nova autorização.</strong> {contaPlano.reactivation.notice}</p>
+                        {contaPlano.reactivation.active_consent ? (
+                          <p role="status">Consentimento registrado até {new Date(contaPlano.reactivation.active_consent.expires_at).toLocaleString('pt-BR')}; ele será consumido por um único checkout de teste.</p>
+                        ) : confirmarReativacao ? (
+                          <>
+                            <label htmlFor="consentimento-reativacao">
+                              <input id="consentimento-reativacao" type="checkbox" checked={consentimentoReativacaoMarcado} onChange={(event) => setConsentimentoReativacaoMarcado(event.target.checked)} /> Entendo que a assinatura anterior não será reaberta e autorizo uma nova cobrança de teste.
+                            </label>
+                            <div className="card-actions">
+                              <button type="button" disabled={!consentimentoReativacaoMarcado || checkoutOcupado !== ''} onClick={revalidarConsentimentoReativacao}>{checkoutOcupado === 'consentimento-reativacao' ? 'Registrando…' : 'Confirmar consentimento'}</button>
+                              <button type="button" disabled={checkoutOcupado !== ''} onClick={() => { setConfirmarReativacao(false); setConsentimentoReativacaoMarcado(false); }}>Não reativar agora</button>
+                            </div>
+                          </>
+                        ) : (
+                          <button type="button" disabled={checkoutOcupado !== ''} onClick={() => setConfirmarReativacao(true)}>Revalidar consentimento para reativar</button>
+                        )}
+                      </section>
                     )}
                     {(contaPlano.payment_adjustments?.length ?? 0) > 0 && (
                       <details>
@@ -3109,7 +3173,7 @@ function App() {
                       </div>
                     )}
                     {contaPlano.history.slice(0, 3).map((periodo) => (
-                      <p key={`${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {rotuloPeriodoComercial(periodo, periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : rotuloEstadoPlano(periodo.access_state), contaPlano.billing_subscription?.closure_effective_date)}.</small></p>
+                      <p key={`${periodo.provider_subscription_id || 'sem-assinatura'}-${periodo.period_start}-${periodo.plan_key}`}><small>{formatarData(periodo.period_start)}–{formatarData(periodo.period_end)}: {nomePeriodo(periodo)} v{periodo.catalog_version}, {rotuloPeriodoComercial(periodo, periodo.scheduled ? (periodo.period_kind === 'initial' ? 'início pago agendado' : 'renovação agendada') : rotuloEstadoPlano(periodo.access_state), periodo.closure_effective_date ?? contaPlano.billing_subscription?.closure_effective_date)}.</small></p>
                     ))}
                     {erroCheckout && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && <p className="erro" role="alert">{erroCheckout}</p>}
                     {contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status) && (
@@ -3133,7 +3197,7 @@ function App() {
                           <p><small>Cancelamento: leitura, histórico e exportação preservados; cobrança real indisponível neste piloto.</small></p>
                           {contaPlano.current && !avaliacaoConvertivel && <p><small>Já há período vigente; use a mudança programada exibida acima quando houver assinatura ativa.</small></p>}
                           {avaliacaoConvertivel && ['solo', 'pro'].includes(plano.plan_key) && <p><small>Conversão da avaliação: o período pago começa ao fim da avaliação em {formatarData(contaPlano.current!.period_end)}; se ela terminar antes da confirmação, começa na confirmação. Não há prorrateio nem sobreposição de franquias. A cobrança de teste é confirmada no checkout.</small></p>}
-                          {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && !assinaturaEncerrada && (!contaPlano.current || avaliacaoConvertivel) && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
+                          {['solo', 'pro'].includes(plano.plan_key) && contaPlano.billing_customer && reativacaoComercialPermitida && (!contaPlano.current || avaliacaoConvertivel) && !(contaPlano.latest_checkout && ['created', 'returned'].includes(contaPlano.latest_checkout.status)) && (
                             <button type="button" disabled={checkoutOcupado === plano.plan_key || !papeisComerciaisValidos()} onClick={() => criarCheckoutTeste(plano.plan_key as 'solo' | 'pro')}>{checkoutOcupado === plano.plan_key ? 'Criando…' : avaliacaoConvertivel ? `Converter avaliação para ${plano.display_name}` : 'Criar checkout de teste'}</button>
                           )}
                         </article>

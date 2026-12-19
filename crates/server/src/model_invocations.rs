@@ -246,16 +246,17 @@ pub async fn create_model_invocation(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
 
-    let (period_start, workspace_limit, workspace_currency) = match lock_current_period(
-        &mut tx,
-        auth.workspace_id,
-        state.default_workspace_cost_limit,
-    )
-    .await
-    {
-        Ok(period) => period,
-        Err(status) => return status.into_response(),
-    };
+    let (period_start, workspace_limit, workspace_currency, provider_subscription_id) =
+        match lock_current_period(
+            &mut tx,
+            auth.workspace_id,
+            state.default_workspace_cost_limit,
+        )
+        .await
+        {
+            Ok(period) => period,
+            Err(status) => return status.into_response(),
+        };
 
     let goal = sqlx::query(
         "SELECT g.state, g.version, g.budget_amount, trim(g.budget_currency) AS budget_currency,
@@ -359,11 +360,17 @@ pub async fn create_model_invocation(
         .model_control
         .worst_case_amount()
         .saturating_add(execution_worst_case);
-    let (workspace_used, workspace_reserved, _) =
-        match totals_for_period(&mut tx, auth.workspace_id, period_start).await {
-            Ok(totals) => totals,
-            Err(status) => return status.into_response(),
-        };
+    let (workspace_used, workspace_reserved, _) = match totals_for_period(
+        &mut tx,
+        auth.workspace_id,
+        period_start,
+        &provider_subscription_id,
+    )
+    .await
+    {
+        Ok(totals) => totals,
+        Err(status) => return status.into_response(),
+    };
     if workspace_used + workspace_reserved + worst_case > workspace_limit {
         return error(
             StatusCode::CONFLICT,
@@ -390,15 +397,16 @@ pub async fn create_model_invocation(
     let now_unix = chrono::Utc::now().timestamp();
     let inserted_reservation = sqlx::query(
         "INSERT INTO cost_reservations (
-           workspace_id, id, goal_id, period_start, operation_kind, operation_key,
+           workspace_id, id, goal_id, period_start, provider_subscription_id, operation_kind, operation_key,
            worst_case_amount, currency, state, covered_externally, reason, created_by_user_id
-         ) VALUES ($1,$2,$3,$4,'model',$5,$6,$7,'reserved',false,$8,$9)
+         ) VALUES ($1,$2,$3,$4,$5,'model',$6,$7,$8,'reserved',false,$9,$10)
          RETURNING id",
     )
     .bind(auth.workspace_id)
     .bind(reservation_id)
     .bind(goal_id)
     .bind(period_start)
+    .bind(&provider_subscription_id)
     .bind(&operation_key)
     .bind(worst_case)
     .bind(&state.model_control.price_book.currency)

@@ -38,6 +38,7 @@ DELAYED = '2' * 40
 REVOKE = '3' * 40
 INVALID = '4' * 40
 MISSING = '5' * 40
+EVIL_REDIRECT = '6' * 40
 REQUESTS = []
 TOKEN_PERMISSIONS = []
 VALID_COUNT = 0
@@ -154,6 +155,33 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 self.send_json(200, {'requests': list(REQUESTS), 'valid_count': VALID_COUNT, 'token_permissions': list(TOKEN_PERMISSIONS)})
             return
+        download_prefix = '/codeload/'
+        if self.path.startswith(download_prefix):
+            revision = self.path[len(download_prefix):].split('?', 1)[0]
+            credential_absent = self.headers.get('authorization') is None
+            record('archive-download:' + revision[:4], self.path, credential_absent)
+            if not credential_absent:
+                self.send_json(403, {'error': 'credential_forwarded_to_download_host'})
+                return
+            if revision in (DELAYED, REVOKE):
+                time.sleep(3)
+                payload = delayed_archive(revision)
+            elif revision == INVALID:
+                payload = invalid_archive()
+            elif revision == VALID:
+                with LOCK:
+                    VALID_COUNT += 1
+                    variant = VALID_COUNT
+                payload = valid_archive(variant)
+            else:
+                self.send_json(404, {'error': 'unknown_download'})
+                return
+            self.send_response(200)
+            self.send_header('content-type', 'application/gzip')
+            self.send_header('content-length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         prefix = '/repos/octo-org/repo-import/tarball/'
         if not self.path.startswith(prefix):
             self.send_json(404, {'error': 'not_found'})
@@ -161,31 +189,23 @@ class Handler(BaseHTTPRequestHandler):
         revision = self.path[len(prefix):]
         auth = self.headers.get('authorization', '')
         valid_auth = auth == 'Bearer test-installation-token'
-        record('archive:' + revision[:4], self.path, valid_auth)
+        record('archive-api:' + revision[:4], self.path, valid_auth)
         if not valid_auth:
             self.send_json(401, {'error': 'bad_token'})
             return
         if revision == MISSING:
             self.send_json(404, {'error': 'missing_revision'})
             return
-        if revision in (DELAYED, REVOKE):
-            time.sleep(3)
-            payload = delayed_archive(revision)
-        elif revision == INVALID:
-            payload = invalid_archive()
-        elif revision == VALID:
-            with LOCK:
-                VALID_COUNT += 1
-                variant = VALID_COUNT
-            payload = valid_archive(variant)
-        else:
+        if revision not in (VALID, DELAYED, REVOKE, INVALID, EVIL_REDIRECT):
             self.send_json(404, {'error': 'unknown_revision'})
             return
-        self.send_response(200)
-        self.send_header('content-type', 'application/gzip')
-        self.send_header('content-length', str(len(payload)))
+        self.send_response(302)
+        if revision == EVIL_REDIRECT:
+            self.send_header('location', 'http://169.254.169.254/latest/meta-data')
+        else:
+            self.send_header('location', f'http://127.0.0.1:{PORT}/codeload/{revision}')
+        self.send_header('content-length', '0')
         self.end_headers()
-        self.wfile.write(payload)
 
 
 server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
@@ -458,7 +478,7 @@ print(json.dumps({'execution_id':execution['id'],'goal_id':goal_id}))
 PYCANCELPREP
 cancel_prepare_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-repository-import-cancel-prepare.json"))["execution_id"])')
 for attempt in $(seq 1 50); do
-  archive_seen=$(curl -fsS "http://127.0.0.1:$mock_port/debug/requests" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(sum(1 for item in data["requests"] if item["kind"]=="archive:2222"))')
+  archive_seen=$(curl -fsS "http://127.0.0.1:$mock_port/debug/requests" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(sum(1 for item in data["requests"] if item["kind"]=="archive-api:2222"))')
   [[ "$archive_seen" == "1" ]] && break
   sleep 0.1
   if [[ "$attempt" == 50 ]]; then echo "download adiado não foi iniciado" >&2; exit 1; fi
@@ -499,7 +519,7 @@ print(json.dumps({'execution_id':execution['id'],'goal_id':goal_id}))
 PYREVOKE
 revoked_execution_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-repository-import-revoked.json"))["execution_id"])')
 for attempt in $(seq 1 50); do
-  archive_seen=$(curl -fsS "http://127.0.0.1:$mock_port/debug/requests" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(sum(1 for item in data["requests"] if item["kind"]=="archive:3333"))')
+  archive_seen=$(curl -fsS "http://127.0.0.1:$mock_port/debug/requests" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(sum(1 for item in data["requests"] if item["kind"]=="archive-api:3333"))')
   [[ "$archive_seen" == "1" ]] && break
   sleep 0.1
   if [[ "$attempt" == 50 ]]; then echo "download de revogação não foi iniciado" >&2; exit 1; fi
@@ -541,7 +561,7 @@ print(json.dumps({'execution_id':execution['id'],'goal_id':goal_id}))
 PYRENAMED
 renamed_execution_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-repository-import-renamed.json"))["execution_id"])')
 for attempt in $(seq 1 50); do
-  archive_seen=$(curl -fsS "http://127.0.0.1:$mock_port/debug/requests" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(sum(1 for item in data["requests"] if item["kind"]=="archive:3333"))')
+  archive_seen=$(curl -fsS "http://127.0.0.1:$mock_port/debug/requests" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(sum(1 for item in data["requests"] if item["kind"]=="archive-api:3333"))')
   [[ "$archive_seen" == "2" ]] && break
   sleep 0.1
   if [[ "$attempt" == 50 ]]; then echo "download de renomeação não foi iniciado" >&2; exit 1; fi
@@ -580,19 +600,21 @@ def create(suffix,revision):
     status,execution=req('POST','/v1/tool-executions',payload)
     assert status==201,(status,execution)
     return execution['id']
-print(json.dumps({'invalid_id':create('invalid-archive','4'*40),'missing_id':create('missing-archive','5'*40)}))
+print(json.dumps({'invalid_id':create('invalid-archive','4'*40),'missing_id':create('missing-archive','5'*40),'evil_id':create('evil-redirect','6'*40)}))
 PYNEGATIVE
 invalid_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-repository-import-negative.json"))["invalid_id"])')
 missing_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-repository-import-negative.json"))["missing_id"])')
+evil_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-repository-import-negative.json"))["evil_id"])')
 for attempt in $(seq 1 100); do
   invalid_state=$(db_at_workspace "SELECT status || ':' || terminal_reason FROM tool_executions WHERE id='$invalid_id'")
   missing_state=$(db_at_workspace "SELECT status || ':' || terminal_reason FROM tool_executions WHERE id='$missing_id'")
-  [[ "$invalid_state" == "failed:repository_archive_invalid" && "$missing_state" == "failed:repository_archive_unavailable" ]] && break
+  evil_state=$(db_at_workspace "SELECT status || ':' || terminal_reason FROM tool_executions WHERE id='$evil_id'")
+  [[ "$invalid_state" == "failed:repository_archive_invalid" && "$missing_state" == "failed:repository_archive_unavailable" && "$evil_state" == "failed:repository_archive_invalid" ]] && break
   sleep 0.1
-  if [[ "$attempt" == 100 ]]; then echo "falhas negativas não reconciliaram: $invalid_state / $missing_state" >&2; exit 1; fi
+  if [[ "$attempt" == 100 ]]; then echo "falhas negativas não reconciliaram: $invalid_state / $missing_state / $evil_state" >&2; exit 1; fi
 done
-negative_counts=$(db_at_workspace "SELECT (SELECT count(*) FROM project_execution_packages WHERE execution_id IN ('$invalid_id','$missing_id')) || ':' || (SELECT count(*) FROM jobs WHERE kind='project.test_run' AND payload->>'execution_id' IN ('$invalid_id','$missing_id')) || ':' || (SELECT count(*) FROM cost_reservations WHERE operation_key IN ('repo-import-invalid-archive','repo-import-missing-archive') AND state='released')")
-[[ "$negative_counts" == "0:0:2" ]]
+negative_counts=$(db_at_workspace "SELECT (SELECT count(*) FROM project_execution_packages WHERE execution_id IN ('$invalid_id','$missing_id','$evil_id')) || ':' || (SELECT count(*) FROM jobs WHERE kind='project.test_run' AND payload->>'execution_id' IN ('$invalid_id','$missing_id','$evil_id')) || ':' || (SELECT count(*) FROM cost_reservations WHERE operation_key IN ('repo-import-invalid-archive','repo-import-missing-archive','repo-import-evil-redirect') AND state='released')")
+[[ "$negative_counts" == "0:0:3" ]]
 
 # Uma preparação cujo trabalho morre sem resposta é reconciliada como falha antes do efeito, sem custo.
 python3 - <<'PYDEADPREP' >/tmp/fio-repository-import-dead-prepare.json
@@ -632,14 +654,16 @@ dead_counts=$(db_at_workspace "SELECT (SELECT count(*) FROM project_execution_pa
 usage_final=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE goal_id='$goal_id'")
 preparation_audit=$(db_at_workspace "SELECT COALESCE(sum((decision='allowed')::int),0) || ':' || COALESCE(sum((decision='denied')::int),0) FROM tool_policy_audit WHERE phase='preparation'")
 reservation_states=$(db_at_workspace "SELECT COALESCE(sum((state='released')::int),0) || ':' || COALESCE(sum((state='settled')::int),0) FROM cost_reservations WHERE operation_kind='microvm'")
-[[ "$preparation_audit" == "2:5" ]]
-[[ "$reservation_states" == "7:1" ]]
+[[ "$preparation_audit" == "2:6" ]]
+[[ "$reservation_states" == "8:1" ]]
 mock_debug=$(curl -fsS "http://127.0.0.1:$mock_port/debug/requests")
-token_requests=$(printf '%s' "$mock_debug" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(str(sum(1 for item in data["requests"] if item["kind"]=="token" and item["auth_valid"]))+":"+str(sum(1 for item in data["requests"] if item["kind"].startswith("archive:") and item["auth_valid"])))')
+token_requests=$(printf '%s' "$mock_debug" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(str(sum(1 for item in data["requests"] if item["kind"]=="token" and item["auth_valid"]))+":"+str(sum(1 for item in data["requests"] if item["kind"].startswith("archive-api:") and item["auth_valid"]))+":"+str(sum(1 for item in data["requests"] if item["kind"].startswith("archive-download:") and item["auth_valid"])))')
+evil_downloads=$(printf '%s' "$mock_debug" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(sum(1 for item in data["requests"] if item["kind"].startswith("archive-download:6666")))')
 token_scopes=$(printf '%s' "$mock_debug" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(str(len(data["token_permissions"]))+":"+str(sum(1 for item in data["token_permissions"] if item=={"contents":"read"})))')
 [[ "$usage_final" == "1:1" ]]
-[[ "$token_requests" == "7:7" ]]
-[[ "$token_scopes" == "7:7" ]]
+[[ "$token_requests" == "8:8:6" ]]
+[[ "$evil_downloads" == "0" ]]
+[[ "$token_scopes" == "8:8" ]]
 
 # Outro espaço não lê a intenção, a fonte nem a execução pelo identificador.
 login test-github-user-other
@@ -651,4 +675,4 @@ other_status=$(curl -sS -o /tmp/fio-repo-import-body -w '%{http_code}' -H "Cooki
 cross_sources=$(PGPASSWORD=fio_app "$psql_bin" -h 127.0.0.1 -U fio_app -d fio_project_repository_import_test -Atc "SELECT set_config('app.workspace_id', '$other_workspace', false); SELECT count(*) FROM project_execution_package_sources WHERE execution_id='$execution_id'" | tail -1)
 [[ "$cross_sources" == "0" ]]
 
-echo "importação de repositório validada: revisão GitHub exata baixada somente no servidor com credencial fora da microVM, tar normalizado deterministicamente, execução KVM real, digest estável, cancelamento em preparação, revogação/mudança de alvo antes do efeito, recuperação de preparação morta, symlink/revisão ausente sem custo e repetição sem duplicar efeito"
+echo "importação de repositório validada: revisão GitHub exata baixada somente no servidor com credencial fora da microVM, tar normalizado deterministicamente, execução KVM real, digest estável, cancelamento em preparação, revogação/mudança de alvo antes do efeito, recuperação de preparação morta, symlink/revisão ausente/redirecionamento fora do host autorizado sem custo e repetição sem duplicar efeito"

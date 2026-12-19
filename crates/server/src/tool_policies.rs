@@ -2414,6 +2414,59 @@ fn normalize_repository_archive(archive_gzip: &[u8]) -> Result<Vec<u8>, &'static
     Ok(output)
 }
 
+fn repository_archive_http_error(status: reqwest::StatusCode) -> Option<RepositoryPrepareError> {
+    if status == reqwest::StatusCode::UNAUTHORIZED
+        || status == reqwest::StatusCode::FORBIDDEN
+        || status == reqwest::StatusCode::NOT_FOUND
+        || status == reqwest::StatusCode::GONE
+    {
+        return Some(RepositoryPrepareError::Terminal(
+            "repository_archive_unavailable",
+        ));
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        return Some(RepositoryPrepareError::Retryable(
+            "repository_archive_unavailable",
+        ));
+    }
+    if !status.is_success() {
+        return Some(RepositoryPrepareError::Terminal(
+            "repository_archive_unavailable",
+        ));
+    }
+    None
+}
+
+fn validated_repository_archive_redirect(
+    config: &crate::integrations::GithubIntegrationConfig,
+    location: &str,
+) -> Result<reqwest::Url, RepositoryPrepareError> {
+    let url = reqwest::Url::parse(location)
+        .map_err(|_| RepositoryPrepareError::Terminal("repository_archive_invalid"))?;
+    let Some(host) = url.host_str() else {
+        return Err(RepositoryPrepareError::Terminal(
+            "repository_archive_invalid",
+        ));
+    };
+    let loopback = host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost");
+    let scheme_valid = if config.test_mode {
+        url.scheme() == "https" || (url.scheme() == "http" && loopback)
+    } else {
+        url.scheme() == "https"
+    };
+    let host_valid = if config.test_mode {
+        loopback
+    } else {
+        host.eq_ignore_ascii_case("codeload.github.com")
+    };
+    if !scheme_valid || !host_valid || !url.username().is_empty() || url.password().is_some() {
+        return Err(RepositoryPrepareError::Terminal(
+            "repository_archive_invalid",
+        ));
+    }
+    Ok(url)
+}
+
 async fn download_repository_archive(
     config: &crate::integrations::GithubIntegrationConfig,
     start: &ProjectPackagePrepareStart,
@@ -2442,10 +2495,11 @@ async fn download_repository_archive(
         }
     };
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|_| RepositoryPrepareError::Retryable("repository_archive_unavailable"))?;
-    let response = client
+    let api_response = client
         .get(format!(
             "{}/repos/{}/tarball/{}",
             config.api_base, start.repository_full_name, start.revision
@@ -2457,26 +2511,40 @@ async fn download_repository_archive(
         .send()
         .await
         .map_err(|_| RepositoryPrepareError::Retryable("repository_archive_unavailable"))?;
-    let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED
-        || status == reqwest::StatusCode::FORBIDDEN
-        || status == reqwest::StatusCode::NOT_FOUND
-        || status == reqwest::StatusCode::GONE
-    {
-        return Err(RepositoryPrepareError::Terminal(
-            "repository_archive_unavailable",
-        ));
-    }
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-        return Err(RepositoryPrepareError::Retryable(
-            "repository_archive_unavailable",
-        ));
-    }
-    if !status.is_success() {
-        return Err(RepositoryPrepareError::Terminal(
-            "repository_archive_unavailable",
-        ));
-    }
+    let api_status = api_response.status();
+    let response = if matches!(
+        api_status,
+        reqwest::StatusCode::FOUND
+            | reqwest::StatusCode::SEE_OTHER
+            | reqwest::StatusCode::TEMPORARY_REDIRECT
+            | reqwest::StatusCode::PERMANENT_REDIRECT
+    ) {
+        let location = api_response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or(RepositoryPrepareError::Terminal(
+                "repository_archive_invalid",
+            ))?;
+        let download_url = validated_repository_archive_redirect(config, location)?;
+        let download_response = client
+            .get(download_url)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header(reqwest::header::USER_AGENT, "fio-repository-import")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|_| RepositoryPrepareError::Retryable("repository_archive_unavailable"))?;
+        if let Some(error) = repository_archive_http_error(download_response.status()) {
+            return Err(error);
+        }
+        download_response
+    } else {
+        if let Some(error) = repository_archive_http_error(api_status) {
+            return Err(error);
+        }
+        api_response
+    };
     if response
         .content_length()
         .is_some_and(|length| length > REPOSITORY_ARCHIVE_MAX_BYTES as u64)

@@ -253,7 +253,11 @@ impl FirecrackerOrchestrator {
         self.preflight()?;
         spec.validate()?;
 
-        let id = Uuid::new_v4();
+        let id = if spec.operation_id.is_nil() {
+            Uuid::new_v4()
+        } else {
+            spec.operation_id
+        };
         let exec_name = self
             .config
             .binary_path
@@ -420,6 +424,50 @@ impl FirecrackerOrchestrator {
             child,
             last_activity,
         })
+    }
+
+    /// Remove uma instância específica depois que a operação foi considerada terminal/incerta.
+    /// O encerramento só é feito após validar que o pid pertence ao Firecracker com o mesmo ID.
+    pub async fn cleanup_instance(&self, id: Uuid) -> Result<bool> {
+        let exec_name = self
+            .config
+            .binary_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("firecracker")
+            .to_string();
+        let instancedir = self
+            .config
+            .jailer_base_dir
+            .join(&exec_name)
+            .join(id.to_string());
+        if tokio::fs::metadata(&instancedir).await.is_err() {
+            return Ok(false);
+        }
+        let jail_root = instancedir.join("root");
+        let pid_file = jail_root.join("firecracker.pid");
+        if let Ok(pid_text) = tokio::fs::read_to_string(&pid_file).await {
+            if let Ok(pid) = pid_text.trim().parse::<i32>() {
+                if process_is_firecracker_for(pid, &id.to_string(), &self.config.cgroup_parent) {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    for _ in 0..20 {
+                        if !process_exists(pid) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                }
+                if process_exists(pid) {
+                    return Ok(false);
+                }
+            }
+        }
+        let cgroup_path = PathBuf::from("/sys/fs/cgroup")
+            .join(&self.config.cgroup_parent)
+            .join(id.to_string());
+        remove_cgroup_dir(&cgroup_path).await;
+        tokio::fs::remove_dir_all(&instancedir).await?;
+        Ok(true)
     }
 
     /// Remove artefatos e processos Firecracker remanescentes do diretório controlado.

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 psql_bin="$(command -v psql || true)"
 [[ -n "$psql_bin" ]] || { echo "psql não encontrado" >&2; exit 1; }
 ./scripts/dev_postgres.sh >/dev/null
-cargo build -q -p fio-server
+cargo build -q -p fio-server -p fio-orchestrator
 sudo -n -u postgres "$psql_bin" -d postgres -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<'SQL' || true
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity
 WHERE datname = 'fio_policy_test' AND pid <> pg_backend_pid();
@@ -70,7 +70,7 @@ COMMIT;
 SQL
 
 POLICY_BASE="$base" POLICY_SESSION="$owner_session" POLICY_CSRF="$owner_csrf" POLICY_PROJECT_A="$project_a" POLICY_PROJECT_B="$project_b" POLICY_WORKSPACE="$workspace" python3 - <<'PY'
-import http.client, json, os, subprocess, time
+import base64, http.client, io, json, os, subprocess, tarfile, time
 
 hostport=os.environ['POLICY_BASE'].removeprefix('http://')
 session=os.environ['POLICY_SESSION']; csrf=os.environ['POLICY_CSRF']
@@ -94,9 +94,27 @@ def req(method,path,payload=None,auth=True,csrf_token=True):
 def expect(actual,wanted,label):
     if actual != wanted: raise SystemExit(f'{label}: esperado {wanted}, observado {actual}')
 
+def synthetic_node_package():
+    stream=io.BytesIO()
+    with tarfile.open(fileobj=stream,mode='w',format=tarfile.USTAR_FORMAT) as tar:
+        content=b"console.log('teste sintetico de politica');\\n"
+        info=tarfile.TarInfo('test.js')
+        info.size=len(content)
+        info.mode=0o644
+        tar.addfile(info,io.BytesIO(content))
+    return base64.b64encode(stream.getvalue()).decode()
+PROJECT_PACKAGE={
+    'format':'node22_script',
+    'entry_name':'test.js',
+    'command_args':['policy-test'],
+    'content_base64':synthetic_node_package(),
+}
+
 def execute(key,idem,project=project_a,goal=None,client=None,reservation='',delay=0,arguments=None,reason='teste de política token=segredo-sintetico'):
     payload={'idempotency_key':idem,'tool_key':key,'project_id':project,'goal_id':goal,'client_key':client,
              'reservation_key':reservation,'reason':reason,'delay_seconds':delay,'arguments':arguments or {}}
+    if key=='project.test_run':
+        payload['package']=PROJECT_PACKAGE
     return req('POST','/v1/tool-executions',payload)
 
 def audit(execution_id):
@@ -170,15 +188,17 @@ denied_execution_ids.append(no_balance['id'])
 rows=audit(no_balance['id'])
 assert rows[0]['deny_reason'] in ('cost_reservation_not_found','missing_cost_reservation'),rows
 
-# Concessão delimitada autoriza teste; execução fica aguardando adaptador real, sem fingir efeito.
+# Concessão delimitada autoriza teste; o trabalho fica em fila durável para o orquestrador Firecracker separado.
 grant_payload={'capability':'test','project_id':project_a,'goal_id':goal_id,'max_cost_amount':1,'currency':'USD','uses_allowed':1,'valid_until_unix':4102444800}
 status,grant=req('POST','/v1/tool-grants',grant_payload); expect(status,201,'concessão de teste')
 status,test_execution=execute('project.test_run','authorized-test',goal=goal_id,reservation='policy-test-run')
 expect(status,201,'teste autorizado')
-test_execution=wait_execution(test_execution['id'],'waiting_executor')
+status,test_execution=req('GET',f"/v1/tool-executions/{test_execution['id']}",csrf_token=False)
+expect(status,200,'consultar execução autorizada')
+expect(test_execution['status'],'queued','execução de projeto aguardando orquestrador')
 rows=audit(test_execution['id'])
-assert [row['decision'] for row in rows]==['allowed','allowed'],rows
-assert rows[1]['result']=='política válida; adaptador de efeito ainda não implementado'
+assert [row['decision'] for row in rows]==['allowed'],rows
+assert rows[0]['phase']=='admission',rows
 
 # A mesma reserva não pode alimentar duas execuções independentes.
 status,duplicate_cost=execute('project.test_run','duplicate-cost-allocation',goal=goal_id,reservation='policy-test-run')
@@ -236,11 +256,27 @@ expect(status,201,'execução enfileirada antes da revogação')
 execution_id=revoked_execution['id']
 status,revoked=req('POST',f"/v1/tool-grants/{grant2['id']}/revoke",{'reason':'dono revogou durante a fila'}); expect(status,200,'revogar concessão')
 expect(revoked['revoked'],True,'marcação de revogação')
-final=wait_execution(execution_id,'cancelled',timeout=18)
-assert final['terminal_reason']=='grant_missing_or_exhausted',final
+time.sleep(6.4)
+worker_env=dict(os.environ)
+worker_env['DATABASE_URL']='postgres://fio_app:fio_app@127.0.0.1:5432/fio_policy_test'
+worker_env['FIO_CONTROL_SECRET']='segredo-de-controle-sintetico-com-32bytes'
+worker_env['RUST_LOG']='warn'
+for _ in range(6):
+    worker=subprocess.run(['sudo','-n','env',*(f'{key}={value}' for key,value in worker_env.items() if key in ('DATABASE_URL','FIO_CONTROL_SECRET','RUST_LOG')),'target/debug/fio-orchestrator','--once'],capture_output=True,text=True,timeout=30)
+    if worker.returncode!=0:
+        raise SystemExit(f'orquestrador falhou: {worker.stdout}\\n{worker.stderr}')
+    try:
+        outcome=json.loads(worker.stdout)
+    except json.JSONDecodeError:
+        raise SystemExit(f'saída inválida do orquestrador: {worker.stdout}\\n{worker.stderr}')
+    status,current=req('GET',f'/v1/tool-executions/{execution_id}',csrf_token=False)
+    if current['status'] in ('failed','cancelled','uncertain','completed'):
+        break
+final=wait_execution(execution_id,'failed',timeout=8)
+assert 'concessão' in final['terminal_reason'],final
 rows=audit(execution_id)
 assert [row['decision'] for row in rows]==['allowed','denied'],rows
-assert rows[1]['phase']=='execution' and 'nenhum efeito' in rows[1]['result'],rows
+assert rows[1]['phase']=='execution' and 'nenhum código executado' in rows[1]['result'],rows
 denied_execution_ids.append(execution_id)
 
 # Repetição idempotente devolve a mesma execução; payload divergente na mesma chave é recusado.
@@ -279,4 +315,4 @@ other_execution=$(curl -sS -o /tmp/fio-policy-body -w '%{http_code}' \
   "$base/v1/tool-executions/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 [[ "$other_execution" == "404" ]]
 
-echo 'políticas validadas: registro tipado, leitura padrão, concessões delimitadas, custo, escopo, comando externo sem autoridade, merge/publicação bloqueados, revogação na fila, auditoria saneada e zero jobs em decisões negadas'
+echo 'políticas validadas: registro tipado, leitura padrão, concessões delimitadas, custo, escopo, comando externo sem autoridade, merge/publicação bloqueados, fila separada para orquestrador Firecracker, revogação antes do efeito, auditoria saneada e zero jobs em decisões negadas'

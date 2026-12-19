@@ -224,6 +224,9 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/tool-executions/{execution_id}": {
                 "get": { "summary": "Consulta estado e resultado da execução autorizada", "responses": { "200": { "description": "Execução" }, "404": { "description": "Execução ausente" } } }
             },
+            "/v1/tool-executions/{execution_id}/cancel": {
+                "post": { "summary": "Cancela execução ainda pendente antes da microVM e libera a reserva", "responses": { "200": { "description": "Cancelada ou já cancelada" }, "409": { "description": "Já reivindicada ou terminal" } } }
+            },
             "/v1/tool-policy-audit": {
                 "get": { "summary": "Lista decisões de política sem segredos, com revisão, motivo e resultado", "responses": { "200": { "description": "Auditoria" } } }
             },
@@ -523,6 +526,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/tool-executions/{execution_id}",
             get(tool_policies::get_execution),
+        )
+        .route(
+            "/v1/tool-executions/{execution_id}/cancel",
+            post(tool_policies::cancel_execution),
         )
         .route(
             "/v1/tool-policy-audit",

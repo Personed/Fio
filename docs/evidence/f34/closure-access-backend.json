@@ -14,6 +14,8 @@
     "project_withdrawal_allowed_without_data_removal": true,
     "project_inclusion_error_after_closure": "project_plan_capacity",
     "paid_execution_error_after_closure": "plan_not_entitled",
+    "new_send_error_after_closure": "plan_not_entitled",
+    "new_send_effect_counts_after_closure": "0|0|0",
     "installation_project_goal_reservation_counts": "1|1|plan_limited|1|0"
   },
   "immutability": {
@@ -22,10 +24,9 @@
     "periods_are_not_rewritten": "asserted_by_closure_commercial_counts_equal_before_after"
   },
   "scope_limits": [
-    "retirada dedicada de acesso a prévias ainda não implementada",
-    "retenção automatizada por classe de dado ainda não implementada",
-    "reativação com novo consentimento ainda não implementada",
-    "relógio de teste ainda não é um serviço dedicado; datas limite são exercitadas por eventos/períodos sintéticos em PostgreSQL real"
+    "pedido de exclusão completa de dados permanece fora do piloto e pertence a F38",
+    "provedor de pagamento real e homologação externa permanecem pendentes",
+    "portal público completo de prévias, convite por desafio e aceite/reabertura pertencem a F57/F58"
   ],
   "workspace_isolation": {
     "predicate_same_workspace": "t",

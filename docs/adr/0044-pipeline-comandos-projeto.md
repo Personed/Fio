@@ -33,7 +33,7 @@ A execução operacional de projeto aceitava somente um comando por microVM. Flu
 
 ## Limite desta fatia
 
-A pipeline é somente sequencial e para na primeira falha/timeout. Não há comandos paralelos, condicionais, retomada de passo intermediário, cache de etapas, manifesto de dependências do projeto, importação real de repositório ou separação física do executor. O orçamento de CPU agregado usa consumo de filhos encerrados reportado pelo sistema e continua complementado pelo cgroup da microVM; não é um contador contábil perfeito de todos os descendentes maliciosos. Artefatos continuam limitados aos formatos/visibilidades do ADR 0042.
+A pipeline é somente sequencial e para na primeira falha/timeout. Não há comandos paralelos, condicionais, retomada de passo intermediário, cache de etapas, manifesto de dependências arbitrárias do projeto ou separação física do executor; a importação autorizada inicial de repositório foi complementada pelo ADR 0047. O orçamento de CPU agregado usa consumo de filhos encerrados reportado pelo sistema e continua complementado pelo cgroup da microVM; não é um contador contábil perfeito de todos os descendentes maliciosos. Artefatos continuam limitados aos formatos/visibilidades do ADR 0042.
 
 ## Reversão
 

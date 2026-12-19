@@ -870,6 +870,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )),
     );
 
+    let project_prepare_scheduler_config = fio_adapters::scheduler::SchedulerConfig {
+        worker_id: format!("project-prepare-{address}"),
+        batch_size: 1,
+        lease_seconds: 30,
+        poll_interval: Duration::from_millis(200),
+        kinds: vec!["project_package_prepare".into()],
+    };
+    let _project_package_prepare_worker = fio_adapters::scheduler::spawn_job_worker(
+        app_state.db.pool().clone(),
+        project_prepare_scheduler_config,
+        std::sync::Arc::new(tool_policies::ProjectPackagePrepareJobHandler::new(
+            app_state.clone(),
+        )),
+    );
+    let project_prepare_reconcile_state = app_state.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = tool_policies::reconcile_dead_project_package_prepares(
+                &project_prepare_reconcile_state,
+            )
+            .await
+            {
+                tracing::warn!(%error, "falha ao reconciliar preparações mortas de pacote");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+
     tracing::info!(%address, "servidor Fio ouvindo");
     axum::serve(listener, app(app_state)).await?;
     Ok(())

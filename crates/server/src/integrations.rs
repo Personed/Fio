@@ -73,7 +73,7 @@ impl GithubIntegrationConfig {
 }
 
 #[derive(Debug)]
-enum ProviderError {
+pub(crate) enum ProviderError {
     Unavailable,
     Revoked,
     InvalidResponse,
@@ -98,14 +98,7 @@ struct RepositoryGrant {
     metadata: serde_json::Value,
 }
 
-async fn fetch_installation_grant(
-    config: &GithubIntegrationConfig,
-    installation_external_id: &str,
-) -> Result<InstallationGrant, ProviderError> {
-    if config.test_mode {
-        return test_installation_grant(installation_external_id);
-    }
-
+fn github_app_jwt(config: &GithubIntegrationConfig) -> Result<String, ProviderError> {
     let (Some(app_id), Some(private_key)) = (&config.app_id, &config.app_private_key) else {
         return Err(ProviderError::Unavailable);
     };
@@ -117,13 +110,28 @@ async fn fetch_installation_grant(
     });
     let key = jsonwebtoken::EncodingKey::from_rsa_pem(private_key.as_bytes())
         .map_err(|_| ProviderError::Unavailable)?;
-    let jwt = jsonwebtoken::encode(
+    jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
         &claims,
         &key,
     )
-    .map_err(|_| ProviderError::Unavailable)?;
-    let client = reqwest::Client::new();
+    .map_err(|_| ProviderError::Unavailable)
+}
+
+async fn create_installation_access_token_with_permissions(
+    config: &GithubIntegrationConfig,
+    installation_external_id: &str,
+    permissions: serde_json::Value,
+) -> Result<String, ProviderError> {
+    let bearer = if config.test_mode {
+        "fio-github-test-mode-app".to_string()
+    } else {
+        github_app_jwt(config)?
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| ProviderError::Unavailable)?;
     let token = client
         .post(format!(
             "{}/app/installations/{installation_external_id}/access_tokens",
@@ -132,8 +140,8 @@ async fn fetch_installation_grant(
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .header(reqwest::header::USER_AGENT, "fio-installation")
         .header("X-GitHub-Api-Version", "2022-11-28")
-        .bearer_auth(&jwt)
-        .json(&serde_json::json!({"permissions": requested_permissions()}))
+        .bearer_auth(bearer)
+        .json(&serde_json::json!({"permissions": permissions}))
         .send()
         .await
         .map_err(|_| ProviderError::Unavailable)?;
@@ -148,6 +156,45 @@ async fn fetch_installation_grant(
         .json::<InstallationTokenResponse>()
         .await
         .map_err(|_| ProviderError::InvalidResponse)?;
+    Ok(token.token)
+}
+
+pub(crate) async fn create_installation_access_token(
+    config: &GithubIntegrationConfig,
+    installation_external_id: &str,
+) -> Result<String, ProviderError> {
+    create_installation_access_token_with_permissions(
+        config,
+        installation_external_id,
+        requested_permissions(),
+    )
+    .await
+}
+
+pub(crate) async fn create_repository_archive_access_token(
+    config: &GithubIntegrationConfig,
+    installation_external_id: &str,
+) -> Result<String, ProviderError> {
+    create_installation_access_token_with_permissions(
+        config,
+        installation_external_id,
+        serde_json::json!({"contents": "read"}),
+    )
+    .await
+}
+
+async fn fetch_installation_grant(
+    config: &GithubIntegrationConfig,
+    installation_external_id: &str,
+) -> Result<InstallationGrant, ProviderError> {
+    if config.test_mode {
+        return test_installation_grant(installation_external_id);
+    }
+
+    let jwt = github_app_jwt(config)?;
+    let client = reqwest::Client::new();
+    let installation_token =
+        create_installation_access_token(config, installation_external_id).await?;
 
     let installation = client
         .get(format!(
@@ -183,7 +230,7 @@ async fn fetch_installation_grant(
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .header(reqwest::header::USER_AGENT, "fio-installation")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .bearer_auth(&token.token)
+            .bearer_auth(&installation_token)
             .send()
             .await
             .map_err(|_| ProviderError::Unavailable)?;

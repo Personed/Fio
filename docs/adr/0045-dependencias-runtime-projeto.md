@@ -35,7 +35,7 @@ A rootfs de projeto já fixava Node, Playwright, Chromium headless, ffmpeg, font
 
 ## Limite desta fatia
 
-Não há gerenciador de dependências do projeto, `package-lock`, cache offline, pacotes npm arbitrários, dependências transitivas, links de binários ou scripts de ciclo de vida. O manifesto cobre somente o runtime pré-instalado na rootfs e bibliotecas de sistema continuam no manifesto Ubuntu do ADR 0043. Importação real de repositório e separação física/capacidade medida do executor continuam pendentes.
+Não há gerenciador de dependências do projeto, `package-lock`, cache offline, pacotes npm arbitrários, dependências transitivas, links de binários ou scripts de ciclo de vida. O manifesto cobre somente o runtime pré-instalado na rootfs e bibliotecas de sistema continuam no manifesto Ubuntu do ADR 0043. A importação autorizada inicial de repositório foi complementada pelo ADR 0047. Separação física/capacidade medida do executor continua pendente.
 
 ## Reversão
 

@@ -29,7 +29,7 @@ A rootfs de projeto já fixava Node, Playwright, Chrome Headless Shell, FFmpeg e
 
 ## Limite desta fatia
 
-A imagem ext4 ainda não precisa ser bit a bit reproduzível entre builds porque metadados do filesystem podem variar; a reprodutibilidade exigida aqui é de versões, bytes de entrada e procedência. Dependências declaradas pelo projeto do cliente, importação real de repositório e pipelines com vários comandos continuam pendentes. O snapshot fixo precisa de revisão operacional para receber correções de segurança. O builder precisa de `apt`/`dpkg-deb` e do keyring oficial do Ubuntu; sem esse keyring a construção falha fechada em vez de usar uma fonte não autenticada.
+A imagem ext4 ainda não precisa ser bit a bit reproduzível entre builds porque metadados do filesystem podem variar; a reprodutibilidade exigida aqui é de versões, bytes de entrada e procedência. Dependências arbitrárias declaradas pelo projeto do cliente continuam pendentes; pipelines, dependências fixadas do runtime e importação autorizada inicial de repositório foram complementados pelos ADRs 0044, 0045 e 0047. O snapshot fixo precisa de revisão operacional para receber correções de segurança. O builder precisa de `apt`/`dpkg-deb` e do keyring oficial do Ubuntu; sem esse keyring a construção falha fechada em vez de usar uma fonte não autenticada.
 
 ## Reversão
 

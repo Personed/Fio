@@ -29,7 +29,7 @@ A prova deve comparar os dois builds independentes byte a byte, executar a sonda
 
 ## Limite desta fatia
 
-A reprodutibilidade é bit a bit para o mesmo conjunto fixado de entradas e a mesma versão operacional das ferramentas de build registradas na evidência; uma mudança de `mksquashfs`, zstd, kernel ou conteúdo pode produzir digest diferente legítimo. A rootfs mínima das sondas e a rootfs do agente continuam ext4 e fora desta fatia. Dependências arbitrárias do projeto, importação real de repositório e separação física do executor continuam pendentes.
+A reprodutibilidade é bit a bit para o mesmo conjunto fixado de entradas e a mesma versão operacional das ferramentas de build registradas na evidência; uma mudança de `mksquashfs`, zstd, kernel ou conteúdo pode produzir digest diferente legítimo. A rootfs mínima das sondas e a rootfs do agente continuam ext4 e fora desta fatia. Dependências arbitrárias do projeto e separação física do executor continuam pendentes; a importação autorizada inicial de repositório foi complementada pelo ADR 0047.
 
 ## Reversão
 

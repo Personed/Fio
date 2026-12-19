@@ -3,9 +3,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
+use flate2::read::GzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
+use std::io::Read;
 use std::sync::OnceLock;
 
 use uuid::Uuid;
@@ -65,13 +67,20 @@ pub struct ProjectExecutionDependencyRequest {
 }
 
 #[derive(Deserialize)]
+pub struct ProjectExecutionPackageSourceRequest {
+    kind: String,
+    revision: String,
+}
+
+#[derive(Deserialize)]
 pub struct ProjectExecutionPackageRequest {
     format: String,
     entry_name: String,
     command_args: Option<Vec<String>>,
     commands: Option<Vec<ProjectExecutionCommandRequest>>,
     dependencies: Option<Vec<ProjectExecutionDependencyRequest>>,
-    content_base64: String,
+    content_base64: Option<String>,
+    source: Option<ProjectExecutionPackageSourceRequest>,
 }
 
 #[derive(Clone)]
@@ -106,6 +115,13 @@ struct ValidatedProjectPackage {
     dependencies_explicit: bool,
     bytes: Vec<u8>,
     digest: String,
+    repository_revision: Option<String>,
+}
+
+impl ValidatedProjectPackage {
+    fn uses_repository_source(&self) -> bool {
+        self.repository_revision.is_some()
+    }
 }
 
 #[derive(Deserialize)]
@@ -1078,22 +1094,69 @@ fn validate_project_package(
         }
     }
     let first_command = commands[0].clone();
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&package.content_base64)
-    else {
+    let has_inline_content = package.content_base64.is_some();
+    let has_repository_source = package.source.is_some();
+    if has_inline_content == has_repository_source {
         return Err(error(
             StatusCode::BAD_REQUEST,
-            "invalid_execution_package_base64",
-            "pacote não é base64 válido",
-        ));
-    };
-    if bytes.is_empty() || bytes.len() > 1024 * 1024 {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "invalid_execution_package_size",
-            "pacote deve ter entre 1 byte e 1 MiB",
+            "invalid_execution_package_source",
+            "pacote exige exatamente uma fonte: conteúdo embutido ou arquivo de repositório GitHub",
         ));
     }
-    let digest = hex::encode(Sha256::digest(&bytes));
+    let mut bytes = Vec::new();
+    let mut digest = String::new();
+    let mut repository_revision = None;
+    if let Some(content_base64) = &package.content_base64 {
+        let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(content_base64) else {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_package_base64",
+                "pacote não é base64 válido",
+            ));
+        };
+        if decoded.is_empty() || decoded.len() > 1024 * 1024 {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_package_size",
+                "pacote deve ter entre 1 byte e 1 MiB",
+            ));
+        }
+        digest = hex::encode(Sha256::digest(&decoded));
+        bytes = decoded;
+    } else {
+        let source = package
+            .source
+            .as_ref()
+            .expect("fonte de repositório validada como presente");
+        let kind = source.kind.trim();
+        if kind != "github_repository_archive" {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_package_source",
+                "fonte de pacote deve ser github_repository_archive",
+            ));
+        }
+        let revision = source.revision.trim();
+        if revision.len() != 40
+            || !revision
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_repository_revision",
+                "a importação exige revisão Git completa em hexadecimal minúsculo",
+            ));
+        }
+        if format == "executable" {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "invalid_execution_package_source",
+                "fonte de repositório exige formato tar_static ou node22_script nesta fatia",
+            ));
+        }
+        repository_revision = Some(revision.to_string());
+    }
     Ok(Some(ValidatedProjectPackage {
         format,
         entry_name: first_command.entry_name,
@@ -1104,6 +1167,7 @@ fn validate_project_package(
         dependencies_explicit: package.dependencies.is_some(),
         bytes,
         digest,
+        repository_revision,
     }))
 }
 
@@ -1234,6 +1298,12 @@ fn request_hash_inner(
                 "command_args": package.command_args,
                 "digest": package.digest,
             });
+            if let Some(revision) = &package.repository_revision {
+                value["source"] = serde_json::json!({
+                    "kind": "github_repository_archive",
+                    "revision": revision,
+                });
+            }
             if include_commands {
                 value["commands"] = serde_json::json!(package
                     .commands
@@ -1302,6 +1372,87 @@ fn compatible_request_hashes(
         false,
     ));
     hashes
+}
+
+fn project_commands_json(commands: &[ValidatedProjectCommand]) -> serde_json::Value {
+    serde_json::json!(
+        commands
+            .iter()
+            .map(|command| serde_json::json!({
+                "entry_name": command.entry_name,
+                "command_args": command.command_args,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn project_dependencies_json(dependencies: &[ValidatedProjectDependency]) -> serde_json::Value {
+    serde_json::json!(
+        dependencies
+            .iter()
+            .map(|dependency| serde_json::json!({
+                "name": dependency.name,
+                "version": dependency.version,
+                "source": dependency.source,
+                "origin": dependency.origin,
+                "sha256": dependency.sha256,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn valid_installation_external_id(external_id: &str) -> bool {
+    !external_id.is_empty()
+        && external_id.len() <= 128
+        && external_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+async fn resolve_project_repository_source(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+    project_id: Option<Uuid>,
+) -> Result<(String, String), Response> {
+    let Some(project_id) = project_id else {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_execution_repository_source",
+            "fonte de repositório exige projeto explícito na execução",
+        ));
+    };
+    let row = sqlx::query(
+        "SELECT project.name AS repository_full_name, installation.external_id AS installation_external_id
+         FROM projects project
+         JOIN installations installation
+           ON installation.workspace_id = project.workspace_id
+          AND installation.id = project.installation_id
+         WHERE project.workspace_id = $1 AND project.id = $2",
+    )
+    .bind(workspace_id)
+    .bind(project_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let Some(row) = row else {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_execution_repository_source",
+            "projeto da execução não está vinculado a um repositório do espaço",
+        ));
+    };
+    let repository_full_name = row.get::<String, _>("repository_full_name");
+    let installation_external_id = row.get::<String, _>("installation_external_id");
+    if !valid_installation_external_id(&installation_external_id)
+        || !valid_repository_full_name(&repository_full_name)
+    {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_execution_repository_source",
+            "instalação ou repositório vinculado está fora do formato autorizado",
+        ));
+    }
+    Ok((installation_external_id, repository_full_name))
 }
 
 pub async fn execute_tool(
@@ -1452,52 +1603,68 @@ pub async fn execute_tool(
     let execution_id: Uuid = execution.get("id");
     context.execution_id = Some(execution_id);
     if let Some(package) = &project_package {
-        let inserted_package = sqlx::query(
-            "INSERT INTO project_execution_packages (
-               workspace_id, execution_id, package_format, entry_name, command_args,
-               commands, dependencies, package, package_digest, source_manifest
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-        )
-        .bind(auth.workspace_id)
-        .bind(execution_id)
-        .bind(&package.format)
-        .bind(&package.entry_name)
-        .bind(serde_json::json!(package.command_args))
-        .bind(serde_json::json!(
-            package
-                .commands
-                .iter()
-                .map(|command| serde_json::json!({
-                    "entry_name": command.entry_name,
-                    "command_args": command.command_args,
-                }))
-                .collect::<Vec<_>>()
-        ))
-        .bind(serde_json::json!(
-            package
-                .dependencies
-                .iter()
-                .map(|dependency| serde_json::json!({
-                    "name": dependency.name,
-                    "version": dependency.version,
-                    "source": dependency.source,
-                    "origin": dependency.origin,
-                    "sha256": dependency.sha256,
-                }))
-                .collect::<Vec<_>>()
-        ))
-        .bind(&package.bytes)
-        .bind(&package.digest)
-        .bind(project_source_manifest(
-            &package.format,
-            &package.digest,
-            &package.commands,
-            &package.dependencies,
-        ))
-        .execute(&mut *tx)
-        .await;
-        if inserted_package.is_err() {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        if package.uses_repository_source() {
+            let repository_resolution =
+                resolve_project_repository_source(&mut tx, auth.workspace_id, context.project_id)
+                    .await;
+            let (installation_external_id, repository_full_name) = match repository_resolution {
+                Ok(resolution) => resolution,
+                Err(response) => return response,
+            };
+            let inserted_source = sqlx::query(
+                "INSERT INTO project_execution_package_sources (
+                   workspace_id, execution_id, package_format, entry_name, command_args,
+                   commands, dependencies, source_kind, installation_external_id,
+                   repository_full_name, revision
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,'github_repository_archive',$8,$9,$10)",
+            )
+            .bind(auth.workspace_id)
+            .bind(execution_id)
+            .bind(&package.format)
+            .bind(&package.entry_name)
+            .bind(serde_json::json!(package.command_args))
+            .bind(project_commands_json(&package.commands))
+            .bind(project_dependencies_json(&package.dependencies))
+            .bind(installation_external_id)
+            .bind(repository_full_name)
+            .bind(
+                package
+                    .repository_revision
+                    .as_deref()
+                    .expect("fonte de repositório validada"),
+            )
+            .execute(&mut *tx)
+            .await;
+            if inserted_source.is_err() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        } else {
+            let inserted_package = sqlx::query(
+                "INSERT INTO project_execution_packages (
+                   workspace_id, execution_id, package_format, entry_name, command_args,
+                   commands, dependencies, package, package_digest, source_manifest
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            )
+            .bind(auth.workspace_id)
+            .bind(execution_id)
+            .bind(&package.format)
+            .bind(&package.entry_name)
+            .bind(serde_json::json!(package.command_args))
+            .bind(project_commands_json(&package.commands))
+            .bind(project_dependencies_json(&package.dependencies))
+            .bind(&package.bytes)
+            .bind(&package.digest)
+            .bind(project_source_manifest(
+                &package.format,
+                &package.digest,
+                &package.commands,
+                &package.dependencies,
+            ))
+            .execute(&mut *tx)
+            .await;
+            if inserted_package.is_err() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
         }
     }
     if let Err(response) =
@@ -1510,13 +1677,22 @@ pub async fn execute_tool(
         Ok(evaluation) => evaluation,
         Err(status) => return status.into_response(),
     };
+    let requires_repository_prepare = project_package
+        .as_ref()
+        .is_some_and(ValidatedProjectPackage::uses_repository_source);
     if evaluation.allowed {
+        let next_status = if requires_repository_prepare {
+            "admitting"
+        } else {
+            "queued"
+        };
         let linked = sqlx::query(
-            "UPDATE tool_executions SET status = 'queued', grant_id = $3 WHERE workspace_id = $1 AND id = $2",
+            "UPDATE tool_executions SET status = $4, grant_id = $3 WHERE workspace_id = $1 AND id = $2",
         )
         .bind(auth.workspace_id)
         .bind(execution_id)
         .bind(evaluation.grant_id)
+        .bind(next_status)
         .execute(&mut *tx)
         .await;
         if linked.is_err() {
@@ -1524,7 +1700,11 @@ pub async fn execute_tool(
         }
     }
     let result = if evaluation.allowed {
-        "autorizado e enfileirado"
+        if requires_repository_prepare {
+            "autorizado para preparação"
+        } else {
+            "autorizado e enfileirado"
+        }
     } else {
         "negado antes de qualquer efeito"
     };
@@ -1549,9 +1729,18 @@ pub async fn execute_tool(
         let job_id = Uuid::new_v4();
         let job_payload = serde_json::json!({"execution_id": execution_id});
         let job_kind = if context.tool_key == "project.test_run" {
-            "project.test_run"
+            if requires_repository_prepare {
+                "project_package_prepare"
+            } else {
+                "project.test_run"
+            }
         } else {
             "tool_execution"
+        };
+        let job_max_attempts = if job_kind == "project_package_prepare" {
+            3
+        } else {
+            1
         };
         let job = sqlx::query(
             "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
@@ -1571,12 +1760,13 @@ pub async fn execute_tool(
             chrono::Utc::now().timestamp() + request.delay_seconds.unwrap_or(0).clamp(0, 300);
         let queue = sqlx::query(
             "INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
-             VALUES ($1,$2,$4,'pending',100,$3,1)",
+             VALUES ($1,$2,$4,'pending',100,$3,$5)",
         )
         .bind(auth.workspace_id)
         .bind(job_id)
         .bind(now_unix)
         .bind(job_kind)
+        .bind(job_max_attempts)
         .execute(&mut *tx)
         .await;
         if queue.is_err() {
@@ -1668,28 +1858,40 @@ pub async fn cancel_execution(
         }
         return (StatusCode::OK, Json(response)).into_response();
     }
-    if status != "queued" {
+    if status != "queued" && status != "admitting" {
         return error(
             StatusCode::CONFLICT,
             "execution_not_cancellable",
-            "somente execuções pendentes ou em execução podem receber cancelamento",
+            "somente execuções pendentes, em preparação ou em execução podem receber cancelamento",
         );
     }
+    let preparation_cancellation = status == "admitting";
+    let expected_job_kind = if preparation_cancellation {
+        "project_package_prepare"
+    } else if execution.get::<String, _>("tool_key") == "project.test_run" {
+        "project.test_run"
+    } else {
+        "tool_execution"
+    };
     let job = sqlx::query(
         "SELECT queue.id, queue.state
          FROM jobs job
          JOIN job_queue_index queue ON queue.workspace_id = job.workspace_id AND queue.id = job.id
-         WHERE job.workspace_id = $1 AND job.payload->>'execution_id' = $2
+         WHERE job.workspace_id = $1 AND job.payload->>'execution_id' = $2 AND job.kind = $3
+         ORDER BY queue.created_at DESC
+         LIMIT 1
          FOR UPDATE OF queue",
     )
     .bind(auth.workspace_id)
     .bind(execution_id.to_string())
+    .bind(expected_job_kind)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(Some(job)) = job else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if job.get::<String, _>("state") != "pending" {
+    let job_state = job.get::<String, _>("state");
+    if job_state != "pending" && !preparation_cancellation {
         return error(
             StatusCode::CONFLICT,
             "execution_already_claimed",
@@ -1697,16 +1899,33 @@ pub async fn cancel_execution(
         );
     }
     let job_id = job.get::<Uuid, _>("id");
-    let cancelled_job = sqlx::query(
-        "UPDATE job_queue_index
-         SET state = 'cancelled', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
-         WHERE workspace_id = $1 AND id = $2 AND state = 'pending'",
-    )
-    .bind(auth.workspace_id)
-    .bind(job_id)
-    .execute(&mut *tx)
-    .await;
-    if cancelled_job.is_err() {
+    let cancelled_job = if preparation_cancellation {
+        sqlx::query(
+            "UPDATE job_queue_index
+             SET state = 'cancelled', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
+             WHERE workspace_id = $1 AND id = $2 AND state IN ('pending', 'running')",
+        )
+        .bind(auth.workspace_id)
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE job_queue_index
+             SET state = 'cancelled', lease_owner = NULL, lease_expires_at_unix = NULL, updated_at = now()
+             WHERE workspace_id = $1 AND id = $2 AND state = 'pending'",
+        )
+        .bind(auth.workspace_id)
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+    };
+    let Ok(cancelled_job) = cancelled_job else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if cancelled_job.rows_affected() != 1
+        && (!preparation_cancellation || matches!(job_state.as_str(), "pending" | "running"))
+    {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let tool = sqlx::query("SELECT operation_kind, capability FROM tool_registry WHERE key = $1")
@@ -1785,27 +2004,31 @@ pub async fn cancel_execution(
          SET status = 'cancelled', terminal_reason = 'cancelled_before_execution',
              result = jsonb_build_object('schema','fio-tool-execution-cancelled-v1','outcome','cancelled_before_effect','charge_amount',0),
              updated_at = now()
-         WHERE workspace_id = $1 AND id = $2 AND status = 'queued'
+         WHERE workspace_id = $1 AND id = $2 AND status = $3
          RETURNING *",
     )
     .bind(auth.workspace_id)
     .bind(execution_id)
+    .bind(&status)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(Some(updated)) = updated else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let transition = sqlx::query(
-        "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
-         VALUES ($1,$2,$3,'pending','cancelled','execução cancelada antes da microVM')",
-    )
-    .bind(auth.workspace_id)
-    .bind(Uuid::new_v4())
-    .bind(job_id)
-    .execute(&mut *tx)
-    .await;
-    if transition.is_err() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    if cancelled_job.rows_affected() == 1 {
+        let transition = sqlx::query(
+            "INSERT INTO work_transitions (workspace_id, id, job_id, from_state, to_state, reason)
+             VALUES ($1,$2,$3,$4,'cancelled','execução cancelada antes da microVM')",
+        )
+        .bind(auth.workspace_id)
+        .bind(Uuid::new_v4())
+        .bind(job_id)
+        .bind(&job_state)
+        .execute(&mut *tx)
+        .await;
+        if transition.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     }
     let response = execution_json(&updated);
     if tx.commit().await.is_err() {
@@ -1897,6 +2120,394 @@ pub async fn list_policy_audit(
     };
     let _ = tx.commit().await;
     Json(rows.iter().map(audit_json).collect::<Vec<_>>()).into_response()
+}
+
+const REPOSITORY_ARCHIVE_MAX_BYTES: usize = 1024 * 1024;
+const REPOSITORY_ARCHIVE_MAX_ENTRIES: usize = 64;
+
+#[derive(Clone)]
+struct ProjectPackagePrepareStart {
+    execution_id: Uuid,
+    project_id: Option<Uuid>,
+    goal_id: Option<Uuid>,
+    client_key: String,
+    reservation_key: String,
+    grant_id: Option<Uuid>,
+    reason: String,
+    created_by_user_id: Uuid,
+    package_format: String,
+    entry_name: String,
+    command_args: serde_json::Value,
+    commands: serde_json::Value,
+    dependencies: serde_json::Value,
+    installation_external_id: String,
+    repository_full_name: String,
+    revision: String,
+}
+
+enum RepositoryPrepareError {
+    Terminal(&'static str),
+    Retryable(&'static str),
+}
+
+struct RepositoryArchiveEntry {
+    is_directory: bool,
+    executable: bool,
+    bytes: Vec<u8>,
+}
+
+fn valid_repository_name_part(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn valid_repository_full_name(value: &str) -> bool {
+    let parts = value.split('/').collect::<Vec<_>>();
+    parts.len() == 2 && parts.iter().all(|part| valid_repository_name_part(part))
+}
+
+fn valid_archive_component(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn valid_archive_package_path(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && value.split('/').all(valid_archive_component)
+}
+
+fn strip_repository_archive_root(
+    raw_path: &str,
+    is_directory: bool,
+    root: &mut Option<String>,
+) -> Result<Option<String>, &'static str> {
+    let mut path = raw_path.trim_start_matches("./").to_string();
+    if is_directory {
+        while path.ends_with('/') {
+            path.pop();
+        }
+    }
+    if path.is_empty() || path.starts_with('/') || path.contains("\\") {
+        return Err("repository_archive_invalid");
+    }
+    let components = path.split('/').collect::<Vec<_>>();
+    if components.iter().any(|component| component.is_empty()) {
+        return Err("repository_archive_invalid");
+    }
+    let first = components[0];
+    if first == "." || first == ".." {
+        return Err("repository_archive_invalid");
+    }
+    match root {
+        Some(existing) if existing != first => return Err("repository_archive_invalid"),
+        Some(_) => {}
+        None => *root = Some(first.to_string()),
+    }
+    if components.len() == 1 {
+        return Ok(None);
+    }
+    let stripped = components[1..].join("/");
+    if !valid_archive_package_path(&stripped) {
+        return Err("repository_archive_invalid");
+    }
+    Ok(Some(stripped))
+}
+
+fn reject_archive_conflicts(
+    entries: &std::collections::BTreeMap<String, RepositoryArchiveEntry>,
+    path: &str,
+    is_directory: bool,
+) -> Result<(), &'static str> {
+    if let Some(existing) = entries.get(path) {
+        if existing.is_directory != is_directory {
+            return Err("repository_archive_invalid");
+        }
+        return Err("repository_archive_invalid");
+    }
+    let components = path.split('/').collect::<Vec<_>>();
+    for index in 1..components.len() {
+        let parent = components[..index].join("/");
+        if entries
+            .get(&parent)
+            .is_some_and(|entry| !entry.is_directory)
+        {
+            return Err("repository_archive_invalid");
+        }
+    }
+    let prefix = format!("{path}/");
+    if entries.keys().any(|existing| existing.starts_with(&prefix)) && !is_directory {
+        return Err("repository_archive_invalid");
+    }
+    Ok(())
+}
+
+fn write_archive_octal(field: &mut [u8], value: u64) {
+    let width = field.len().saturating_sub(1);
+    let text = format!("{:0width$o}", value, width = width);
+    let bytes = text.as_bytes();
+    let copy_len = bytes.len().min(field.len());
+    field[..copy_len].copy_from_slice(&bytes[..copy_len]);
+}
+
+fn archive_path_fields(path: &str) -> Result<(String, String), &'static str> {
+    if path.len() <= 100 {
+        return Ok((path.to_string(), String::new()));
+    }
+    let mut selected = None;
+    for (index, byte) in path.bytes().enumerate() {
+        if byte == b'/' {
+            let prefix = &path[..index];
+            let name = &path[index + 1..];
+            if prefix.len() <= 155 && name.len() <= 100 {
+                selected = Some((name.to_string(), prefix.to_string()));
+            }
+        }
+    }
+    selected.ok_or("repository_archive_invalid")
+}
+
+fn normalized_archive_header(
+    path: &str,
+    size: u64,
+    mode: u64,
+    typeflag: u8,
+) -> Result<[u8; 512], &'static str> {
+    let (name, prefix) = archive_path_fields(path)?;
+    let mut header = [0_u8; 512];
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    write_archive_octal(&mut header[100..108], mode);
+    write_archive_octal(&mut header[108..116], 65534);
+    write_archive_octal(&mut header[116..124], 65534);
+    write_archive_octal(&mut header[124..136], size);
+    write_archive_octal(&mut header[136..148], 0);
+    header[148..156].fill(b' ');
+    header[156] = typeflag;
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    if !prefix.is_empty() {
+        header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+    }
+    let checksum = header
+        .iter()
+        .enumerate()
+        .map(|(index, byte)| {
+            if (148..156).contains(&index) {
+                u32::from(b' ')
+            } else {
+                u32::from(*byte)
+            }
+        })
+        .sum::<u32>();
+    let checksum_text = format!("{checksum:06o}\0 ");
+    header[148..156].copy_from_slice(checksum_text.as_bytes());
+    Ok(header)
+}
+
+fn normalize_repository_archive(archive_gzip: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let decoder = GzDecoder::new(archive_gzip);
+    let mut archive = tar::Archive::new(decoder);
+    let mut entries = std::collections::BTreeMap::<String, RepositoryArchiveEntry>::new();
+    let mut root = None;
+    let mut total_bytes = 0_usize;
+    let raw_entries = archive
+        .entries()
+        .map_err(|_| "repository_archive_invalid")?;
+    for raw_entry in raw_entries {
+        let mut entry = raw_entry.map_err(|_| "repository_archive_invalid")?;
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_pax_global_extensions()
+            || entry_type.is_pax_local_extensions()
+            || entry_type.is_gnu_longname()
+            || entry_type.is_gnu_longlink()
+        {
+            continue;
+        }
+        let is_directory = entry_type.is_dir();
+        if !(is_directory || entry_type.is_file()) {
+            return Err("repository_archive_invalid");
+        }
+        let path = entry
+            .path()
+            .map_err(|_| "repository_archive_invalid")?
+            .to_str()
+            .ok_or("repository_archive_invalid")?
+            .to_string();
+        let Some(path) = strip_repository_archive_root(&path, is_directory, &mut root)? else {
+            continue;
+        };
+        if path == "node_modules" || path.starts_with("node_modules/") {
+            return Err("repository_archive_invalid");
+        }
+        reject_archive_conflicts(&entries, &path, is_directory)?;
+        let size = entry
+            .header()
+            .size()
+            .map_err(|_| "repository_archive_invalid")?;
+        if is_directory && size != 0 {
+            return Err("repository_archive_invalid");
+        }
+        if size > REPOSITORY_ARCHIVE_MAX_BYTES as u64
+            || total_bytes.saturating_add(usize::try_from(size).unwrap_or(usize::MAX))
+                > REPOSITORY_ARCHIVE_MAX_BYTES
+        {
+            return Err("repository_archive_too_large");
+        }
+        let mut bytes = Vec::new();
+        if !is_directory {
+            entry
+                .read_to_end(&mut bytes)
+                .map_err(|_| "repository_archive_invalid")?;
+            if bytes.len() as u64 != size {
+                return Err("repository_archive_invalid");
+            }
+            total_bytes = total_bytes.saturating_add(bytes.len());
+        }
+        let mode = entry
+            .header()
+            .mode()
+            .map_err(|_| "repository_archive_invalid")?;
+        if entries.len() >= REPOSITORY_ARCHIVE_MAX_ENTRIES {
+            return Err("repository_archive_too_large");
+        }
+        entries.insert(
+            path,
+            RepositoryArchiveEntry {
+                is_directory,
+                executable: mode & 0o111 != 0,
+                bytes,
+            },
+        );
+    }
+    if root.is_none() || entries.is_empty() {
+        return Err("repository_archive_invalid");
+    }
+    let mut output = Vec::new();
+    for (path, entry) in &entries {
+        let mode = if entry.is_directory || entry.executable {
+            0o555
+        } else {
+            0o444
+        };
+        let header = normalized_archive_header(
+            path,
+            entry.bytes.len() as u64,
+            mode,
+            if entry.is_directory { b'5' } else { b'0' },
+        )?;
+        output.extend_from_slice(&header);
+        if !entry.is_directory {
+            output.extend_from_slice(&entry.bytes);
+            let padding = (512 - (entry.bytes.len() % 512)) % 512;
+            output.extend_from_slice(&vec![0_u8; padding]);
+        }
+    }
+    output.extend_from_slice(&[0_u8; 1024]);
+    if output.len() > REPOSITORY_ARCHIVE_MAX_BYTES {
+        return Err("repository_archive_too_large");
+    }
+    Ok(output)
+}
+
+async fn download_repository_archive(
+    config: &crate::integrations::GithubIntegrationConfig,
+    start: &ProjectPackagePrepareStart,
+) -> Result<Vec<u8>, RepositoryPrepareError> {
+    if !valid_repository_full_name(&start.repository_full_name) {
+        return Err(RepositoryPrepareError::Terminal(
+            "repository_archive_invalid",
+        ));
+    }
+    let token = match crate::integrations::create_repository_archive_access_token(
+        config,
+        &start.installation_external_id,
+    )
+    .await
+    {
+        Ok(token) => token,
+        Err(crate::integrations::ProviderError::Revoked) => {
+            return Err(RepositoryPrepareError::Terminal(
+                "repository_installation_revoked",
+            ));
+        }
+        Err(_) => {
+            return Err(RepositoryPrepareError::Retryable(
+                "repository_archive_unavailable",
+            ));
+        }
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|_| RepositoryPrepareError::Retryable("repository_archive_unavailable"))?;
+    let response = client
+        .get(format!(
+            "{}/repos/{}/tarball/{}",
+            config.api_base, start.repository_full_name, start.revision
+        ))
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .header(reqwest::header::USER_AGENT, "fio-repository-import")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| RepositoryPrepareError::Retryable("repository_archive_unavailable"))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED
+        || status == reqwest::StatusCode::FORBIDDEN
+        || status == reqwest::StatusCode::NOT_FOUND
+        || status == reqwest::StatusCode::GONE
+    {
+        return Err(RepositoryPrepareError::Terminal(
+            "repository_archive_unavailable",
+        ));
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        return Err(RepositoryPrepareError::Retryable(
+            "repository_archive_unavailable",
+        ));
+    }
+    if !status.is_success() {
+        return Err(RepositoryPrepareError::Terminal(
+            "repository_archive_unavailable",
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > REPOSITORY_ARCHIVE_MAX_BYTES as u64)
+    {
+        return Err(RepositoryPrepareError::Terminal(
+            "repository_archive_too_large",
+        ));
+    }
+    let mut response = response;
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = response
+            .chunk()
+            .await
+            .map_err(|_| RepositoryPrepareError::Retryable("repository_archive_unavailable"))?;
+        let Some(chunk) = chunk else {
+            break;
+        };
+        if bytes.len().saturating_add(chunk.len()) > REPOSITORY_ARCHIVE_MAX_BYTES {
+            return Err(RepositoryPrepareError::Terminal(
+                "repository_archive_too_large",
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err(RepositoryPrepareError::Terminal(
+            "repository_archive_invalid",
+        ));
+    }
+    Ok(bytes)
 }
 
 pub struct ToolExecutionJobHandler {
@@ -2068,5 +2679,560 @@ impl ToolExecutionJobHandler {
         }
         tx.commit().await?;
         Ok(())
+    }
+}
+
+fn repository_prepare_context(start: &ProjectPackagePrepareStart) -> ExecutionContext {
+    ExecutionContext {
+        tool_key: "project.test_run".into(),
+        project_id: start.project_id,
+        goal_id: start.goal_id,
+        client_key: start.client_key.clone(),
+        reservation_key: start.reservation_key.clone(),
+        execution_id: Some(start.execution_id),
+        expected_grant_id: start.grant_id,
+        reason: start.reason.clone(),
+        arguments: serde_json::json!({}),
+    }
+}
+
+async fn load_project_package_prepare_start(
+    state: &AppState,
+    workspace_id: Uuid,
+    job_id: Uuid,
+    execution_id: Uuid,
+) -> Result<Option<(ProjectPackagePrepareStart, i32, i32)>, sqlx::Error> {
+    let mut tx = state.db.pool().begin().await?;
+    set_context(&mut tx, workspace_id, Uuid::nil()).await?;
+    let row = sqlx::query(
+        "SELECT execution.status, execution.tool_key, execution.project_id, execution.goal_id,
+                execution.client_key, execution.reservation_key, execution.grant_id,
+                execution.reason, execution.created_by_user_id,
+                source.package_format, source.entry_name, source.command_args, source.commands,
+                source.dependencies, source.installation_external_id, source.repository_full_name,
+                source.revision
+         FROM tool_executions execution
+         JOIN project_execution_package_sources source
+           ON source.workspace_id = execution.workspace_id
+          AND source.execution_id = execution.id
+         WHERE execution.workspace_id = $1 AND execution.id = $2",
+    )
+    .bind(workspace_id)
+    .bind(execution_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    if row.get::<String, _>("status") != "admitting"
+        || row.get::<String, _>("tool_key") != "project.test_run"
+    {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    let queue = sqlx::query(
+        "SELECT attempts, max_attempts FROM job_queue_index WHERE workspace_id = $1 AND id = $2",
+    )
+    .bind(workspace_id)
+    .bind(job_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(queue) = queue else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let start = ProjectPackagePrepareStart {
+        execution_id,
+        project_id: row.get("project_id"),
+        goal_id: row.get("goal_id"),
+        client_key: row.get("client_key"),
+        reservation_key: row.get("reservation_key"),
+        grant_id: row.get("grant_id"),
+        reason: row.get("reason"),
+        created_by_user_id: row.get("created_by_user_id"),
+        package_format: row.get("package_format"),
+        entry_name: row.get("entry_name"),
+        command_args: row.get("command_args"),
+        commands: row.get("commands"),
+        dependencies: row.get("dependencies"),
+        installation_external_id: row.get("installation_external_id"),
+        repository_full_name: row.get("repository_full_name"),
+        revision: row.get("revision"),
+    };
+    let attempts = queue.get::<i32, _>("attempts");
+    let max_attempts = queue.get::<i32, _>("max_attempts");
+    tx.commit().await?;
+    Ok(Some((start, attempts, max_attempts)))
+}
+
+async fn prepare_failure_evaluation(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+    start: &ProjectPackagePrepareStart,
+    terminal_reason: &'static str,
+) -> Result<PolicyEvaluation, sqlx::Error> {
+    let admission = sqlx::query(
+        "SELECT policy_revision, grant_revision FROM tool_policy_audit
+         WHERE workspace_id = $1 AND execution_id = $2 AND phase = 'admission' AND decision = 'allowed'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(start.execution_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let policy_revision = admission
+        .as_ref()
+        .map(|row| row.get::<i32, _>("policy_revision"))
+        .unwrap_or(0);
+    let grant_revision = admission
+        .as_ref()
+        .and_then(|row| row.get::<Option<i32>, _>("grant_revision"));
+    let mut evaluation = denied_evaluation(
+        "test".into(),
+        policy_revision,
+        terminal_reason,
+        1,
+        "microvm".into(),
+    );
+    evaluation.grant_id = start.grant_id;
+    evaluation.grant_revision = grant_revision;
+    Ok(evaluation)
+}
+
+async fn fail_repository_prepare_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: Uuid,
+    start: &ProjectPackagePrepareStart,
+    evaluation: &PolicyEvaluation,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE cost_reservations
+         SET state = 'released', updated_at = now()
+         WHERE workspace_id = $1 AND operation_kind = 'microvm' AND operation_key = $2 AND state = 'reserved'",
+    )
+    .bind(workspace_id)
+    .bind(&start.reservation_key)
+    .execute(&mut **tx)
+    .await?;
+    let result = serde_json::json!({
+        "schema": "fio-project-package-prepare-failed-v1",
+        "outcome": "failed_before_effect",
+        "prepare_error": evaluation.deny_reason,
+        "charge_amount": 0,
+    });
+    let updated = sqlx::query(
+        "UPDATE tool_executions
+         SET status = 'failed', terminal_reason = $3, result = $4, updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND status = 'admitting'",
+    )
+    .bind(workspace_id)
+    .bind(start.execution_id)
+    .bind(&evaluation.deny_reason)
+    .bind(result)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    let context = repository_prepare_context(start);
+    insert_audit(
+        tx,
+        workspace_id,
+        start.created_by_user_id,
+        AuditInput {
+            context: &context,
+            evaluation,
+            phase: "preparation",
+            execution_id: Some(start.execution_id),
+            result: "preparação do pacote falhou antes da microVM; reserva liberada sem custo",
+        },
+    )
+    .await
+    .map_err(|_| sqlx::Error::RowNotFound)?;
+    Ok(())
+}
+
+async fn mark_repository_prepare_failed(
+    state: &AppState,
+    workspace_id: Uuid,
+    start: &ProjectPackagePrepareStart,
+    terminal_reason: &'static str,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = state.db.pool().begin().await?;
+    set_context(&mut tx, workspace_id, start.created_by_user_id).await?;
+    let status = sqlx::query_scalar::<_, String>(
+        "SELECT status FROM tool_executions WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(start.execution_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if status.as_deref() != Some("admitting") {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    let evaluation =
+        prepare_failure_evaluation(&mut tx, workspace_id, start, terminal_reason).await?;
+    fail_repository_prepare_in_tx(&mut tx, workspace_id, start, &evaluation).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+fn repository_package_source_manifest(
+    start: &ProjectPackagePrepareStart,
+    package_digest: &str,
+) -> serde_json::Value {
+    let entries = start
+        .commands
+        .as_array()
+        .map(|commands| {
+            commands
+                .iter()
+                .filter_map(|command| {
+                    command
+                        .get("entry_name")
+                        .and_then(|entry| entry.as_str())
+                        .map(str::to_string)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let runtime = if start.package_format == "node22_script" {
+        serde_json::json!({
+            "key": "node22-playwright",
+            "node": "22.12.0",
+            "playwright_core": "1.66.1",
+            "chrome_headless_shell": "161.0.8219.4",
+            "ffmpeg_revision": "1013",
+            "dependency_source": "upstream_verified_sha256",
+        })
+    } else {
+        serde_json::json!({
+            "key": "static-project-payload",
+            "dependency_source": "payload_digest_no_external_fetch",
+        })
+    };
+    serde_json::json!({
+        "schema": "fio-project-execution-source-v1",
+        "package_origin": "github_repository_archive",
+        "package_digest": package_digest,
+        "repository": {
+            "full_name": start.repository_full_name,
+            "revision": start.revision,
+            "archive_normalization": "github_root_stripped_deterministic_ustar_v1",
+        },
+        "runtime": runtime,
+        "pipeline": {
+            "command_count": entries.len(),
+            "stop_on_failure": true,
+            "shared_workdir": "/work",
+            "entries": entries,
+        },
+        "dependencies": start.dependencies,
+        "dependency_manifest_schema": "fio-project-runtime-dependencies-v1",
+        "authorization": "tool_policy_grant_and_cost_reservation",
+        "network": "default_deny",
+        "rootfs_digest_verified_at_execution": true,
+    })
+}
+
+async fn finalize_repository_package(
+    state: &AppState,
+    workspace_id: Uuid,
+    start: &ProjectPackagePrepareStart,
+    package_bytes: &[u8],
+) -> Result<bool, sqlx::Error> {
+    let mut tx = state.db.pool().begin().await?;
+    set_context(&mut tx, workspace_id, start.created_by_user_id).await?;
+    let execution = sqlx::query(
+        "SELECT status, grant_id FROM tool_executions WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(workspace_id)
+    .bind(start.execution_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(execution) = execution else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+    if execution.get::<String, _>("status") != "admitting" {
+        tx.commit().await?;
+        return Ok(false);
+    }
+
+    let admission = sqlx::query(
+        "SELECT policy_revision, grant_revision FROM tool_policy_audit
+         WHERE workspace_id = $1 AND execution_id = $2 AND phase = 'admission' AND decision = 'allowed'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(start.execution_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(admission) = admission else {
+        let evaluation = prepare_failure_evaluation(
+            &mut tx,
+            workspace_id,
+            start,
+            "repository_prepare_policy_changed",
+        )
+        .await?;
+        fail_repository_prepare_in_tx(&mut tx, workspace_id, start, &evaluation).await?;
+        tx.commit().await?;
+        return Ok(true);
+    };
+    let target_matches = if let Some(project_id) = start.project_id {
+        sqlx::query(
+            "SELECT project.name AS repository_full_name, installation.external_id AS installation_external_id
+             FROM projects project
+             JOIN installations installation
+               ON installation.workspace_id = project.workspace_id
+              AND installation.id = project.installation_id
+             WHERE project.workspace_id = $1 AND project.id = $2
+             FOR UPDATE",
+        )
+        .bind(workspace_id)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some_and(|row| {
+            row.get::<String, _>("repository_full_name") == start.repository_full_name
+                && row.get::<String, _>("installation_external_id")
+                    == start.installation_external_id
+        })
+    } else {
+        false
+    };
+    if !target_matches {
+        let evaluation = prepare_failure_evaluation(
+            &mut tx,
+            workspace_id,
+            start,
+            "repository_prepare_policy_changed",
+        )
+        .await?;
+        fail_repository_prepare_in_tx(&mut tx, workspace_id, start, &evaluation).await?;
+        tx.commit().await?;
+        return Ok(true);
+    }
+    let context = repository_prepare_context(start);
+    let evaluation = evaluate_policy(&mut tx, workspace_id, &context, "execution")
+        .await
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let revision_changed = evaluation.policy_revision != admission.get::<i32, _>("policy_revision")
+        || evaluation.grant_revision != admission.get::<Option<i32>, _>("grant_revision");
+    if !evaluation.allowed || revision_changed {
+        let failure_evaluation = if evaluation.allowed {
+            let mut failure = denied_evaluation(
+                evaluation.capability.clone(),
+                evaluation.policy_revision,
+                "repository_prepare_policy_changed",
+                evaluation.estimated_cost,
+                evaluation.operation_kind.clone(),
+            );
+            failure.grant_id = evaluation.grant_id;
+            failure.grant_revision = evaluation.grant_revision;
+            failure
+        } else {
+            evaluation
+        };
+        fail_repository_prepare_in_tx(&mut tx, workspace_id, start, &failure_evaluation).await?;
+        tx.commit().await?;
+        return Ok(true);
+    }
+
+    let package_digest = hex::encode(Sha256::digest(package_bytes));
+    sqlx::query(
+        "INSERT INTO project_execution_packages (
+           workspace_id, execution_id, package_format, entry_name, command_args,
+           commands, dependencies, package, package_digest, source_manifest
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+    )
+    .bind(workspace_id)
+    .bind(start.execution_id)
+    .bind(&start.package_format)
+    .bind(&start.entry_name)
+    .bind(&start.command_args)
+    .bind(&start.commands)
+    .bind(&start.dependencies)
+    .bind(package_bytes)
+    .bind(&package_digest)
+    .bind(repository_package_source_manifest(start, &package_digest))
+    .execute(&mut *tx)
+    .await?;
+    let updated = sqlx::query(
+        "UPDATE tool_executions SET status = 'queued', updated_at = now()
+         WHERE workspace_id = $1 AND id = $2 AND status = 'admitting'",
+    )
+    .bind(workspace_id)
+    .bind(start.execution_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    insert_audit(
+        &mut tx,
+        workspace_id,
+        start.created_by_user_id,
+        AuditInput {
+            context: &context,
+            evaluation: &evaluation,
+            phase: "preparation",
+            execution_id: Some(start.execution_id),
+            result: "arquivo de repositório normalizado e execução enfileirada",
+        },
+    )
+    .await
+    .map_err(|_| sqlx::Error::RowNotFound)?;
+    let job_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO jobs (workspace_id, id, kind, dedupe_key, payload)
+         VALUES ($1,$2,'project.test_run',$3,$4)",
+    )
+    .bind(workspace_id)
+    .bind(job_id)
+    .bind(format!("tool-execution:{}", start.execution_id))
+    .bind(serde_json::json!({"execution_id": start.execution_id}))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO job_queue_index (workspace_id, id, kind, state, priority, run_at_unix, max_attempts)
+         VALUES ($1,$2,'project.test_run','pending',100,$3,1)",
+    )
+    .bind(workspace_id)
+    .bind(job_id)
+    .bind(chrono::Utc::now().timestamp())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub async fn reconcile_dead_project_package_prepares(
+    state: &AppState,
+) -> Result<usize, sqlx::Error> {
+    let dead_jobs = sqlx::query(
+        "SELECT workspace_id, id FROM job_queue_index
+         WHERE kind = 'project_package_prepare' AND state = 'dead'
+         ORDER BY updated_at
+         LIMIT 20",
+    )
+    .fetch_all(state.db.pool())
+    .await?;
+    let mut reconciled = 0_usize;
+    for dead_job in dead_jobs {
+        let workspace_id = dead_job.get::<Uuid, _>("workspace_id");
+        let job_id = dead_job.get::<Uuid, _>("id");
+        let mut tx = state.db.pool().begin().await?;
+        set_context(&mut tx, workspace_id, Uuid::nil()).await?;
+        let payload = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT payload FROM jobs WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(workspace_id)
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let Some(execution_id) = payload
+            .and_then(|payload| payload.get("execution_id").cloned())
+            .and_then(|value| value.as_str().map(str::to_string))
+            .and_then(|value| Uuid::parse_str(&value).ok())
+        else {
+            continue;
+        };
+        let Some((start, _, _)) =
+            load_project_package_prepare_start(state, workspace_id, job_id, execution_id).await?
+        else {
+            continue;
+        };
+        if mark_repository_prepare_failed(
+            state,
+            workspace_id,
+            &start,
+            "repository_prepare_worker_exhausted",
+        )
+        .await?
+        {
+            reconciled += 1;
+        }
+    }
+    Ok(reconciled)
+}
+
+pub struct ProjectPackagePrepareJobHandler {
+    state: AppState,
+}
+
+impl ProjectPackagePrepareJobHandler {
+    pub fn new(state: AppState) -> Self {
+        Self { state }
+    }
+
+    async fn prepare(
+        &self,
+        workspace_id: Uuid,
+        job_id: Uuid,
+        payload: serde_json::Value,
+    ) -> Result<bool, sqlx::Error> {
+        let Some(execution_id) = payload
+            .get("execution_id")
+            .and_then(|value| value.as_str())
+            .and_then(|value| Uuid::parse_str(value).ok())
+        else {
+            return Ok(true);
+        };
+        let Some((start, attempts, max_attempts)) =
+            load_project_package_prepare_start(&self.state, workspace_id, job_id, execution_id)
+                .await?
+        else {
+            return Ok(true);
+        };
+        let archive = match download_repository_archive(&self.state.integrations, &start).await {
+            Ok(archive) => archive,
+            Err(RepositoryPrepareError::Terminal(reason)) => {
+                mark_repository_prepare_failed(&self.state, workspace_id, &start, reason).await?;
+                return Ok(true);
+            }
+            Err(RepositoryPrepareError::Retryable(reason)) => {
+                if attempts < max_attempts {
+                    return Ok(false);
+                }
+                mark_repository_prepare_failed(&self.state, workspace_id, &start, reason).await?;
+                return Ok(true);
+            }
+        };
+        let normalized = match normalize_repository_archive(&archive) {
+            Ok(normalized) => normalized,
+            Err(reason) => {
+                mark_repository_prepare_failed(&self.state, workspace_id, &start, reason).await?;
+                return Ok(true);
+            }
+        };
+        finalize_repository_package(&self.state, workspace_id, &start, &normalized).await?;
+        Ok(true)
+    }
+}
+
+impl fio_adapters::scheduler::JobHandler for ProjectPackagePrepareJobHandler {
+    fn handle<'a>(
+        &'a self,
+        workspace_id: Uuid,
+        job_id: Uuid,
+        payload: serde_json::Value,
+    ) -> fio_adapters::scheduler::BoxedFuture<'a, fio_adapters::scheduler::JobOutcome> {
+        Box::pin(async move {
+            match self.prepare(workspace_id, job_id, payload).await {
+                Ok(true) => fio_adapters::scheduler::JobOutcome::Complete { outbox: None },
+                Ok(false) => fio_adapters::scheduler::JobOutcome::RetryableFailure,
+                Err(error) => {
+                    tracing::warn!(%error, "falha ao preparar pacote de repositório");
+                    fio_adapters::scheduler::JobOutcome::RetryableFailure
+                }
+            }
+        })
     }
 }

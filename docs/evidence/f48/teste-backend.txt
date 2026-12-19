@@ -1,0 +1,6 @@
+clientes, contatos, caso interno, títulos homônimos, fontes e dois PRs validados
+vínculos antes da edição: pull_request:11,pull_request:12,issue:7
+vínculos depois da edição: pull_request:11,issue:7
+correção de critério/vínculo preservou revisão anterior e invalidou prova afetada
+referência cruzada recusada na API e no banco
+vínculos de entrega validados: clientes, contatos, pedido, fontes, critérios, múltiplos PRs, remoção com invalidação e isolamento

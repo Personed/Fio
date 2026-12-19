@@ -15,6 +15,7 @@ use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 mod auth;
+mod clients;
 mod conversation;
 mod costs;
 mod goal_signals;
@@ -345,6 +346,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/tool-policy-audit",
             get(tool_policies::list_policy_audit),
+        )
+        .route(
+            "/v1/clients",
+            post(clients::create_client).get(clients::list_clients),
         )
         .route("/v1/goals", post(goals::create_goal).get(goals::list_goals))
         .route(

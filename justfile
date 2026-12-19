@@ -24,6 +24,7 @@ test:
     ./scripts/test_cost_flow.sh
     ./scripts/test_memory_flow.sh
     ./scripts/test_tool_policy_flow.sh
+    ./scripts/test_delivery_links.sh
     cd web && npm run build
 
 e2e:
@@ -40,6 +41,9 @@ bench-capacity-smoke:
 
 bench-capacity:
     ./scripts/bench_control_capacity.sh
+
+test-delivery-links:
+    ./scripts/test_delivery_links.sh
 
 test-kvm:
     ./scripts/test_kvm_agent.sh

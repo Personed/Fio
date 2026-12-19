@@ -162,6 +162,8 @@ input, textarea, select {
   background: rgba(255,255,255,.07);
 }
 textarea { resize: vertical; }
+select { color-scheme: dark; }
+select option { color: #f8fafc; background: #111827; }
 .duo { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
 .criterio-revisao {
   border: 1px dashed rgba(103,232,249,.4);
@@ -208,8 +210,6 @@ dd { margin: 0; color: #e2e8f0; overflow-wrap: anywhere; }
 .card-actions { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; }
 .aviso { color: #fde68a; }
 .erro {
-  position: sticky;
-  bottom: 1rem;
   border: 1px solid rgba(248,113,113,.5);
   border-radius: 1rem;
   padding: .8rem 1rem;

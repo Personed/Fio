@@ -1479,6 +1479,11 @@ function App() {
       await carregar(true);
     } catch {
       setErroAcao('A decisão não foi aplicada; validade, versão, orçamento, permissão ou HEAD podem ter mudado em outra aba.');
+      try {
+        await carregar(true);
+      } catch {
+        // O erro principal da decisão já está visível; a próxima sincronização tenta novamente.
+      }
     } finally {
       setDecisaoOcupada('');
     }

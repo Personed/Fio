@@ -1,0 +1,29 @@
+{
+  "schema": "f19-decision-two-tabs-browser-v1",
+  "browser": "chromium-real",
+  "decision_id": "81542e76-00e9-4069-9778-0a4f6c5c3a11",
+  "console_errors": [],
+  "screenshots": {
+    "before": "docs/evidence/f19/decision-two-tabs-before.webp",
+    "winner": "docs/evidence/f19/decision-two-tabs-winner.webp",
+    "loser": "docs/evidence/f19/decision-two-tabs-loser.webp",
+    "mobile": "docs/evidence/f19/decision-two-tabs-mobile.webp"
+  },
+  "pending_visible_in_both_tabs": true,
+  "tab_statuses": {
+    "a": 409,
+    "b": 200
+  },
+  "click_route_hit_gap_ms": 7,
+  "winner_tab": "b",
+  "winner_applied_visible": true,
+  "loser_conflict_visible": true,
+  "loser_resynced_without_reload": true,
+  "terminal_state_consistent_after_reload": true,
+  "mobile_no_horizontal_overflow": true,
+  "api_single_applied_decision": true,
+  "api_delivery_state": "not_dispatched",
+  "expected_conflict_console_messages": 1,
+  "console_clean": true,
+  "result": "passed"
+}

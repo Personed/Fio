@@ -1172,6 +1172,27 @@ duplicates={step:ids for step,ids in by_step.items() if len(ids)>1}
 assert not duplicates, duplicates
 PY
 
+# Alteração pública do plano invalida uma decisão pendente para a revisão/digest antigos.
+parts=$(python3 - "$plan_repeat" <<'PY'
+import json,sys
+rows=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
+row=next(item for item in rows if item['evidence'].get('plan_id')==sys.argv[1] and item['status']=='pending')
+print(row['id']+' '+str(row['version']))
+PY
+)
+plan_change_decision=${parts%% *}; plan_change_version=${parts##* }
+repeat_plan_revision=$(db_at_workspace "SELECT revision FROM goal_plans WHERE id='$plan_repeat'")
+cancel_repeat_payload=$(printf '{"expected_revision":%s,"reason":"plano alterado/cancelado antes da decisão pendente"}' "$repeat_plan_revision")
+status=$(api_post "/v1/goal-plans/$plan_repeat/cancel" "$cancel_repeat_payload" /tmp/fio-plan-repeat-cancel-for-decision.json)
+[[ "$status" == "200" ]]
+plan_change_payload=$(printf '{"expected_version":%s,"action":"approve","alternative_key":"hold_for_scope_change","reason":"tentativa após alteração do plano"}' "$plan_change_version")
+status=$(respond_simple "$plan_change_decision" "$plan_change_version" "$plan_change_payload" /tmp/fio-decision-plan-change-stale.json)
+[[ "$status" == "409" ]]
+grep -q decision_stale /tmp/fio-decision-plan-change-stale.json
+plan_change_state=$(db_at_workspace "SELECT status FROM human_decisions WHERE id='$plan_change_decision'")
+[[ "$plan_change_state" == "superseded" ]]
+cp /tmp/fio-decision-plan-change-stale.json docs/evidence/f19/decisao-alteracao-plano.json
+
 parts=$(python3 - "$plan_policy" <<'PY'
 import json,sys
 rows=json.load(open('/tmp/fio-decision-list-reconciled.json'))['decisions']
@@ -1498,6 +1519,30 @@ reservation_four_state=$(db_at_workspace "SELECT state FROM cost_reservations WH
 outbox_four_count=$(db_at_workspace "SELECT count(*) FROM outbox_messages WHERE business_effect_key='send-decision:$send_decision_four'")
 [[ "$outbox_four_count" == "0" ]]
 
+# Corrida visual exigida por F19: duas abas reais clicam na mesma versão antes
+# de qualquer resposta; o atraso ocorre na rota do navegador, não no servidor.
+send_payload_browser=$(python3 - "$project" "$send_client" "$send_recipient" <<'PY'
+import json,sys
+print(json.dumps({'idempotency_key':'envio-f19-corrida-visual','project_id':sys.argv[1],'client_id':sys.argv[2],'recipient_id':sys.argv[3],'purpose':'delivery_update','exact_text':'Corrida visual F19 em duas abas.','media':[]}))
+PY
+)
+status=$(api_post "/v1/goals/$send_goal/send-decisions" "$send_payload_browser" /tmp/fio-send-decision-browser.json)
+[[ "$status" == "201" ]]
+browser_decision=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-browser.json"))["decision_id"])')
+browser_request=$(python3 -c 'import json; print(json.load(open("/tmp/fio-send-decision-browser.json"))["send_request"]["id"])')
+PLAN_BASE="$base" \
+F19_SESSION="$owner_session" \
+F19_CSRF="$owner_csrf" \
+F19_DECISION_ID="$browser_decision" \
+F19_EXACT_TEXT='Corrida visual F19 em duas abas.' \
+node scripts/test_f19_decision_browser.js
+browser_send_state=$(db_at_workspace "SELECT status FROM send_requests WHERE id='$browser_request'")
+[[ "$browser_send_state" == "queued" ]]
+browser_outbox_count=$(db_at_workspace "SELECT count(*) FROM outbox_messages WHERE business_effect_key='send-decision:$browser_decision'")
+[[ "$browser_outbox_count" == "1" ]]
+browser_event_counts=$(db_at_workspace "SELECT count(*) FILTER (WHERE event_type='approved') || '|' || count(*) FILTER (WHERE event_type='applied') FROM human_decision_events WHERE decision_id='$browser_decision'")
+[[ "$browser_event_counts" == "1|1" ]]
+
 login test-github-user-other
 other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/$goal_id/plans" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [[ "$other_count" == "0" ]]
@@ -1505,4 +1550,4 @@ other_decisions=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/de
 [[ "$other_decisions" == "0" ]]
 
 echo "plano criado: $plan_id · revisão editada 2 · cinco passos do ciclo observar/propor/validar/agir/verificar executados · espera persistida sem nova inferência"
-echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada, regra delimitada separada, decisão de envio com destinatário/texto/mídia/ambiente/custo e outbox única/expiração com liberação, e invalidação por HEAD/concessão individual/ferramenta/orçamento, e isolamento"
+echo "fluxo F17 validado: extração de relato/transcrição em passos de reprodução, perguntas essenciais ausentes, ambiguidade, edição versionada, ativação limitada com respostas estruturadas, cursor nomeando a ação do próximo passo, reinício do worker, contexto autorizado de arquivo/decisões/memória/fatos sem arquivo de revisão antiga/legado sem digest, decisão de cliente/revogada/expirada ou memória privada/de cliente, retomada automática por check nomeado com correspondência exata, deduplicação e pausa em falha, ciclo multietapas com agir somente leitura, bloqueio auditado de agir fora da fronteira, leitura autorizada, interrupção/retomada manual, cancelamento imediato de trabalho pendente, nova tentativa persistida sem reabrir job terminal, cancelamento antes do próximo efeito, retomada da espera, recusa de plano vencido, expiração por versão do objetivo, revalidação de ferramenta desabilitada, expiração por revisão da ferramenta, duração máxima expirando antes do efeito, corte orgânico por crash/reivindicações repetidas sem avanço, contenção de resposta repetitiva do modelo antes de ação, decisões humanas com validade/digest/concorrência/aplicação única/retomada, regra delimitada separada, decisão de envio com destinatário/texto/mídia/ambiente/custo, corrida 200/409 clicada em duas abas reais com exatamente uma outbox, expiração com liberação, e invalidação por alteração pública do plano/HEAD/concessão individual/ferramenta/orçamento, e isolamento"

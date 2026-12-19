@@ -23,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 sudo -n mount -o loop "$tmp_output" "$mount_dir"
 sudo -n cp "$binary" "$mount_dir/fio-agent"
-sudo -n mkdir -p "$mount_dir/work"
+sudo -n mkdir -p "$mount_dir/work" "$mount_dir/dev" "$mount_dir/proc" "$mount_dir/tmp"
 sudo -n chmod 0755 "$mount_dir/fio-agent"
 sync
 sudo -n umount "$mount_dir"

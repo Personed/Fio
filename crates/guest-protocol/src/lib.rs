@@ -13,6 +13,7 @@ pub struct AgentWorkContext {
     pub workspace_opaque: String,
     pub credential_token: String,
     pub credential_expires_at_unix: u64,
+    pub selected_model: String,
     pub logical_state_digest: Option<String>,
     pub objective_summary: String,
 }
@@ -26,6 +27,27 @@ pub struct AgentProposal {
     pub restored_from_digest: bool,
     pub output_digest: String,
     pub response_auth: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HostFrame {
+    WorkContext(AgentWorkContext),
+    ModelResult {
+        request_id: Uuid,
+        content: Option<String>,
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuestFrame {
+    ModelRequest {
+        request_id: Uuid,
+        model: String,
+        prompt: String,
+        max_output_bytes: usize,
+    },
+    Proposal(AgentProposal),
 }
 
 pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {

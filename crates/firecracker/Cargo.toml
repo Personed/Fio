@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 fio-guest-protocol = { path = "../guest-protocol" }
+fio-model = { path = "../model" }
 hex.workspace = true
 hmac.workspace = true
 sha2.workspace = true
@@ -15,5 +16,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true

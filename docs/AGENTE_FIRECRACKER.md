@@ -18,9 +18,10 @@ A microVM recebe `init=/fio-agent`, rede Firecracker desabilitada e dispositivo 
 - identificador opaco do espaço;
 - token curto da credencial da operação e vencimento;
 - digest de estado lógico anterior, quando existe;
+- modelo explicitamente selecionado;
 - resumo limitado do objetivo.
 
-O convidado responde uma proposta estruturada. A resposta é autenticada com HMAC usando o token curto da operação como chave de canal. Isso comprova a integridade da resposta nesse canal; não é atestado remoto nem prova de modelo confiável. O controle continua sendo a única autoridade para ferramentas, provedores, custo e efeitos externos.
+O convidado não possui rede. Ele pede inferência pelo vsock ao intermediário do controle, conforme [adaptador de modelo](MODELO.md), e responde uma proposta estruturada. A resposta é autenticada com HMAC usando o token curto da operação como chave de canal. Isso comprova a integridade da resposta nesse canal; não é atestado remoto nem prova de modelo confiável. O controle continua sendo a única autoridade para ferramentas, provedores, custo e efeitos externos.
 
 ## Prova automatizada
 
@@ -32,15 +33,16 @@ O convidado responde uma proposta estruturada. A resposta é autenticada com HMA
 4. cancelamento imediato após a partida;
 5. remoção por inatividade quando nenhum canal é estabelecido;
 6. órfão deixado propositalmente e reconciliação com validação de ID/cgroup antes do encerramento;
-7. tentativa com KVM inválido, que precisa falhar sem executar no host.
+7. saída de modelo válida mediada pelo controle e rejeição de troca silenciosa de modelo, JSON inválido, saída truncada e indisponibilidade;
+8. tentativa com KVM inválido, que precisa falhar sem executar no host.
 
 Os artefatos sanitizados ficam em `docs/evidence/f50/` no PR correspondente. As saídas não incluem objetivo real, segredos ou dados de clientes.
 
 ## Limites desta fatia
 
-- A proposta do convidado ainda é determinística; não há inferência de modelo nem integração F15.
+- A inferência comprovada usa provedor determinístico; o adaptador real existe, mas ainda não passou por homologação externa autorizada.
 - A execução ainda não é persistida na fila/banco nem ligada aos objetivos do servidor.
 - O orquestrador de prova roda no mesmo nó de desenvolvimento; a separação física controle/executor e o inventário de capacidade pertencem às próximas entregas.
-- O consumo ainda não é medido no formato completo de recibo F23; há boot, canal, tempo total e destruição, sem custo monetário.
+- O consumo tem recibo sanitizado do adaptador, mas ainda não é persistido/liquidado no ledger F14 nem medido no formato completo de recibo F23 de microVM; falta custo monetário da execução.
 - O convidado não executa código de projeto; essa separação é requisito posterior de F24.
 - A rootfs mínima atende este runtime inicial. Ferramentas futuras precisarão de perfis versionados por digest, sem reintroduzir Docker.

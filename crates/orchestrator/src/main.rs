@@ -5,8 +5,8 @@ use fio_adapters::plan_entitlements::{
 use fio_adapters::queue::{JobClaim, claim_jobs_for_kinds, load_job_payload};
 use fio_firecracker::agent::{AgentRunInput, AgentRunOutput, run_agent_once};
 use fio_firecracker::contract::{
-    CommandSpec, NetworkPolicy, OutputPolicy, ResourceLimits, WorkKind, WorkRequest, now_unix,
-    sha256_file_hex,
+    CommandSpec, NetworkPolicy, OutputPolicy, ResourceLimits, WorkCredential, WorkKind,
+    WorkRequest, issue_credential, now_unix, sha256_file_hex,
 };
 use fio_firecracker::project::{ProjectRunCommand, ProjectRunInput, run_project_once};
 use fio_firecracker::{FirecrackerConfig, FirecrackerOrchestrator};
@@ -23,6 +23,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+mod remote;
+
 const JOB_KIND: &str = "agent.model_inference";
 const PLAN_JOB_KIND: &str = "agent.plan_step";
 const PROJECT_TEST_JOB_KIND: &str = "project.test_run";
@@ -33,6 +35,10 @@ struct WorkerConfig {
     database_url: String,
     worker_id: String,
     control_secret: Option<Vec<u8>>,
+    executor_channel_secret: Option<Vec<u8>>,
+    executor_control_url: String,
+    executor_control_bind: String,
+    executor_node_id: String,
     provider: String,
     allowed_models: Vec<String>,
     price_version: String,
@@ -59,6 +65,16 @@ impl WorkerConfig {
                 .ok()
                 .map(String::into_bytes)
                 .filter(|secret| secret.len() >= 32),
+            executor_channel_secret: std::env::var("FIO_EXECUTOR_CHANNEL_SECRET")
+                .ok()
+                .map(String::into_bytes)
+                .filter(|secret| secret.len() >= 32),
+            executor_control_url: std::env::var("FIO_EXECUTOR_CONTROL_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:4140".into()),
+            executor_control_bind: std::env::var("FIO_EXECUTOR_CONTROL_BIND")
+                .unwrap_or_else(|_| "127.0.0.1:4140".into()),
+            executor_node_id: std::env::var("FIO_EXECUTOR_NODE_ID")
+                .unwrap_or_else(|_| format!("executor-node-{}", std::process::id())),
             provider: std::env::var("FIO_MODEL_PROVIDER")
                 .unwrap_or_else(|_| "deterministic-test".into()),
             allowed_models: std::env::var("FIO_MODEL_ALLOWED_MODELS")
@@ -1996,7 +2012,7 @@ async fn process_plan_claim(
     }))
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 struct ProjectRuntimeDependency {
     name: String,
     version: String,
@@ -2068,11 +2084,13 @@ fn persisted_project_dependencies(
     Ok(dependencies)
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ProjectExecutionCommandStart {
     entry_name: String,
     command_args: Vec<String>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ProjectExecutionStart {
     execution_id: Uuid,
     goal_id: Uuid,
@@ -2088,11 +2106,24 @@ struct ProjectExecutionStart {
     command_args: Vec<String>,
     commands: Vec<ProjectExecutionCommandStart>,
     dependencies: Vec<ProjectRuntimeDependency>,
+    #[serde(skip)]
     package: Vec<u8>,
     package_digest: String,
     policy_revision: i32,
     grant_revision: i32,
     execution_metering: serde_json::Value,
+}
+
+struct ProjectExecutionRemoteLeaseInput {
+    node_id: String,
+    kernel_digest: String,
+    rootfs_digest: String,
+    control_secret: Vec<u8>,
+}
+
+struct ProjectExecutionRemoteLease {
+    work_request: WorkRequest,
+    credential: WorkCredential,
 }
 
 fn persisted_string_array(value: &serde_json::Value, error: &str) -> Result<Vec<String>, String> {
@@ -2113,7 +2144,9 @@ async fn load_project_execution_start(
     pool: &PgPool,
     claim: &JobClaim,
     payload: &serde_json::Value,
-) -> Result<Result<ProjectExecutionStart, String>, sqlx::Error> {
+    remote_lease: Option<ProjectExecutionRemoteLeaseInput>,
+) -> Result<Result<(ProjectExecutionStart, Option<ProjectExecutionRemoteLease>), String>, sqlx::Error>
+{
     let execution_id = parse_uuid(payload, "execution_id")
         .map_err(|error| sqlx::Error::Protocol(format!("payload inválido: {error}")))?;
     let mut tx = pool.begin().await?;
@@ -2399,8 +2432,62 @@ async fn load_project_execution_start(
         grant_revision,
         execution_metering,
     };
+    let remote = if let Some(remote_input) = remote_lease {
+        let work_request = match project_work_request_with_digests(
+            &start,
+            claim.workspace_id,
+            remote_input.kernel_digest,
+            remote_input.rootfs_digest,
+        ) {
+            Ok(work_request) => work_request,
+            Err(error) => {
+                tx.rollback().await?;
+                return Ok(Err(error));
+            }
+        };
+        let credential = match issue_credential(
+            &work_request,
+            &remote_input.control_secret,
+            1,
+            90,
+            now_unix(),
+        ) {
+            Ok(credential) => credential,
+            Err(error) => {
+                tx.rollback().await?;
+                return Ok(Err(format!("credencial de execução inválida: {error}")));
+            }
+        };
+        sqlx::query(
+            "INSERT INTO executor_project_leases (
+               workspace_id, job_id, lease_generation, node_id, execution_id,
+               start_snapshot, work_request, credential_digest, credential_expires_at_unix
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(claim.workspace_id)
+        .bind(claim.job_id)
+        .bind(claim.lease_generation)
+        .bind(&remote_input.node_id)
+        .bind(start.execution_id)
+        .bind(serde_json::to_value(&start).map_err(|error| {
+            sqlx::Error::Protocol(format!("snapshot de execução inválido: {error}"))
+        })?)
+        .bind(serde_json::to_value(&work_request).map_err(|error| {
+            sqlx::Error::Protocol(format!("contrato de execução inválido: {error}"))
+        })?)
+        .bind(hex::encode(Sha256::digest(credential.token.as_bytes())))
+        .bind(credential.expires_at_unix as i64)
+        .execute(&mut *tx)
+        .await?;
+        Some(ProjectExecutionRemoteLease {
+            work_request,
+            credential,
+        })
+    } else {
+        None
+    };
     tx.commit().await?;
-    Ok(Ok(start))
+    Ok(Ok((start, remote)))
 }
 
 fn project_package_format(format: &str) -> Result<ProjectPackageFormat, String> {
@@ -2422,15 +2509,22 @@ fn validate_project_runtime_dependencies(
     config: &WorkerConfig,
     start: &ProjectExecutionStart,
 ) -> Result<(), String> {
-    if start.dependencies.is_empty() {
+    validate_project_runtime_dependency_list(&config.project_rootfs, &start.dependencies)
+}
+
+fn validate_project_runtime_dependency_list(
+    project_rootfs: &std::path::Path,
+    dependencies: &[ProjectRuntimeDependency],
+) -> Result<(), String> {
+    if dependencies.is_empty() {
         return Ok(());
     }
-    let sidecar = project_runtime_sidecar_path(&config.project_rootfs);
+    let sidecar = project_runtime_sidecar_path(project_rootfs);
     let raw = std::fs::read_to_string(&sidecar)
         .map_err(|error| format!("manifesto de runtime da rootfs ausente: {error}"))?;
     let manifest: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|error| format!("manifesto de runtime da rootfs inválido: {error}"))?;
-    for dependency in &start.dependencies {
+    for dependency in dependencies {
         let key = match dependency.name.as_str() {
             "node" => "node",
             "playwright-core" => "playwright_core",
@@ -2458,6 +2552,20 @@ fn project_work_request(
     start: &ProjectExecutionStart,
     workspace_id: Uuid,
 ) -> Result<WorkRequest, String> {
+    validate_project_runtime_dependencies(config, start)?;
+    let kernel_digest =
+        sha256_file_hex(&config.kernel).map_err(|error| format!("digest do kernel: {error}"))?;
+    let rootfs_digest = sha256_file_hex(&config.project_rootfs)
+        .map_err(|error| format!("digest da rootfs de projeto: {error}"))?;
+    project_work_request_with_digests(start, workspace_id, kernel_digest, rootfs_digest)
+}
+
+fn project_work_request_with_digests(
+    start: &ProjectExecutionStart,
+    workspace_id: Uuid,
+    kernel_digest: String,
+    rootfs_digest: String,
+) -> Result<WorkRequest, String> {
     let package_format = project_package_format(&start.package_format)?;
     let first_command = start
         .commands
@@ -2473,7 +2581,6 @@ fn project_work_request(
     {
         return Err("pipeline persistido fora do contrato".into());
     }
-    validate_project_runtime_dependencies(config, start)?;
     let now = now_unix();
     let revision_digest = digest_text(&format!(
         "{}:{}:{}:{}:{}:{}",
@@ -2492,10 +2599,8 @@ fn project_work_request(
         work_kind: WorkKind::ProjectCode,
         revision_set_digest: revision_digest,
         input_package_digest: start.package_digest.clone(),
-        kernel_digest: sha256_file_hex(&config.kernel)
-            .map_err(|error| format!("digest do kernel: {error}"))?,
-        rootfs_digest: sha256_file_hex(&config.project_rootfs)
-            .map_err(|error| format!("digest da rootfs de projeto: {error}"))?,
+        kernel_digest,
+        rootfs_digest,
         commands: start
             .commands
             .iter()
@@ -3256,8 +3361,8 @@ async fn process_project_test_claim(
             "capacity_slots": config.executor_slots,
         }));
     };
-    let start = match load_project_execution_start(pool, claim, &payload).await {
-        Ok(Ok(start)) => start,
+    let start = match load_project_execution_start(pool, claim, &payload, None).await {
+        Ok(Ok((start, _))) => start,
         Ok(Err(reason)) => {
             admission.release().await;
             if reason.contains("simultaneidade do plano") {
@@ -3392,7 +3497,8 @@ async fn process_project_test_claim(
     let input = ProjectRunInput {
         workspace_id: claim.workspace_id,
         work,
-        control_secret,
+        control_secret: Some(control_secret),
+        credential: None,
         payload: start.package.clone(),
         commands: start
             .commands
@@ -3552,11 +3658,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
     let config = WorkerConfig::from_env();
+    let args = std::env::args().collect::<Vec<_>>();
+    if args
+        .iter()
+        .any(|argument| argument == "--remote-project-once")
+    {
+        let result = remote::run_remote_project_once(&config)
+            .await
+            .map_err(std::io::Error::other)?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+    if args
+        .iter()
+        .any(|argument| argument == "--remote-project-executor")
+    {
+        let _executor_workdir_lock =
+            remote::lock_executor_workdir(&config).map_err(std::io::Error::other)?;
+        let mut last_setup: Option<std::time::Instant> = None;
+        loop {
+            let perform_setup = last_setup
+                .map(|instant| instant.elapsed() >= Duration::from_secs(5))
+                .unwrap_or(true);
+            let result = remote::run_remote_project_once_with_setup(&config, perform_setup).await;
+            if perform_setup && result.is_ok() {
+                last_setup = Some(std::time::Instant::now());
+            }
+            match result {
+                Ok(result)
+                    if result.get("processed").and_then(|value| value.as_bool()) == Some(true) =>
+                {
+                    tracing::info!(%result, "trabalho remoto de projeto processado");
+                }
+                Ok(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+                Err(error) => {
+                    tracing::warn!(%error, "falha no executor remoto de projeto");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+    }
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .connect(&config.database_url)
         .await?;
-    if std::env::args().any(|argument| argument == "--once") {
+    if args.iter().any(|argument| argument == "--control-bridge") {
+        remote::run_control_bridge(config, pool)
+            .await
+            .map_err(std::io::Error::other)?;
+        return Ok(());
+    }
+    if args.iter().any(|argument| argument == "--once") {
         let result = process_once(&pool, &config).await?;
         println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(());

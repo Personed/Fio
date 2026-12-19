@@ -95,5 +95,6 @@ test-kvm:
     ./scripts/test_kvm_project.sh
     ./scripts/test_model_invocation_kvm.sh
     ./scripts/test_project_execution_integration.sh
+    ./scripts/test_project_remote_executor.sh
     ./scripts/test_project_repository_import.sh
     ./scripts/test_goal_plan_flow.sh

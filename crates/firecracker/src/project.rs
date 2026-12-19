@@ -1,4 +1,6 @@
-use crate::contract::{WorkKind, WorkRequest, issue_credential, microvm_spec_from_work, now_unix};
+use crate::contract::{
+    WorkCredential, WorkKind, WorkRequest, issue_credential, microvm_spec_from_work, now_unix,
+};
 use crate::{DestroyReceipt, FirecrackerError, FirecrackerOrchestrator, MicroVm, Result};
 use fio_guest_protocol::{
     PROJECT_ARTIFACT_CHUNK_BYTES, PROJECT_ARTIFACT_MAX_BYTES, PROJECT_ARTIFACT_MAX_FILE_BYTES,
@@ -35,7 +37,8 @@ pub struct ProjectRunCommand {
 pub struct ProjectRunInput {
     pub workspace_id: Uuid,
     pub work: WorkRequest,
-    pub control_secret: Vec<u8>,
+    pub control_secret: Option<Vec<u8>>,
+    pub credential: Option<WorkCredential>,
     pub payload: Vec<u8>,
     pub commands: Vec<ProjectRunCommand>,
     pub package_format: ProjectPackageFormat,
@@ -64,14 +67,21 @@ pub struct ProjectRunOutput {
 }
 
 #[derive(Clone, Copy)]
-struct ProjectResultValidation<'a> {
-    operation_id: Uuid,
-    lease_generation: u32,
-    credential_token: &'a str,
-    output_bytes: u64,
-    artifacts_tar: &'a [u8],
-    artifact_file_count: u32,
-    expected_commands: &'a [ProjectCommandContext],
+pub struct ProjectResultValidation<'a> {
+    pub operation_id: Uuid,
+    pub lease_generation: u32,
+    pub credential_token: &'a str,
+    pub output_bytes: u64,
+    pub artifacts_tar: &'a [u8],
+    pub artifact_file_count: u32,
+    pub expected_commands: &'a [ProjectCommandContext],
+}
+
+pub fn validate_project_result_receipt(
+    result: &ProjectResult,
+    validation: ProjectResultValidation<'_>,
+) -> Result<()> {
+    validate_result(result, validation)
 }
 
 fn validate_result(result: &ProjectResult, validation: ProjectResultValidation<'_>) -> Result<()> {
@@ -609,8 +619,30 @@ pub async fn run_project_once(
     spec.validate()?;
 
     let operation_id = input.work.operation_id;
-    let credential = issue_credential(&input.work, &input.control_secret, 1, 60, now_unix())
-        .map_err(|error| FirecrackerError::InvalidSpec(error.to_string()))?;
+    let credential = if let Some(credential) = input.credential.clone() {
+        if credential.operation_id != input.work.operation_id
+            || credential.lease_generation != 1
+            || credential.expires_at_unix <= now_unix()
+            || credential.token.len() != 64
+            || !credential
+                .token
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(FirecrackerError::InvalidSpec(
+                "credencial pré-emitida diverge da operação de projeto".into(),
+            ));
+        }
+        credential
+    } else {
+        let Some(control_secret) = input.control_secret.as_ref() else {
+            return Err(FirecrackerError::InvalidSpec(
+                "credencial de controle ausente para projeto".into(),
+            ));
+        };
+        issue_credential(&input.work, control_secret, 1, 60, now_unix())
+            .map_err(|error| FirecrackerError::InvalidSpec(error.to_string()))?
+    };
     let file_artifacts_allowed = input
         .work
         .output

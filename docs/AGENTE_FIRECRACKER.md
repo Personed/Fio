@@ -42,7 +42,7 @@ Os artefatos sanitizados ficam em `docs/evidence/f50/` no PR correspondente. As 
 
 - A inferência comprovada usa provedor determinístico; o adaptador real existe, mas ainda não passou por homologação externa autorizada.
 - A execução ainda não é persistida na fila/banco nem ligada aos objetivos do servidor.
-- O orquestrador de prova roda no mesmo nó de desenvolvimento; a separação física controle/executor e o inventário de capacidade pertencem às próximas entregas.
+- O orquestrador de prova do agente roda no mesmo nó de desenvolvimento. `project.test_run` já tem separação remota inicial documentada em [EXECUCAO_PROJETO.md](EXECUCAO_PROJETO.md), mas a separação de inferência/plano, a homologação em hosts físicos e o inventário completo de capacidade pertencem às próximas entregas.
 - O consumo tem recibo sanitizado do adaptador, mas ainda não é persistido/liquidado no ledger F14 nem medido no formato completo de recibo F23 de microVM; falta custo monetário da execução.
 - O convidado do agente não executa código de projeto; a primeira microVM separada de projeto está em [EXECUCAO_PROJETO.md](EXECUCAO_PROJETO.md), ainda sem integração à fila.
 - A rootfs mínima atende este runtime inicial. Ferramentas futuras precisarão de perfis versionados por digest, sem reintroduzir Docker.

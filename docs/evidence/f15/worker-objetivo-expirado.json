@@ -1,0 +1,5 @@
+{
+  "outcome": "rejected_before_effect",
+  "processed": true,
+  "reason": "objetivo mudou antes da execução; autorização expirou"
+}

@@ -52,11 +52,11 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
         .into_response()
 }
 
-fn valid_currency(currency: &str) -> bool {
+pub(crate) fn valid_currency(currency: &str) -> bool {
     currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
-async fn begin_cost_tx<'a>(
+pub(crate) async fn begin_cost_tx<'a>(
     state: &'a AppState,
     auth: &AuthenticatedSession,
 ) -> Result<Transaction<'a, Postgres>, StatusCode> {
@@ -72,7 +72,7 @@ async fn begin_cost_tx<'a>(
     Ok(tx)
 }
 
-async fn lock_current_period(
+pub(crate) async fn lock_current_period(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
     default_limit: i64,
@@ -110,7 +110,7 @@ async fn lock_current_period(
     ))
 }
 
-async fn totals_for_period(
+pub(crate) async fn totals_for_period(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
     period_start: chrono::NaiveDate,
@@ -143,7 +143,7 @@ async fn totals_for_period(
     ))
 }
 
-async fn totals_for_goal(
+pub(crate) async fn totals_for_goal(
     tx: &mut Transaction<'_, Postgres>,
     workspace_id: Uuid,
     goal_id: Uuid,
@@ -194,6 +194,13 @@ pub async fn reserve_cost(
     };
     if !valid_csrf(&headers, &auth) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if request.operation_kind == "model" {
+        return error(
+            StatusCode::CONFLICT,
+            "system_managed_reservation",
+            "reservas de modelo são criadas somente pelo fluxo autorizado de inferência",
+        );
     }
     if !OPERATION_KINDS.contains(&request.operation_kind.as_str())
         || request.operation_key.trim().is_empty()
@@ -529,6 +536,13 @@ pub async fn settle_cost(
         return (StatusCode::OK, Json(response)).into_response();
     }
 
+    if reservation.get::<String, _>("operation_kind") == "model" {
+        return error(
+            StatusCode::CONFLICT,
+            "system_managed_reservation",
+            "reservas de modelo são reconciliadas somente pelo orquestrador",
+        );
+    }
     let reservation_state: String = reservation.get("state");
     if !["reserved", "uncertain"].contains(&reservation_state.as_str()) {
         return error(
@@ -653,6 +667,13 @@ async fn transition_reservation(
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    if row.get::<String, _>("operation_kind") == "model" {
+        return error(
+            StatusCode::CONFLICT,
+            "system_managed_reservation",
+            "reservas de modelo são reconciliadas somente pelo orquestrador",
+        );
+    }
     let current: String = row.get("state");
     if target == "released" && current == "uncertain" {
         return error(

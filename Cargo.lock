@@ -464,6 +464,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fio-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "fio-adapters",
+ "fio-firecracker",
+ "fio-guest-protocol",
+ "fio-model",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "fio-server"
 version = "0.1.0"
 dependencies = [
@@ -471,6 +491,7 @@ dependencies = [
  "chrono",
  "fio-adapters",
  "fio-app",
+ "fio-model",
  "hex",
  "hmac",
  "jsonwebtoken",

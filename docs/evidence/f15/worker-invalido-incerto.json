@@ -1,0 +1,6 @@
+{
+  "detail": "resposta inválida da API do Firecracker: resposta inválida da API do Firecracker: modelo retornou plano inválido: plano inválido: JSON inválido; log do convidado: 0.015661] RCU Tasks Trace: Setting shift to 0 and lim to 1 rcu_task_cb_adjust",
+  "error_kind": "invalid_plan",
+  "outcome": "uncertain",
+  "processed": true
+}

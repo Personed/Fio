@@ -9,6 +9,7 @@ members = [
   "crates/guest-project",
   "crates/guest-agent",
   "crates/model",
+  "crates/orchestrator",
   "crates/server",
 ]
 

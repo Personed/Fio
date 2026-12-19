@@ -1,0 +1,2 @@
+invocação criada: 5ab5ab9c-a41c-449b-ad06-4da8e2f01175 · fila pending · reserva reserved:4
+api de inferência validada: reserva atômica, fila durável em espera sem microVM/custo de modelo, idempotência concorrente, payload sem prompt duplicado, proteção da reserva operacional e isolamento

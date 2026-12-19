@@ -14,4 +14,4 @@ Data UTC da coleta: 2026-12-16. Comando principal: `./scripts/test_kvm_agent.sh 
 
 ## Limitação
 
-Não houve homologação com provedor real nem persistência no banco/fila/ledger. O adaptador compatível com Chat Completions por HTTPS está implementado, mas continua pendente de credencial e modelo escolhidos pelo usuário.
+Não houve homologação com provedor real. O adaptador compatível com Chat Completions por HTTPS está implementado, mas continua pendente de credencial e modelo escolhidos pelo usuário. A persistência em banco/fila/ledger foi acrescentada e está evidenciada em `LEDGER.md`.

@@ -1,0 +1,3 @@
+sucesso: succeeded:1:true · reserva settled · uso 1:1 · fila done
+falha controlada: uncertain:invalid_plan · reserva uncertain · nova tentativa autorizada attempt=2
+inferência KVM validada: fila durável, microVM descartada, recibo sanitizado, custo liquidado uma vez, incerteza preservada, retry autorizado, microVMs distintas, expiração de configuração e expiração por mudança do objetivo e recusa sem KVM

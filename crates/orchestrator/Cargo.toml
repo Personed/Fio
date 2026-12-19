@@ -1,0 +1,22 @@
+[package]
+name = "fio-orchestrator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fio-adapters = { path = "../adapters" }
+fio-firecracker = { path = "../firecracker" }
+fio-guest-protocol = { path = "../guest-protocol" }
+fio-model = { path = "../model" }
+chrono.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

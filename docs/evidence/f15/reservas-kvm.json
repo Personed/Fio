@@ -1,0 +1,44 @@
+[
+    {
+        "operation_key": "model-inference:kvm-inferencia-1",
+        "reservation_state": "settled",
+        "worst_case_amount": 4,
+        "entries": 1,
+        "amount": 1
+    },
+    {
+        "operation_key": "model-inference:kvm-inferencia-2",
+        "reservation_state": "uncertain",
+        "worst_case_amount": 4,
+        "entries": 0,
+        "amount": 0
+    },
+    {
+        "operation_key": "model-inference:kvm-inferencia-3",
+        "reservation_state": "settled",
+        "worst_case_amount": 4,
+        "entries": 1,
+        "amount": 1
+    },
+    {
+        "operation_key": "model-inference:kvm-inferencia-config",
+        "reservation_state": "released",
+        "worst_case_amount": 4,
+        "entries": 0,
+        "amount": 0
+    },
+    {
+        "operation_key": "model-inference:kvm-inferencia-expirada",
+        "reservation_state": "released",
+        "worst_case_amount": 4,
+        "entries": 0,
+        "amount": 0
+    },
+    {
+        "operation_key": "model-inference:kvm-inferencia-sem-kvm",
+        "reservation_state": "released",
+        "worst_case_amount": 4,
+        "entries": 0,
+        "amount": 0
+    }
+]

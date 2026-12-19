@@ -54,9 +54,11 @@ O agente compara as mudanças com o plano, consulta a revisão do CodeRabbit qua
 | [Roadmap](ROADMAP.md) | Quais tarefas estão no caminho de lançamento e quais são suas dependências? |
 | [Capacidade](docs/adr/0001-dados-e-capacidade.md) | Como dimensionar o controle e o banco sem presumir escala? |
 | [Execução](docs/adr/0002-execucao-firecracker-kvm.md) | Onde o agente e o código dos clientes serão executados? |
+| [Inferência durável](docs/adr/0003-inferencia-fila-ledger.md) | Como inferência, fila, reserva e recibo permanecem consistentes após falhas? |
 | [Assinaturas](docs/ASSINATURAS.md) | Como conciliar franquias, minutos, mensagens e custo por entrega aceita? |
 | [Vínculos da entrega](docs/VINCULOS_ENTREGA.md) | Como pedido, cliente, fontes, critérios e PRs são versionados e corrigidos? |
 | [Projeção da entrega](docs/PROJECAO_ENTREGA.md) | Como o bloco tipado, cursor, prévia privada e fallback da entrega funcionam? |
+| [Modelo e inferência](docs/MODELO.md) | Como o modelo é mediado, cobrado, registrado e isolado sem troca silenciosa? |
 | [Validação](docs/VALIDACAO.md) | Quais testes e provas faltam para o piloto e a primeira venda? |
 
 A primeira prova em leitura está em [#14](https://github.com/Personed/Fio/issues/14). A continuidade e a revisão estão em [#23](https://github.com/Personed/Fio/issues/23). A correção isolada até o PR está em [#30](https://github.com/Personed/Fio/issues/30). O aceite do cliente está em [#60](https://github.com/Personed/Fio/issues/60) e a homologação completa em [#65](https://github.com/Personed/Fio/issues/65). A decisão de lançamento está em [#45](https://github.com/Personed/Fio/issues/45).

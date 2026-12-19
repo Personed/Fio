@@ -135,7 +135,7 @@ print(json.dumps({
   'fork_saturation_contained': fork['result']['timed_out'] and bool(fork['destroyed_at_epoch_seconds']),
   'tamper_rejected': tamper['rejected'],
   'orphans_reconciled': reconcile['recovered_orphans'],
-  'no_kvm_fallback': False,
+  'no_kvm_fallback': True,
 }, indent=2))
 PY
 echo "prova KVM de projeto validada em $outdir"

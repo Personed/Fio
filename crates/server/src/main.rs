@@ -23,6 +23,7 @@ mod goal_signals;
 mod goals;
 mod integrations;
 mod memory;
+mod model_invocations;
 mod project_facts;
 mod tool_policies;
 
@@ -33,6 +34,7 @@ struct AppState {
     auth: auth::AuthConfig,
     integrations: integrations::GithubIntegrationConfig,
     default_workspace_cost_limit: i64,
+    model_control: model_invocations::ModelControlConfig,
 }
 
 async fn live() -> Json<LiveStatus> {
@@ -232,6 +234,10 @@ async fn openapi() -> Json<serde_json::Value> {
             "/v1/goals/{goal_id}/history": {
                 "get": { "summary": "Lista histórico materializado do objetivo", "responses": { "200": { "description": "Histórico" }, "404": { "description": "Objetivo ausente" } } }
             },
+            "/v1/goals/{goal_id}/model-invocations": {
+                "post": { "summary": "Autoriza inferência de modelo com reserva, fila durável e modelo explícito", "responses": { "201": { "description": "Invocação criada" }, "200": { "description": "Resposta idempotente repetida" }, "409": { "description": "Modelo, orçamento ou autorização indisponível" } } },
+                "get": { "summary": "Lista recibos sanitizados de invocações do objetivo", "responses": { "200": { "description": "Invocações" } } }
+            },
             "/v1/goals/{goal_id}/costs": {
                 "get": { "summary": "Mostra limite do período, teto do objetivo, reservas e lançamentos", "responses": { "200": { "description": "Custos e saldos" }, "404": { "description": "Objetivo ausente" } } }
             },
@@ -365,6 +371,11 @@ fn app(state: AppState) -> Router {
         .route("/v1/goals/{goal_id}/signals", get(goals::goal_signals))
         .route("/v1/goals/{goal_id}/costs", get(costs::goal_costs))
         .route(
+            "/v1/goals/{goal_id}/model-invocations",
+            post(model_invocations::create_model_invocation)
+                .get(model_invocations::list_model_invocations),
+        )
+        .route(
             "/v1/goals/{goal_id}/cost-reservations",
             post(costs::reserve_cost),
         )
@@ -418,6 +429,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         migrated,
         auth: auth::AuthConfig::from_env(),
         integrations: integrations::GithubIntegrationConfig::from_env(),
+        model_control: model_invocations::ModelControlConfig::from_env(),
         default_workspace_cost_limit: std::env::var("FIO_DEFAULT_WORKSPACE_COST_LIMIT")
             .ok()
             .and_then(|value| value.parse::<i64>().ok())
@@ -478,6 +490,7 @@ mod tests {
             auth: crate::auth::AuthConfig::test(),
             integrations: crate::integrations::GithubIntegrationConfig::test(),
             default_workspace_cost_limit: 10000,
+            model_control: crate::model_invocations::ModelControlConfig::from_env(),
         })
         .oneshot(
             Request::builder()
@@ -499,6 +512,7 @@ mod tests {
             auth: crate::auth::AuthConfig::test(),
             integrations: crate::integrations::GithubIntegrationConfig::test(),
             default_workspace_cost_limit: 10000,
+            model_control: crate::model_invocations::ModelControlConfig::from_env(),
         })
         .oneshot(
             Request::builder()
@@ -520,6 +534,7 @@ mod tests {
             auth: crate::auth::AuthConfig::test(),
             integrations: crate::integrations::GithubIntegrationConfig::test(),
             default_workspace_cost_limit: 10000,
+            model_control: crate::model_invocations::ModelControlConfig::from_env(),
         })
         .oneshot(
             Request::builder()

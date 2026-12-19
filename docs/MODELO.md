@@ -12,7 +12,7 @@ Este documento descreve a primeira implementação da F15. O objetivo é permiti
 - `ModelInvocation`: uso, latência, estimativa em unidades monetárias inteiras, moeda, versão de preço, IDs e digests de entrada/saída;
 - `validate_plan_json`: esquema v1 de plano com `intent`, `steps`, `tool`, `target`, `expected_revision`, `max_units`, `required_evidence` e `wait_condition`.
 
-O conteúdo bruto da entrada e da saída não aparece no recibo. Tarifas são inteiras em micro-unidades mínimas por milhão de unidades de uso; a estimativa arredonda o total agregado para cima na unidade monetária mínima. Erros de provedor preservam status, quantidade de bytes e digest do corpo, sem copiar texto que possa conter dados sensíveis. O plano validado não é executado automaticamente: ferramentas, alvos e revisões continuam sendo dados até a política autorizar uma ação.
+O conteúdo bruto da entrada e da saída não aparece no recibo. Tarifas são inteiras em micro-unidades mínimas por milhão de unidades de uso, com unidade esperada (`token` no ambiente atual) conferida contra o provedor; divergência ou consumo reportado acima do teto do contrato invalida a resposta. A estimativa arredonda o total agregado para cima na unidade monetária mínima. Erros de provedor preservam status, quantidade de bytes e digest do corpo, sem copiar texto que possa conter dados sensíveis. O plano validado não é executado automaticamente: ferramentas, alvos e revisões continuam sendo dados até a política autorizar uma ação.
 
 ## Mediação dentro da microVM
 
@@ -32,10 +32,23 @@ Assim, uma saída inválida, truncada, indisponível ou com modelo divergente n�
 - `cargo test -p fio-model`: cobre plano válido, ferramenta desconhecida, condição de espera inconsistente, troca silenciosa, saída truncada, saída acima do limite, entrada acima do limite, cancelamento, timeout, indisponibilidade, HTTPS obrigatório e erro do provedor sem vazar conteúdo.
 - `just test-kvm`: em KVM real, executa o runtime dentro da microVM com o modelo determinístico mediado pelo controle e rejeita `wrong_model`, `invalid_json`, `truncated` e `unavailable` sem fallback.
 
+## Fila, invocações e ledger
+
+A segunda fatia liga o adaptador à operação durável sem executar provedor no processo de API:
+
+1. `POST /v1/goals/{goal_id}/model-invocations` valida sessão, CSRF, estado/orçamento do objetivo, modelo permitido e preço versionado do controle.
+2. Na mesma transação, após bloqueio de aconselhamento transacional por espaço/chave, são criados a reserva `model`, o trabalho `agent.model_inference`, o índice global mínimo da fila e a linha `model_invocations`; requisições concorrentes com a mesma chave convergem para a mesma operação. O payload da fila não duplica o pedido/prompt; o worker deriva o resumo da revisão autorizada do objetivo.
+3. O binário `fio-orchestrator`, executado em nó com `/dev/kvm` e privilégio de jailer, reivindica o trabalho, revalida modelo/provedor/preço/versão do objetivo imediatamente antes do efeito e executa o agente em microVM descartável. Mudança de configuração ou do objetivo expira a autorização antes do efeito e libera a reserva.
+4. O recibo sanitizado grava modelo, versão de preço, latência, unidades, custo estimado, digests, microVM e proposta curta. Prompt e resposta em claro não são persistidos nessa tabela.
+5. Sucesso liquida a reserva e grava um `usage_entries` imutável com recibo estável na mesma transação em que a fila é encerrada. Erro depois do início externo marca a invocação e a reserva como `uncertain`; nunca libera por timeout. Uma nova tentativa exige novo `idempotency_key` e `retry_of`, incrementando `attempt` e criando nova reserva autorizada.
+6. Reservas de modelo são operacionais: os endpoints manuais genéricos de liquidação/liberação as recusam para evitar reconciliação fora do orquestrador.
+
+A lista de modelos permitidos vem de `FIO_MODEL_ALLOWED_MODELS`; o usuário escolhe explicitamente entre eles e qualquer mudança de configuração antes da execução expira o trabalho. O adaptador `openai-compatible` é configurado por `FIO_MODEL_BASE_URL`/`FIO_MODEL_API_KEY` no orquestrador, nunca no convidado. `FIO_CONTROL_SECRET` precisa ter ao menos 32 bytes e permanece fora da microVM.
+
 ## Pendências
 
-- Persistir invocações e liquidar reservas F14;
-- Montar contexto autorizado a partir de memória/fatos e registrar novas tentativas autorizadas;
-- Integrar a execução à fila e ao estado dos objetivos;
+- Montar contexto autorizado completo a partir de memória/fatos e converter o plano em próximo passo F17;
+- Integrar cancelamento imediato de uma microVM já iniciada, além dos limites atuais de tempo/inatividade;
+- Separar fisicamente o nó executor do controle e medir capacidade/custo;
 - Homologar um provedor real escolhido pelo usuário com credencial autorizada;
-- Separar fisicamente o nó executor do controle e medir capacidade/custo.
+- Reconciliar recibos tardios de provedores reais por identificador externo quando o provedor os oferecer.

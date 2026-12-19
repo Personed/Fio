@@ -37,6 +37,8 @@ run_suite() {
   FIO_TEST_DATABASE_URL="postgres://fio_app:fio_app@127.0.0.1:5432/$name" \
   FIO_TEST_MIGRATION_DATABASE_URL="postgres://fio_migrator:fio_migrator@127.0.0.1:5432/$name" \
     cargo test -q -p fio-adapters --test workspace_isolation -- --test-threads=1
+  FIO_TEST_DATABASE_URL="postgres://fio_app:fio_app@127.0.0.1:5432/$name" \
+    cargo test -q -p fio-adapters --test work_queue -- --test-threads=1
 }
 
 reset_database fio_isolation_fresh
@@ -47,4 +49,4 @@ PGPASSWORD=fio_migrator "$psql_bin" -h 127.0.0.1 -U fio_migrator -d fio_isolatio
   -v ON_ERROR_STOP=1 -f migrations/0001_service_metadata.sql >/dev/null
 run_suite fio_isolation_prior
 
-echo "isolamento RLS validado em PostgreSQL real com pool de tamanho 1"
+echo "isolamento RLS e fila durável validados em PostgreSQL real com pool limitado"

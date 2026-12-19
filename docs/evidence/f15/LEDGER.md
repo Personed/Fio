@@ -4,7 +4,7 @@ Data UTC da coleta: 2026-12-17. Dados exclusivamente sintéticos. Comandos: `./s
 
 ## Resultados principais
 
-- API criou invocação pendente, reserva `model` de 4 unidades mínimas no pior caso, trabalho durável e payload sem prompt duplicado; repetição retornou a mesma invocação, oito POSTs concorrentes convergiram para o mesmo ID, troca de payload com a mesma chave deu 409, modelo fora da lista deu 409 e outro espaço não viu registros.
+- API criou invocação pendente, reserva `model` de 4 unidades mínimas no pior caso, trabalho durável e payload sem prompt duplicado; enquanto a fila permaneceu em espera, a invocação ficou `pending`, `microvm_id` nulo e zero entrada/quantidade de custo de modelo. Repetição retornou a mesma invocação, oito POSTs concorrentes convergiram para o mesmo ID, troca de payload com a mesma chave deu 409, modelo fora da lista deu 409 e outro espaço não viu registros.
 - O endpoint manual genérico de liberação recusou a reserva operacional de modelo com `system_managed_reservation`.
 - Worker executou a inferência dentro de microVM Firecracker descartada. Sucesso persistiu `status=succeeded`, latência, 120/30 tokens, custo estimado 1, digests de 64 caracteres, microVM e proposta curta; a fila ficou `done` e houve exatamente um débito de 1.
 - Resposta inválida controlada ficou `uncertain:invalid_plan`, sem débito e com reserva `uncertain`. Uma nova tentativa explícita (`retry_of`) executou como `attempt=2`, usou outra microVM e terminou com dois débitos totais de 1 cada.

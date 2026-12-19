@@ -138,6 +138,10 @@ reservation_state=$(db_at_workspace "SELECT state || ':' || worst_case_amount FR
 payload_text=$(db_at_workspace "SELECT payload::text FROM jobs WHERE workspace_id='$workspace' AND id=(SELECT job_id FROM model_invocations WHERE workspace_id='$workspace' AND id='$invocation_id')")
 [[ "$job_state" == "pending" ]]
 [[ "$reservation_state" == "reserved:4" ]]
+invocation_pending=$(db_at_workspace "SELECT status || ':' || COALESCE((microvm_id IS NULL)::text,'false') FROM model_invocations WHERE workspace_id='$workspace' AND id='$invocation_id'")
+usage_while_queued=$(db_at_workspace "SELECT count(*) || ':' || COALESCE(sum(amount),0) FROM usage_entries WHERE workspace_id='$workspace' AND goal_id='$goal_id'")
+[[ "$invocation_pending" == "pending:true" ]]
+[[ "$usage_while_queued" == "0:0" ]]
 [[ "$payload_text" != *"Pedido sintético"* ]]
 [[ "$payload_text" == *'"selected_model": "modelo-teste-v1"'* || "$payload_text" == *'"selected_model":"modelo-teste-v1"'* ]]
 reservation_id=$(python3 -c 'import json; print(json.load(open("/tmp/fio-model-api-first.json"))["reservation_id"])')
@@ -154,4 +158,4 @@ other_count=$(curl -sS -H "Cookie: fio_session=$session_cookie" "$base/v1/goals/
 [[ "$other_count" == "0" ]]
 
 echo "invocação criada: $invocation_id · fila $job_state · reserva $reservation_state"
-echo "api de inferência validada: reserva atômica, fila durável, idempotência concorrente, payload sem prompt duplicado, proteção da reserva operacional e isolamento"
+echo "api de inferência validada: reserva atômica, fila durável em espera sem microVM/custo de modelo, idempotência concorrente, payload sem prompt duplicado, proteção da reserva operacional e isolamento"
